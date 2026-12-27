@@ -307,7 +307,7 @@ func TestSystemdTwoRunsAtOnce(t *testing.T) {
 			if got.err != nil || got.exit != 0 || strings.Contains(got.out, "work-of-"+other) {
 				t.Errorf("%v: run %s ended with %d, %v and saw:\n%s", kinds, me, got.exit, got.err, got.out)
 			}
-			contains(t, got.out, "/workspace/work-of-"+me+"\n", "\ncommand.json\ncook\nsocket\n")
+			contains(t, got.out, "/workspace/work-of-"+me+"\n", "\ncommand.json\ncook\nproxy\nsocket\n")
 		}
 		inUnit(t, jobunit.Session, first, "sh", "-c", "rm $XDG_CACHE_HOME/here-* $XDG_CACHE_HOME/done-*")
 	}

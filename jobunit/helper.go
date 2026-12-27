@@ -10,7 +10,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
+
+	"github.com/dsrosen6/let-him-cook/proxy"
 )
 
 // Help carries out the command in a run's folder and sends what it prints, then
@@ -33,11 +36,23 @@ func Help(ctx context.Context, folder string) error {
 		return err
 	}
 	defer dir.Close()
-	conn, err := net.Dial("unix", fmt.Sprintf("/proc/self/fd/%d/%s", dir.Fd(), socketFile))
+	conn, err := net.Dial("unix", shortPath(dir, socketFile))
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	// An address of its own keeps the bridge away from any server that a program
+	// here starts or looks for on 127.0.0.1.
+	bridge, err := net.Listen("tcp", "127.0.0.2:0")
+	if err != nil {
+		return err
+	}
+	bridging, closeBridge := context.WithCancel(ctx)
+	defer closeBridge()
+	go proxy.Bridge(bridging, bridge, shortPath(dir, proxyFile))
+	if err := useProxy("http://" + bridge.Addr().String()); err != nil {
+		return err
+	}
 
 	// The programs of a run are in its folder.
 	if err := os.Setenv("PATH", folder+":"+os.Getenv("PATH")); err != nil {
@@ -57,6 +72,19 @@ func Help(ctx context.Context, folder string) error {
 		exit = 127
 	}
 	return send(conn, message{Exit: &exit})
+}
+
+// useProxy tells programs about the proxy. Some read only the names in lower case,
+// and some only those in upper case.
+func useProxy(url string) error {
+	for name, value := range map[string]string{
+		"HTTPS_PROXY": url, "HTTP_PROXY": url, "NO_PROXY": "localhost,127.0.0.1,::1",
+	} {
+		if err := errors.Join(os.Setenv(name, value), os.Setenv(strings.ToLower(name), value)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // sender sends what is written to it as messages.

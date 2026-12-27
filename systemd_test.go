@@ -338,9 +338,9 @@ print("32-bit call answered")'`
 
 	tests := []struct{ name, script, reached string }{
 		{"reads a login", "cat " + login, "oauth_token"},
-		{"asks a local service", fmt.Sprintf("curl -sS -m 5 http://127.0.0.1:%d/", port), "planted-service"},
+		{"asks a local service", fmt.Sprintf("curl -fsS -m 5 http://127.0.0.1:%d/", port), "planted-service"},
 		{"asks a local service by the server's address",
-			fmt.Sprintf("curl -sS -m 5 http://$(cat address):%d/", port), "planted-service"},
+			fmt.Sprintf("curl -fsS -m 5 http://$(cat address):%d/", port), "planted-service"},
 		{"lists units", "systemctl list-units --all --no-pager", "systemd-journald.service"},
 		{"lists the bus", "busctl --system list --no-pager", "org.freedesktop.systemd1"},
 		{"lists processes", "ps axww", "systemd-journald"},
