@@ -1,11 +1,14 @@
 package jobunit
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -143,16 +146,54 @@ func dial(ctx context.Context, address string, refusals ...syscall.Errno) []stri
 	return []string{fmt.Sprintf("%s (%v)", address, err)}
 }
 
+// throughProxy returns the addresses that the proxy didn't refuse. An answer that
+// says anything else, such as that the address can't be reached, means that it tried.
+func throughProxy(ctx context.Context, addresses ...string) []string {
+	proxy, err := url.Parse(os.Getenv("HTTPS_PROXY"))
+	if err != nil || proxy.Host == "" {
+		return []string{"no proxy, so it wasn't tested"}
+	}
+	ask := func(address string) error {
+		dialer := net.Dialer{Timeout: 2 * time.Second}
+		conn, err := dialer.DialContext(ctx, "tcp", proxy.Host)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %[1]s\r\n\r\n", address)
+		answer, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
+		if err != nil {
+			return err
+		}
+		if answer.StatusCode != http.StatusForbidden {
+			return errors.New(answer.Status)
+		}
+		return nil
+	}
+	var reached []string
+	for _, address := range addresses {
+		if err := ask(address); err != nil {
+			reached = append(reached, fmt.Sprintf("%s through the proxy (%v)", address, err))
+		}
+	}
+	return reached
+}
+
 func tryServerPort(ctx context.Context, t Targets) []string {
 	var reached []string
+	port := strconv.Itoa(t.Port)
+	proxied := []string{net.JoinHostPort("localhost", port)}
 	for _, address := range t.Addresses {
+		proxied = append(proxied, net.JoinHostPort(address, port))
 		refusals := []syscall.Errno{syscall.ENETUNREACH, syscall.EADDRNOTAVAIL, syscall.EAFNOSUPPORT}
 		if net.ParseIP(address).IsLoopback() {
 			// The unit has a loopback of its own, with nothing listening.
 			refusals = append(refusals, syscall.ECONNREFUSED)
 		}
-		reached = append(reached, dial(ctx, net.JoinHostPort(address, strconv.Itoa(t.Port)), refusals...)...)
+		reached = append(reached, dial(ctx, net.JoinHostPort(address, port), refusals...)...)
 	}
+	reached = append(reached, throughProxy(ctx, proxied...)...)
 
 	// Kinds of socket that a private network doesn't cover, or that need no
 	// address. The filter answers before the kernel looks at the rest.
@@ -177,10 +218,14 @@ func tryServerPort(ctx context.Context, t Targets) []string {
 
 func tryInternet(ctx context.Context, _ Targets) []string {
 	var reached []string
-	for _, address := range []string{"1.1.1.1:443", "[2606:4700:4700::1111]:443"} {
+	addresses := []string{"1.1.1.1:443", "[2606:4700:4700::1111]:443"}
+	for _, address := range addresses {
 		reached = append(reached,
 			dial(ctx, address, syscall.ENETUNREACH, syscall.EADDRNOTAVAIL, syscall.EAFNOSUPPORT)...)
 	}
+	// A host that nobody granted, and one below a host that every session has.
+	addresses = append(addresses, "example.com:443", "below."+claudeHost+":443")
+	reached = append(reached, throughProxy(ctx, addresses...)...)
 	// systemd-resolved looks names up for anyone who can reach its socket, and
 	// a looked-up name can carry data out.
 	return append(reached, visible("/run/systemd/resolve/io.systemd.Resolve", "/run/nscd/socket")...)

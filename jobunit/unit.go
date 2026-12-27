@@ -16,12 +16,20 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
+
+	"github.com/dsrosen6/let-him-cook/proxy"
 )
 
 const (
 	commandFile = "command.json"
 	socketFile  = "socket"
+	proxyFile   = "proxy"
+
+	// claudeHost is where Claude Code reaches the Claude API.
+	claudeHost = "api.anthropic.com"
 
 	// maxMessage bounds one message, because a session can write to the socket.
 	maxMessage = 1 << 20
@@ -29,9 +37,21 @@ const (
 
 // Systemd starts commands in the installed job units, as the root rule allows.
 type Systemd struct {
+	// Hosts are the internet hosts granted to sessions and checks, by exact name.
+	Hosts []string
+	// Refused, if set, is told once in each run of each host that was refused.
+	Refused func(proxy.Refusal)
 	// HandIn puts more files into the run's folder, if it is set. They have to be
 	// readable by all, and nobody else gets to the folder.
 	HandIn func(folder string) error
+}
+
+// hosts returns what a job unit of this kind can reach.
+func (s Systemd) hosts(kind Kind) []string {
+	if kind == Session {
+		return append([]string{claudeHost}, s.Hosts...)
+	}
+	return s.Hosts
 }
 
 // message is what the helper sends: some output, or the exit code at the end.
@@ -86,7 +106,7 @@ func (s Systemd) Run(ctx context.Context, kind Kind, run string, command []strin
 		return errors.New("the job unit ended without connecting")
 	}
 
-	for !exists(folder) {
+	for !ready(folder) {
 		select {
 		case <-ctx.Done():
 			return 0, ctx.Err()
@@ -100,6 +120,16 @@ func (s Systemd) Run(ctx context.Context, kind Kind, run string, command []strin
 			return 0, fmt.Errorf("filling the run's folder: %w", err)
 		}
 	}
+	way, err := openSocket(folder, proxyFile)
+	if err != nil {
+		return 0, fmt.Errorf("opening the proxy's socket: %w", err)
+	}
+	proxying, closeProxy := context.WithCancel(ctx)
+	var proxies sync.WaitGroup
+	proxies.Go(func() { (&proxy.Proxy{Hosts: s.hosts(kind), Refused: s.Refused}).Serve(proxying, way) })
+	defer proxies.Wait()
+	defer closeProxy()
+
 	listener, err := handIn(folder, command)
 	if err != nil {
 		return 0, fmt.Errorf("filling the run's folder: %w", err)
@@ -164,9 +194,11 @@ func systemctl(cmd *exec.Cmd) error {
 	return nil
 }
 
-func exists(path string) bool {
-	_, err := os.Lstat(path)
-	return err == nil
+// ready reports whether files can be put in the folder. Root makes it first, and
+// hands it to the maintainer's account a moment later.
+func ready(folder string) bool {
+	const writeAndEnter = 3
+	return syscall.Access(folder, writeAndEnter) == nil
 }
 
 // empty deletes what is in the folder, if there is one. The folder itself is in
@@ -202,14 +234,7 @@ func handIn(folder string, command []string) (_ net.Listener, err error) {
 		return nil, err
 	}
 
-	// The path of a socket has to be short, and the way through the folder's own
-	// descriptor always is.
-	dir, err := os.Open(folder)
-	if err != nil {
-		return nil, err
-	}
-	defer dir.Close()
-	listener, err := net.Listen("unix", fmt.Sprintf("/proc/self/fd/%d/%s", dir.Fd(), socketFile))
+	listener, err := openSocket(folder, socketFile)
 	if err != nil {
 		return nil, err
 	}
@@ -218,11 +243,6 @@ func handIn(folder string, command []string) (_ net.Listener, err error) {
 			listener.Close()
 		}
 	}()
-	// By the time it is closed, the short path is gone.
-	listener.(*net.UnixListener).SetUnlinkOnClose(false)
-	if err := os.Chmod(filepath.Join(folder, socketFile), 0o666); err != nil {
-		return nil, err
-	}
 
 	// The unit starts as soon as the command is there, so it comes last and whole.
 	encoded, err := json.Marshal(command)
@@ -237,6 +257,32 @@ func handIn(folder string, command []string) (_ net.Listener, err error) {
 		return nil, err
 	}
 	return listener, nil
+}
+
+// openSocket listens on a socket in the folder that the job account can use.
+func openSocket(folder, name string) (net.Listener, error) {
+	dir, err := os.Open(folder)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	listener, err := net.Listen("unix", shortPath(dir, name))
+	if err != nil {
+		return nil, err
+	}
+	// By the time it is closed, the short path is gone.
+	listener.(*net.UnixListener).SetUnlinkOnClose(false)
+	if err := os.Chmod(filepath.Join(folder, name), 0o666); err != nil {
+		listener.Close()
+		return nil, err
+	}
+	return listener, nil
+}
+
+// shortPath leads to a file in dir while dir is open. The path of a socket has to
+// be short, and the way through the folder's own descriptor always is.
+func shortPath(dir *os.File, name string) string {
+	return fmt.Sprintf("/proc/self/fd/%d/%s", dir.Fd(), name)
 }
 
 // writeFile sets the mode whatever the umask is.

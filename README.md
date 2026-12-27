@@ -8,6 +8,8 @@ Along with a start, the rule can't keep your account from cancelling whatever el
 
 The job unit also mounts `/etc`, read-only, because installed tools need it. So a session can read every file there that all accounts on the server can read, and what it reads could end up in a public pull request: keep secrets in `/etc` readable by root only.
 
+Its only way to the internet is a proxy in `cook`, which lets HTTPS through to the hosts that were granted by exact name, and to `api.anthropic.com` for sessions. It refuses any name that leads to the server or its local network. One thing it can't see is which site a session asks for inside an encrypted connection. Some companies serve many sites from the same machines, so a granted host can open more than its name says: through `proxy.golang.org`, a session can also get pages of `www.google.com`. [ADR 0005](docs/adr/0005-the-proxy-checks-the-name-in-the-tls-greeting.md) has the details.
+
 `cook apply`, run in a clone, reads the job files in the last commit under `.claude/let-him-cook/`, shows what changed since the approved copy, and updates that copy after a printed code is typed back.
 
 Inside, the program can also give a run a workspace: a copy of the repo at one commit, in the job unit. The session's commits come back to the runner's own clone as a git bundle, and changes that were never committed come as a separate commit that is never published. The runner never runs git in a workspace, because the git settings and hooks there belong to the session. No command uses this yet.
@@ -20,6 +22,13 @@ Inside, the program can also give a run a workspace: a copy of the repo at one c
 | `make test` | The everyday tests. They need no root, no GitHub token and no Claude usage. |
 | `make systemd-test` | Installs the real job unit in an LXD container and attacks it, then deletes the container. It never touches your own systemd. |
 | `make vet` | `go vet` and `shellcheck` |
+
+The systemd tests need the internet. Docker's firewall rules can keep LXD containers on the same machine offline. These two commands let them through until a reboot:
+
+```sh
+sudo iptables -I DOCKER-USER -i lxdbr0 -j ACCEPT
+sudo iptables -I DOCKER-USER -o lxdbr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+```
 
 CI runs all of them on every push, the systemd tests on GitHub's own Ubuntu 26.04 machine.
 

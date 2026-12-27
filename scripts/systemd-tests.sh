@@ -22,8 +22,14 @@ lxc launch "$image" "$container" --ephemeral </dev/null
 wait "$build"
 
 lxc file push --mode 0755 "$work/tests" "$container/opt/tests"
+# As much of Go as downloading a module takes.
+goroot=$(go env GOROOT)
+lxc exec "$container" -- mkdir -p /opt/go/bin /opt/go/pkg/tool
+lxc file push --mode 0755 "$goroot/bin/go" "$container/opt/go/bin/go"
+lxc file push --mode 0644 "$goroot/go.env" "$container/opt/go/go.env"
 lxc exec "$container" -- sh -euc '
 	until [ -S /run/dbus/system_bus_socket ]; do sleep 0.2; done
+	timeout 60 sh -c "until getent hosts github.com >/dev/null; do sleep 0.2; done"
 	useradd --create-home --shell /bin/bash maintainer
 	echo "maintainer ALL=(ALL) NOPASSWD: ALL" >/etc/sudoers.d/maintainer'
 lxc exec "$container" -- sudo -iu maintainer \
