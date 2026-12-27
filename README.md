@@ -12,7 +12,9 @@ Its only way to the internet is a proxy in `cook`, which lets HTTPS through to t
 
 `cook apply`, run in a clone, reads the job files in the last commit under `.claude/let-him-cook/`, shows what changed since the approved copy, and updates that copy after a printed code is typed back.
 
-Inside, the program can also give a run a workspace: a copy of the repo at one commit, in the job unit. The session's commits come back to the runner's own clone as a git bundle, and changes that were never committed come as a separate commit that is never published. The runner never runs git in a workspace, because the git settings and hooks there belong to the session. No command uses this yet.
+Inside, the program can also give a run a workspace: a copy of the repo at one commit, in the job unit. The session's commits come back to the runner's own clone as a git bundle, and changes that were never committed come as a separate commit that is never published. The runner never runs git in a workspace, because the git settings and hooks there belong to the session.
+
+`cook run 12`, run in a clone, builds issue 12 and opens a pull request for it. It takes the issue and the newest commit of the base branch from GitHub, has a session build it in a workspace of its own, pushes the work as a new branch, and opens a pull request that starts with `Closes #12`. Your clone isn't used, and the settings are those of the approved copy. So far this works only against the stand-ins in the tests: there is no GitHub token yet, and Claude Code doesn't get its real prompt.
 
 ## Working on it
 
@@ -31,6 +33,8 @@ sudo iptables -I DOCKER-USER -o lxdbr0 -m conntrack --ctstate RELATED,ESTABLISHE
 ```
 
 CI runs all of them on every push, the systemd tests on GitHub's own Ubuntu 26.04 machine.
+
+Most tests run `cook` as a person would, with stand-ins for what is outside it: a fake `claude` (`claude_test.go`), a fake GitHub with a local git repo (`github_test.go`), a plain process for the job unit, and a clock that the test sets. The fake GitHub fails any test in which it receives a merge, an approval, a force-push, a push to the base branch, or a request that it doesn't know.
 
 A setting in the job unit comes with an attack in `jobunit/attacks.go` that fails without it, and a line in `TestSystemdWeakenedUnit` that shows so.
 

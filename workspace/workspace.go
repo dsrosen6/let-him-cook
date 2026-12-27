@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,6 +19,9 @@ import (
 
 	"github.com/dsrosen6/let-him-cook/jobunit"
 )
+
+// Bundle is the name of the kept bundle in a run's folder.
+const Bundle = "work.bundle"
 
 const (
 	// maxBundle bounds what one run can put on the maintainer's disk.
@@ -34,6 +38,8 @@ type Workspace struct {
 	Clone  string // the runner's own clone of the repo
 	Folder string // where the bundle is kept
 	Start  string // the full id of the commit that the run starts from
+	// Hosts are the internet hosts granted to the run's sessions and checks.
+	Hosts []string
 }
 
 // Work is what a run made, as commits in the runner's clone. Either can be empty.
@@ -83,7 +89,7 @@ func (w Workspace) Check(ctx context.Context, command []string, out io.Writer) (
 
 func (w Workspace) do(ctx context.Context, kind jobunit.Kind, command []string, out io.Writer) (int, error) {
 	inRepo := append([]string{"env", "--chdir=" + repoFolder}, command...)
-	return jobunit.Systemd{}.Run(ctx, kind, w.Run, inRepo, out)
+	return jobunit.Systemd{Hosts: w.Hosts}.Run(ctx, kind, w.Run, inRepo, out)
 }
 
 // Fetch brings the work into the runner's clone and keeps the bundle. A bundle
@@ -102,7 +108,7 @@ func (w Workspace) fetch(ctx context.Context) (Work, error) {
 	if err := os.MkdirAll(w.Folder, 0o700); err != nil {
 		return Work{}, err
 	}
-	kept := filepath.Join(w.Folder, "work.bundle")
+	kept := filepath.Join(w.Folder, Bundle)
 	// CreateTemp makes a file that only this account can read.
 	file, err := os.CreateTemp(w.Folder, ".work-")
 	if err != nil {
@@ -208,9 +214,33 @@ func (w Workspace) ref(name string) string {
 // ownSettings keeps the maintainer's settings away from git.
 var ownSettings = []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
 
-// git runs in the runner's clone, without the maintainer's own settings and hooks.
+// Git runs git in the runner's clone, without the maintainer's own settings and
+// hooks, and returns what it printed.
+func Git(ctx context.Context, clone string, args ...string) (string, error) {
+	return git{dir: clone, env: ownSettings}.run(ctx, append([]string{"-c", "core.hooksPath=/dev/null"}, args...)...)
+}
+
+// InitClone makes the runner's clone, empty, unless it is there.
+func InitClone(ctx context.Context, clone string) error {
+	if err := os.MkdirAll(clone, 0o700); err != nil {
+		return err
+	}
+	_, err := Git(ctx, clone, "init", "--quiet", "--bare", "--template=")
+	return err
+}
+
 func (w Workspace) git(ctx context.Context, args ...string) (string, error) {
-	return git{dir: w.Clone, env: ownSettings}.run(ctx, append([]string{"-c", "core.hooksPath=/dev/null"}, args...)...)
+	return Git(ctx, w.Clone, args...)
+}
+
+// FollowsStart says whether a commit descends from the one that the run started
+// from. That of a session that rewrote history doesn't.
+func (w Workspace) FollowsStart(ctx context.Context, commit string) (bool, error) {
+	_, err := w.git(ctx, "merge-base", "--is-ancestor", w.Start, commit)
+	if failed, ok := errors.AsType[*exec.ExitError](err); ok && failed.ExitCode() == 1 {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // readHeader returns the commits that a bundle names. It refuses any name but the

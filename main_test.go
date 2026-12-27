@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dsrosen6/let-him-cook/cmd"
 	"github.com/dsrosen6/let-him-cook/jobunit"
 )
 
@@ -29,6 +30,7 @@ func TestMain(m *testing.M) {
 	name := filepath.Base(os.Args[0])
 	if dir := os.Getenv("STANDIN_SERVER"); dir != "" {
 		jobunit.State = filepath.Join(dir, "state")
+		outside = cmd.Outside{GitHub: gitHubAt(os.Getenv("STANDIN_GITHUB")), Clock: setClock{filepath.Join(dir, "clock")}}
 	}
 	switch {
 	case name == "cook" && len(os.Args) > 2 && os.Args[2] == "pack" && os.Getenv("STANDIN_BUNDLE") != "":
@@ -51,7 +53,7 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	case name == "cook":
-		os.Exit(run())
+		os.Exit(cook())
 	case standIns[name] != nil:
 		os.Exit(standIns[name](os.Args[1:]))
 	default:
@@ -153,6 +155,7 @@ var standIns = map[string]func(args []string) int{
 		}
 		return 0
 	},
+	"claude": fakeClaude,
 	// The real one is asked in the systemd tests.
 	"systemd-analyze": func(args []string) int {
 		if !slices.Equal(args, []string{"calendar", "--", "*:0/15"}) {
@@ -262,12 +265,39 @@ func newServer(t *testing.T, systemd, unit string) madeUpServer {
 			t.Fatal(err)
 		}
 	}
-	return madeUpServer{t, dir, []string{
+	s := madeUpServer{t, dir, []string{
 		"PATH=" + bin, "HOME=" + home,
 		"STANDIN_SERVER=" + dir, "STANDIN_SYSTEMD=" + systemd, "STANDIN_UNIT=" + unit,
 		// The race detector makes every process sleep a second as it ends.
 		"GORACE=atexit_sleep_ms=0",
 	}}
+	s.setClock(startOfTests)
+	return s
+}
+
+// link gives the server a real program of this machine.
+func (s madeUpServer) link(names ...string) {
+	s.t.Helper()
+	for _, name := range names {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		if err := os.Symlink(path, filepath.Join(s.dir, "bin", name)); err != nil {
+			s.t.Fatal(err)
+		}
+	}
+}
+
+// installUnits is short for cook install. The stand-in for systemd starts only
+// what was installed.
+func (s madeUpServer) installUnits() {
+	s.t.Helper()
+	for _, kind := range jobunit.Kinds() {
+		if err := os.WriteFile(filepath.Join(s.dir, "let-him-cook-"+string(kind)+"@.service"), nil, 0o600); err != nil {
+			s.t.Fatal(err)
+		}
+	}
 }
 
 // cook runs cook with an answer on its input and returns all it printed.

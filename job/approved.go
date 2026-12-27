@@ -1,10 +1,12 @@
 package job
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -25,11 +27,30 @@ func RepoName(remote string) (string, error) {
 	return match[1] + "/" + match[2], nil
 }
 
-// approvedPath is one file, so an update replaces the whole copy or nothing.
-// It is in the folder that the test of the job unit looks for from inside.
-func approvedPath(home, repo string) string {
+// CurrentRepo returns the owner and name of the repo that the current folder is a
+// clone of.
+func CurrentRepo(ctx context.Context) (string, error) {
+	remote, err := exec.CommandContext(ctx, "git", "remote", "get-url", "origin").Output()
+	if failed, ok := errors.AsType[*exec.ExitError](err); ok {
+		return "", fmt.Errorf("git remote: %s; run cook inside a clone whose remote named origin is on github.com",
+			Printable(strings.TrimSpace(string(failed.Stderr))))
+	}
+	if err != nil {
+		return "", fmt.Errorf("git remote: %w", err)
+	}
+	return RepoName(strings.TrimSpace(string(remote)))
+}
+
+// StateFolder is where this server keeps what belongs to a repo. It is in the
+// folder that the test of the job unit looks for from inside.
+func StateFolder(home, repo string) string {
 	// GitHub ignores case in names, so two spellings are one repo.
-	return filepath.Join(home, ".local/state/let-him-cook/repos", strings.ToLower(repo), "approved.json")
+	return filepath.Join(home, ".local/state/let-him-cook/repos", strings.ToLower(repo))
+}
+
+// approvedPath is one file, so an update replaces the whole copy or nothing.
+func approvedPath(home, repo string) string {
+	return filepath.Join(StateFolder(home, repo), "approved.json")
 }
 
 // Approved returns the approved copy of a repo's job files, as they were

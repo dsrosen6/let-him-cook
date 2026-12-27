@@ -16,8 +16,9 @@ import (
 	"github.com/dsrosen6/let-him-cook/workspace"
 )
 
-// No command that a person types makes a run yet. So these tests call the package
-// for it, in a process of its own, because the made-up server is in its settings.
+// cook run takes only the usual way through a workspace. These tests call the
+// package itself, in a process of its own, because the made-up server is in its
+// settings.
 
 // step is one call of the workspace package, and what came of it.
 type step struct {
@@ -119,21 +120,8 @@ func newStandInRun(t *testing.T) testRun {
 	if err := os.Symlink(program, filepath.Join(bin, "runner")); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"git", "env", "sh", "sleep", "chmod", "mkdir", "kill", "cat", "touch"} {
-		path, err := exec.LookPath(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(path, filepath.Join(bin, name)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// The stand-in for the unit starts only what was installed.
-	for _, kind := range []string{"session", "check"} {
-		if err := os.WriteFile(filepath.Join(s.dir, "let-him-cook-"+kind+"@.service"), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	s.link("git", "env", "sh", "sleep", "chmod", "mkdir", "kill", "cat", "touch")
+	s.installUnits()
 	// A colon in the name would split PATH here. The real unit has a fixed path.
 	return newRun(t, s.dir, `a\x2db-repo-job-12.1`, func(step step) stepResult {
 		t.Helper()

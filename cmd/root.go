@@ -4,7 +4,7 @@ package cmd
 import "github.com/spf13/cobra"
 
 // NewRootCmd returns the cook command of this version, with everything under it.
-func NewRootCmd(version string) *cobra.Command {
+func NewRootCmd(version string, outside Outside) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "cook",
 		Short:         "Scheduled builds of ready issues",
@@ -14,6 +14,6 @@ func NewRootCmd(version string) *cobra.Command {
 		SilenceErrors: true,
 		RunE:          func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
-	root.AddCommand(newInstallCmd(), newApplyCmd(), newHelperCmd(), newAttackCmd(), newWorkspaceCmd())
+	root.AddCommand(newInstallCmd(), newApplyCmd(), newRunCmd(outside), newHelperCmd(), newAttackCmd(), newWorkspaceCmd())
 	return root
 }

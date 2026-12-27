@@ -26,11 +26,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, home string) error {
 	if os.Getuid() == 0 {
 		return errors.New("cook apply was started as root; start it from your own account, which keeps the approved copy")
 	}
-	remote, err := git(ctx, "remote", "get-url", "origin")
-	if err != nil {
-		return fmt.Errorf("%w; run cook apply inside a clone whose remote named origin is on github.com", err)
-	}
-	repo, err := job.RepoName(strings.TrimSpace(remote))
+	repo, err := job.CurrentRepo(ctx)
 	if err != nil {
 		return err
 	}

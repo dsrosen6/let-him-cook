@@ -58,13 +58,7 @@ type clone struct {
 func newClone(t *testing.T) clone {
 	t.Helper()
 	s := newServer(t, "259", "holds")
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(git, filepath.Join(s.dir, "bin", "git")); err != nil {
-		t.Fatal(err)
-	}
+	s.link("git")
 	return cloneOn(s)
 }
 
