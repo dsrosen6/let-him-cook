@@ -126,9 +126,11 @@ func (w Workspace) fetch(ctx context.Context) (Work, error) {
 		if work, err = readHeader(header); err != nil {
 			return Work{}, err
 		}
+		if err := w.checkPack(ctx, file, int64(bytes.Index(header, []byte("\n\n"))+2)); err != nil {
+			return Work{}, err
+		}
 	}
 	args := []string{
-		"-c", "fetch.fsckObjects=true",
 		"fetch", "--quiet", "--atomic", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance",
 		file.Name(),
 	}
@@ -163,6 +165,18 @@ func (w Workspace) fetch(ctx context.Context) (Work, error) {
 	return work, os.Rename(file.Name(), kept)
 }
 
+// checkPack lets git check every object in the bundle's pack, which starts at the
+// offset, and puts the pack into the clone only when all are sound. git fetch does
+// so itself with fetch.fsckObjects, but before git 2.46 it ignores that setting for
+// a bundle, without a word.
+func (w Workspace) checkPack(ctx context.Context, bundle *os.File, offset int64) error {
+	if _, err := bundle.Seek(offset, io.SeekStart); err != nil {
+		return err
+	}
+	_, err := git{dir: w.Clone, env: ownSettings, in: bundle}.run(ctx, "index-pack", "--strict", "--fix-thin", "--stdin")
+	return err
+}
+
 // Delete deletes the workspace at the end of the run. Only the job account can.
 // The runner's clone and the bundle stay.
 func (w Workspace) Delete(ctx context.Context) error {
@@ -191,11 +205,12 @@ func (w Workspace) ref(name string) string {
 	return "refs/let-him-cook/runs/" + run + "/" + name
 }
 
+// ownSettings keeps the maintainer's settings away from git.
+var ownSettings = []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
+
 // git runs in the runner's clone, without the maintainer's own settings and hooks.
 func (w Workspace) git(ctx context.Context, args ...string) (string, error) {
-	return git{dir: w.Clone, env: []string{
-		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
-	}}.run(ctx, append([]string{"-c", "core.hooksPath=/dev/null"}, args...)...)
+	return git{dir: w.Clone, env: ownSettings}.run(ctx, append([]string{"-c", "core.hooksPath=/dev/null"}, args...)...)
 }
 
 // readHeader returns the commits that a bundle names. It refuses any name but the

@@ -173,6 +173,7 @@ func Clean() error {
 type git struct {
 	dir string
 	env []string // on top of this program's own
+	in  *os.File // what the command reads, if anything
 }
 
 // run returns what the command printed, without the line break at the end.
@@ -188,6 +189,9 @@ func (g git) stream(ctx context.Context, out io.Writer, args ...string) error {
 	// A setting such as GIT_DIR would lead git to another repo.
 	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") })
 	cmd.Dir, cmd.Env = g.dir, append(env, g.env...)
+	if g.in != nil {
+		cmd.Stdin = g.in
+	}
 	cmd.Stdout, cmd.Stderr = out, &said
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(said.String()))
