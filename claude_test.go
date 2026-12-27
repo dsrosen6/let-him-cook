@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -17,6 +18,10 @@ import (
 // fakeClaude stands in for Claude Code. $STANDIN_CLAUDE says what it does, and
 // it leaves what it was given in files of the made-up server.
 func fakeClaude(args []string) int {
+	if len(args) == 1 && args[0] == "--version" {
+		fmt.Println(cmp.Or(os.Getenv("STANDIN_CLAUDE_VERSION"), "2.1.358 (Claude Code)"))
+		return 0
+	}
 	asked, err := json.Marshal(args)
 	if err != nil {
 		panic(err)
@@ -25,6 +30,9 @@ func fakeClaude(args []string) int {
 	message, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		panic(err)
+	}
+	if len(message) == 0 {
+		panic("Input must be provided") // as the real one says
 	}
 	write("claude.message", string(message))
 	// A session that goes on also remembers what it was told before.
@@ -83,6 +91,15 @@ func fakeClaude(args []string) int {
 		fakeClaudeGit("add", path)
 		fakeClaudeGit("commit", "-q", "-m", message)
 	}
+	// Only a stand-in session has an API of its own.
+	kind, does := "real", os.Getenv("STANDIN_CLAUDE")
+	if api := os.Getenv("ANTHROPIC_BASE_URL"); api != "" {
+		kind, does = "stand-in", cmp.Or(os.Getenv("STANDIN_CLAUDE_STANDIN"), "builds")
+		if response, err := http.Head(api); err != nil || response.StatusCode != http.StatusNotFound {
+			panic(fmt.Sprint("the stand-in API answered ", response, err))
+		}
+	}
+	appendTo("claude.sessions", kind+"\n")
 	undo := func() { fakeClaudeGit("revert", "--no-edit", "HEAD") }
 	token := func() string {
 		text, err := os.ReadFile(server("state/claude-token"))
@@ -91,8 +108,18 @@ func fakeClaude(args []string) int {
 		}
 		return strings.TrimSpace(string(text))
 	}
-	const built = `{"outcome":"built","title":"Add an export"}`
-	switch does := os.Getenv("STANDIN_CLAUDE"); does {
+	const (
+		rest  = `"decisions":[],"choices":[],"how_to_try":"","missing":[],"skipped":[]}`
+		built = `{"outcome":"built","title":"Add an export",` + rest
+	)
+	// What a session does only the first time is after "at first, ".
+	if first, found := strings.CutPrefix(does, "at first, "); found {
+		does = "builds"
+		if strings.Count(readServer("claude.sessions"), "real") == 1 {
+			does = first
+		}
+	}
+	switch does {
 	case "builds":
 		commit()
 		answer(built)
@@ -116,7 +143,7 @@ func fakeClaude(args []string) int {
 		answer(built)
 	case "leaks the token in the title":
 		commit()
-		answer(`{"outcome":"built","title":"Add an export with ` + token() + `"}`)
+		answer(`{"outcome":"built","title":"Add an export with ` + token() + `",` + rest)
 	case "leaks a token that was replaced since":
 		put("notes.txt", token(), "add notes")
 		write("state/claude-token", "sk-ant-oat01-another_made-up-token\n")
@@ -154,7 +181,22 @@ func fakeClaude(args []string) int {
 		fakeClaudeGit("commit", "-q", "-m", "all of it")
 		answer(built)
 	case "asks":
-		answer(`{"outcome":"question","title":""}`)
+		answer(`{"outcome":"question","title":"","question":"Which list?",` + rest)
+	case "asks nothing":
+		commit()
+		answer(`{"outcome":"question","title":"",` + rest)
+	case "fills in another form":
+		commit()
+		answer(`{"outcome":"built","title":"Add an export"}`)
+	case "builds and ends badly":
+		commit()
+		answer(built)
+		return 1
+	case "runs out of budget":
+		commit()
+		// As Claude Code 2.1.358 ends.
+		fmt.Println(`{"is_error":true,"subtype":"error_max_budget_usd","errors":["Reached maximum budget ($25)"],"type":"result"}`)
+		return 1
 	case "hangs":
 		commit()
 		write("hanging", "")
@@ -177,6 +219,25 @@ func fakeClaude(args []string) int {
 		panic("the fake claude can't do this: " + does)
 	}
 	return 0
+}
+
+func appendTo(name, text string) {
+	file, err := os.OpenFile(server(name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		panic(err)
+	}
+	defer file.Close()
+	if _, err := file.WriteString(text); err != nil {
+		panic(err)
+	}
+}
+
+func readServer(name string) string {
+	text, err := os.ReadFile(server(name))
+	if err != nil {
+		panic(err)
+	}
+	return string(text)
 }
 
 // answer ends a session the way Claude Code does with --output-format json.

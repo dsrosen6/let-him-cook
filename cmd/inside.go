@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/dsrosen6/let-him-cook/jobunit"
+	"github.com/dsrosen6/let-him-cook/standin"
 	"github.com/dsrosen6/let-him-cook/workspace"
 	"github.com/spf13/cobra"
 )
@@ -46,6 +47,20 @@ func newAttackCmd() *cobra.Command {
 				os.Remove(file.Name())
 			}
 			return json.MarshalWrite(cmd.OutOrStdout(), jobunit.Attack(cmd.Context(), targets))
+		},
+	}
+}
+
+func newStandInCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:    "stand-in COMMAND...",
+		Short:  "Start Claude Code against an imitation of the Claude API",
+		Hidden: true,
+		Args:   cobra.MinimumNArgs(1),
+		// All of it is the command to start.
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return standin.Run(cmd.Context(), args, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
 }

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Runs the tests of the real job unit in an LXD container that is deleted
 # afterwards. Nothing on this machine's own systemd is touched. Needs LXD, an
-# account in the lxd group, and Go. Arguments go to the test program, such as
-# -test.run TestSystemdAttack.
+# account in the lxd group, Go, and Claude Code, which gets no login. Arguments go
+# to the test program, such as -test.run TestSystemdAttack.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 image=${COOK_TEST_IMAGE:-ubuntu:26.04}
+claude=$(readlink -f "$(command -v claude)")
 container=let-him-cook-tests-$$
 work=$(mktemp -d)
 cleanup() {
@@ -22,6 +23,7 @@ lxc launch "$image" "$container" --ephemeral </dev/null
 wait "$build"
 
 lxc file push --mode 0755 "$work/tests" "$container/opt/tests"
+lxc file push --mode 0755 "$claude" "$container/usr/local/bin/claude"
 # As much of Go as downloading a module takes.
 goroot=$(go env GOROOT)
 lxc exec "$container" -- mkdir -p /opt/go/bin /opt/go/pkg/tool

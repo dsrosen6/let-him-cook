@@ -1,9 +1,12 @@
 name: CI
 
-# The release workflow calls this one for a tag.
+# The release workflow calls this one for a tag. The weekly run is there because
+# an update of Claude Code can break something when nothing was pushed.
 on:
   push:
     branches: ["**"]
+  schedule:
+    - cron: "23 4 * * 1"
   workflow_call:
 
 permissions:
@@ -36,8 +39,10 @@ jobs:
         run: curl -fsSL https://claude.ai/install.sh | bash
       - run: ~/.local/bin/claude plugin validate --strict plugin
 
-  # The real job unit. GitHub deletes this machine afterwards. It has to be
-  # Ubuntu 26.04, because 24.04 has a systemd that cook refuses.
+  # The real job unit, and in it the real Claude Code against an imitation of the
+  # Claude API, so it needs no login and spends no usage. GitHub deletes this
+  # machine afterwards. It has to be Ubuntu 26.04, because 24.04 has a systemd that
+  # cook refuses.
   systemd:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -46,7 +51,11 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: Attack the job unit
+      - name: Install Claude Code
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+      - name: Attack the job unit, and have stand-in sessions in it
         env:
           CGO_ENABLED: "0"
           COOK_THROWAWAY_MACHINE: "yes"
