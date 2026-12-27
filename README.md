@@ -21,7 +21,7 @@ Its only way to the internet is a proxy in `cook`, which lets HTTPS through to t
 | `make systemd-test` | Installs the real job unit in an LXD container and attacks it, then deletes the container. It never touches your own systemd. |
 | `make vet` | `go vet` and `shellcheck` |
 
-The systemd tests need the internet. Docker's firewall rules keep LXD containers on the same machine offline until these two commands, which last until a reboot, let them through:
+The systemd tests need the internet. Docker's firewall rules can keep LXD containers on the same machine offline. These two commands let them through until a reboot:
 
 ```sh
 sudo iptables -I DOCKER-USER -i lxdbr0 -j ACCEPT
