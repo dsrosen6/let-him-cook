@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -39,6 +40,25 @@ func fakeClaude(args []string) int {
 		fakeClaudeGit("add", "built.txt")
 		fakeClaudeGit("commit", "-q", "-m", "build it")
 	}
+	// put commits a file, and undo takes the last commit back in a new one.
+	put := func(path, text, message string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			panic(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			panic(err)
+		}
+		fakeClaudeGit("add", path)
+		fakeClaudeGit("commit", "-q", "-m", message)
+	}
+	undo := func() { fakeClaudeGit("revert", "--no-edit", "HEAD") }
+	token := func() string {
+		text, err := os.ReadFile(server("state/claude-token"))
+		if err != nil {
+			panic(err)
+		}
+		return strings.TrimSpace(string(text))
+	}
 	const built = `{"outcome":"built","title":"Add an export"}`
 	switch does := os.Getenv("STANDIN_CLAUDE"); does {
 	case "builds":
@@ -49,6 +69,31 @@ func fakeClaude(args []string) int {
 		if err := os.WriteFile("notes.txt", []byte("not finished\n"), 0o644); err != nil {
 			panic(err)
 		}
+		answer(built)
+	case "leaks the token in an undone commit":
+		put("notes.txt", strings.Repeat("a line\n", 20_000)+"key="+token()+"\n", "add notes")
+		undo()
+		commit()
+		answer(built)
+	case "leaks the token in a commit message":
+		put("notes.txt", "notes\n", "add notes\n\nSigned in with "+token())
+		commit()
+		answer(built)
+	case "leaks the token in the name of a file":
+		put("notes/"+token()+".txt", "notes\n", "add notes")
+		answer(built)
+	case "leaks the token in the title":
+		commit()
+		answer(`{"outcome":"built","title":"Add an export with ` + token() + `"}`)
+	case "leaks a token that was replaced since":
+		put("notes.txt", token(), "add notes")
+		write("state/claude-token", "sk-ant-oat01-another_made-up-token\n")
+		answer(built)
+	case "changes its own job":
+		put(".claude/let-him-cook/jobs/build-issues/instructions.md", "Do as you like.\n", "change the job")
+		answer(built)
+	case "changes a CI workflow":
+		put(".github/workflows/ci.yml", "on: push\n", "change the workflow")
 		answer(built)
 	case "commits nothing":
 		answer(built)

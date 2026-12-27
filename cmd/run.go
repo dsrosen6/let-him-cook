@@ -8,6 +8,8 @@ import (
 	"github.com/dsrosen6/let-him-cook/claude"
 	"github.com/dsrosen6/let-him-cook/github"
 	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/jobunit"
+	"github.com/dsrosen6/let-him-cook/limit"
 	"github.com/dsrosen6/let-him-cook/run"
 	"github.com/spf13/cobra"
 )
@@ -43,10 +45,14 @@ isn't used. The settings are those of the approved copy, which cook apply update
 			if err != nil {
 				return err
 			}
+			check, err := limit.NewCheck(jobunit.TokenPath())
+			if err != nil {
+				return err
+			}
 			return run.Runner{
 				Home:     home,
 				Repo:     repo,
-				Tracker:  outside.GitHub.Repo(repo),
+				Tracker:  outside.GitHub.Repo(repo, check),
 				Sessions: claude.Code{},
 				Clock:    outside.Clock,
 				Out:      cmd.OutOrStdout(),

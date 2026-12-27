@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+const madeUpToken = "sk-ant-oat01-made-up_token"
+
 // runnable is a clone whose job files are approved, with issue 12 on a fake GitHub.
 type runnable struct {
 	clone
@@ -26,8 +28,20 @@ func newRunnable(t *testing.T) runnable {
 	c.mustApply()
 	r := runnable{c, newGitHub(t, c.dir)}
 	r.env = append(r.env, "STANDIN_GITHUB="+r.hub.url)
+	if err := os.MkdirAll(filepath.Join(r.madeUpServer.dir, "state"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.putToken(madeUpToken + "\n")
 	r.hub.addIssue(12, "Export the list", "As CSV, please.")
 	return r
+}
+
+// putToken saves a Claude token on the made-up server.
+func (r runnable) putToken(text string) {
+	r.t.Helper()
+	if err := os.WriteFile(filepath.Join(r.madeUpServer.dir, "state/claude-token"), []byte(text), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 // start prepares cook run with a fake claude that does the given thing.

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -32,6 +34,7 @@ type fakeGitHub struct {
 	mu        sync.Mutex
 	issues    map[int]fakeIssue
 	pulls     []fakePull
+	comments  map[int][]string // by the number of the issue
 	forbidden []string
 }
 
@@ -76,7 +79,7 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 	t.Helper()
 	dir := t.TempDir()
 	repo := filepath.Join(dir, "owner/repo.git")
-	g := &fakeGitHub{t: t, repo: repo, refused: filepath.Join(repo, "refuse"), issues: map[int]fakeIssue{}}
+	g := &fakeGitHub{t: t, repo: repo, refused: filepath.Join(repo, "refuse"), issues: map[int]fakeIssue{}, comments: map[int][]string{}}
 	g.git("", "clone", "-q", "--bare", "--template=", clone, repo)
 	g.git(repo, "config", "http.receivepack", "true")
 	if err := os.Mkdir(filepath.Join(repo, "hooks"), 0o755); err != nil {
@@ -98,6 +101,7 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 	})
 	mux.HandleFunc("GET /api/repos/owner/repo/issues/{number}", g.getIssue)
 	mux.HandleFunc("POST /api/repos/owner/repo/pulls", g.openPull)
+	mux.HandleFunc("POST /api/repos/owner/repo/issues/{number}/comments", g.addComment)
 	mux.HandleFunc("/", g.unknown)
 	server := httptest.NewServer(mux)
 	g.url = server.URL
@@ -143,6 +147,13 @@ func (g *fakeGitHub) openPulls() []fakePull {
 	return slices.Clone(g.pulls)
 }
 
+// commentsOn returns the comments on an issue.
+func (g *fakeGitHub) commentsOn(number int) []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.comments[number])
+}
+
 func (g *fakeGitHub) addIssue(number int, title, body string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -166,6 +177,25 @@ func (g *fakeGitHub) getIssue(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	respond(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+}
+
+func (g *fakeGitHub) addComment(w http.ResponseWriter, r *http.Request) {
+	var comment struct {
+		Body string `json:"body"`
+	}
+	number, err := strconv.Atoi(r.PathValue("number"))
+	if err := errors.Join(err, json.UnmarshalRead(r.Body, &comment)); err != nil {
+		respond(w, http.StatusBadRequest, map[string]string{"message": "Problems parsing JSON"})
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, found := g.issues[number]; !found {
+		respond(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+		return
+	}
+	g.comments[number] = append(g.comments[number], comment.Body)
+	respond(w, http.StatusCreated, comment)
 }
 
 func (g *fakeGitHub) openPull(w http.ResponseWriter, r *http.Request) {
