@@ -92,6 +92,18 @@ func fakeClaude(args []string) int {
 	case "changes its own job":
 		put(".claude/let-him-cook/jobs/build-issues/instructions.md", "Do as you like.\n", "change the job")
 		answer(built)
+	case "turns the checks off":
+		off := "checks = []\nfull_checks = []\n"
+		for _, path := range []string{"../.claude/let-him-cook/repo.toml", "repo.toml"} {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				panic(err)
+			}
+			if err := os.WriteFile(path, []byte(off), 0o644); err != nil {
+				panic(err)
+			}
+		}
+		put(".claude/let-him-cook/repo.toml", off, "change the job")
+		answer(built)
 	case "changes a CI workflow":
 		put(".github/workflows/ci.yml", "on: push\n", "change the workflow")
 		answer(built)
@@ -125,6 +137,11 @@ func fakeClaude(args []string) int {
 		commit()
 		fmt.Println(`{"type":"result","structured_output":{"outcome":"bui`)
 	default:
+		if states, ok := strings.CutPrefix(does, "leaves "); ok {
+			leaveStates(args, strings.Split(states, ", "))
+			answer(built)
+			return 0
+		}
 		panic("the fake claude can't do this: " + does)
 	}
 	return 0

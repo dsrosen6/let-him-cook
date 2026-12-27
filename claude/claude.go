@@ -36,12 +36,20 @@ func Program() (string, error) {
 // Code is Claude Code.
 type Code struct{}
 
-// Build starts a new session in the workspace and waits for its answer.
+// Build starts or continues a session in the workspace and waits for its answer.
 func (Code) Build(ctx context.Context, s run.Session) (run.Answer, workspace.Work, error) {
 	// The kernel allows 128 KiB for one argument, and GitHub 65,536 characters for
 	// an issue. Only a very long issue in another alphabet doesn't fit.
 	command := []string{jobunit.Claude, "--print", "--output-format", "json",
-		"--model", s.Model.Name, "--effort", s.Model.Effort, s.Message}
+		"--model", s.Model.Name, "--effort", s.Model.Effort}
+	// What Claude Code keeps of a session is in its home folder, which is the
+	// workspace's.
+	if s.Continue {
+		command = append(command, "--resume", s.ID)
+	} else {
+		command = append(command, "--session-id", s.ID)
+	}
+	command = append(command, s.Message)
 
 	var out output
 	exit, work, err := s.Workspace.Session(ctx, command, &out)

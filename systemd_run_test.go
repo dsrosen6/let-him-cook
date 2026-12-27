@@ -212,3 +212,19 @@ func TestSystemdRunNamesCookInstallForAChangedUnit(t *testing.T) {
 	}
 	r.mustRun("", "12")
 }
+
+// The session goes on in its own workspace, and the checks have another one.
+func TestSystemdRunRepairsAFailedCheck(t *testing.T) {
+	r := newRealRunnable(t, "leaves fast, good", nil)
+	settings, err := os.ReadFile(filepath.Join(r.dir, jobFiles, "repo.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.setChecksIn(string(settings), []string{fast}, []string{full})
+	r.hub.addIssue(12, "Export the list", "")
+	contains(t, r.mustRun("", "12"), "The session gets try 1 of 2", "Opened ")
+	head := r.hub.openPulls()[0].Head
+	if got := r.hub.git(r.hub.repo, "log", "--format=%s", "main.."+head); got != "build 2\nbuild 1" {
+		t.Errorf("the branch adds the commits %q", got)
+	}
+}
