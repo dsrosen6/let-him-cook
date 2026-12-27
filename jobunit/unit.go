@@ -23,6 +23,10 @@ import (
 	"github.com/dsrosen6/let-him-cook/proxy"
 )
 
+// Input is the name of a file in a run's folder that the command reads as its
+// standard input, if it is there.
+const Input = "input"
+
 const (
 	commandFile = "command.json"
 	socketFile  = "socket"

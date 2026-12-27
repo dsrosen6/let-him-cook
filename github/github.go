@@ -22,14 +22,26 @@ import (
 // maxAnswer bounds what one request can bring back.
 const maxAnswer = 32 << 20
 
-// Server is a GitHub, by its two addresses.
+// Server is a GitHub, by its addresses.
 type Server struct {
 	API string // such as https://api.github.com
 	Git string // such as https://github.com
+	Raw string // has the files of public repos
+	// Attachments are what the address of an attached image can start with.
+	Attachments []string
 }
 
 // Public is github.com.
-var Public = Server{API: "https://api.github.com", Git: "https://github.com"}
+var Public = Server{
+	API: "https://api.github.com",
+	Git: "https://github.com",
+	Raw: "https://raw.githubusercontent.com",
+	Attachments: []string{
+		"https://private-user-images.githubusercontent.com/",
+		"https://user-images.githubusercontent.com/", // until 2023
+		"https://github.com/user-attachments/assets/",
+	},
+}
 
 // Repo is one repo on GitHub.
 type Repo struct {
@@ -42,18 +54,6 @@ type Repo struct {
 // Repo returns the repo with a name such as owner/repo.
 func (s Server) Repo(name string, check *limit.Check) Repo {
 	return Repo{s, name, &http.Client{Timeout: time.Minute}, check}
-}
-
-// Issue returns an issue as it is now.
-func (r Repo) Issue(ctx context.Context, number int) (run.Issue, error) {
-	var issue struct {
-		Title string `json:"title"`
-		Body  string `json:"body"` // null when it is empty
-	}
-	if err := r.call(ctx, http.MethodGet, fmt.Sprintf("/issues/%d", number), nil, &issue); err != nil {
-		return run.Issue{}, err
-	}
-	return run.Issue{Number: number, Title: issue.Title, Body: issue.Body}, nil
 }
 
 // OpenPullRequest opens a pull request and returns its address.
@@ -81,9 +81,22 @@ func (r Repo) Comment(ctx context.Context, number int, text string) error {
 	return r.call(ctx, http.MethodPost, fmt.Sprintf("/issues/%d/comments", number), send, new(struct{}))
 }
 
-// call makes one request about the repo and reads the answer into got. Every
-// request to the API is made here, so none gets past the check.
+// call makes one request about the repo and reads the answer into got.
 func (r Repo) call(ctx context.Context, method, path string, send, got any) error {
+	return r.request(ctx, method, r.server.API+"/repos/"+r.name+path, send, got)
+}
+
+// refusal is an answer of GitHub's API that isn't a success.
+type refusal struct {
+	status       int
+	text, reason string
+}
+
+func (r *refusal) Error() string { return fmt.Sprintf("GitHub answered %s: %s", r.text, r.reason) }
+
+// request makes one request to GitHub's API and reads the answer into got. Every
+// request but those for images is made here, so none gets past the check.
+func (r Repo) request(ctx context.Context, method, address string, send, got any) error {
 	var body []byte
 	if send != nil {
 		var err error
@@ -91,10 +104,10 @@ func (r Repo) call(ctx context.Context, method, path string, send, got any) erro
 			return err
 		}
 	}
-	if err := r.check.Texts(path, string(body)); err != nil {
+	if err := r.check.Texts(address, string(body)); err != nil {
 		return err
 	}
-	request, err := http.NewRequestWithContext(ctx, method, r.server.API+"/repos/"+r.name+path, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, method, address, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -111,11 +124,11 @@ func (r Repo) call(ctx context.Context, method, path string, send, got any) erro
 		return fmt.Errorf("reading GitHub's answer: %w", err)
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		var refusal struct {
+		var said struct {
 			Message string `json:"message"`
 		}
-		_ = json.Unmarshal(answer, &refusal) // a proxy in between may answer in HTML
-		return fmt.Errorf("GitHub answered %s: %s", response.Status, job.Printable(refusal.Message))
+		_ = json.Unmarshal(answer, &said) // a proxy in between may answer in HTML
+		return &refusal{response.StatusCode, response.Status, job.Printable(said.Message)}
 	}
 	if err := json.Unmarshal(answer, got); err != nil {
 		return fmt.Errorf("reading GitHub's answer: %w", err)

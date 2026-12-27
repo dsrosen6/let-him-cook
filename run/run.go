@@ -21,7 +21,11 @@ import (
 // methods change anything there, and each of them returns a limit.Refusal in place
 // of sending what breaks a hard limit.
 type Tracker interface {
-	Issue(ctx context.Context, number int) (Issue, error)
+	// Issue returns an issue with text from anyone, or ErrNoAccess.
+	Issue(ctx context.Context, ref Ref) (Issue, error)
+	// CanWrite says whether an account has write access to the repo.
+	CanWrite(ctx context.Context, account string) (bool, error)
+	Image(ctx context.Context, image Image) ([]byte, error)
 	// Fetch brings a branch into the clone and returns its newest commit.
 	Fetch(ctx context.Context, clone, branch string) (commit string, err error)
 	// Push makes a new branch that ends at a commit of the clone.
@@ -30,12 +34,6 @@ type Tracker interface {
 	OpenPullRequest(ctx context.Context, p PullRequest) (address string, err error)
 	// Comment adds a comment to an issue or a pull request.
 	Comment(ctx context.Context, number int, text string) error
-}
-
-// Issue is what a person asks for.
-type Issue struct {
-	Number      int
-	Title, Body string
 }
 
 // PullRequest asks to merge the branch Head into the branch Base.
@@ -56,6 +54,8 @@ type Session struct {
 	Env       map[string]string
 	Model     job.Model
 	Message   string
+	// Files are what the message names in jobunit.Inside.
+	Files map[string][]byte
 }
 
 // Outcome is how a session says that it ended.
@@ -108,11 +108,11 @@ func (r Runner) Build(ctx context.Context, number int) error {
 	if err != nil {
 		return err
 	}
-	issue, err := r.Tracker.Issue(ctx, number)
+	request, err := r.read(ctx, number)
 	if err != nil {
-		return fmt.Errorf("reading issue %d: %w", number, err)
+		return err
 	}
-	fmt.Fprintf(r.Out, "Building issue %d of %s: %s\n", number, r.Repo, job.Printable(issue.Title))
+	fmt.Fprintf(r.Out, "Building issue %d of %s: %s\n", number, r.Repo, job.Printable(request.issue.Title))
 
 	// The time keeps apart the runs of one issue, and the branches that they push.
 	id := fmt.Sprintf("%d-%s", number, r.Clock.Now().UTC().Format("20060102T150405Z"))
@@ -130,7 +130,8 @@ func (r Runner) Build(ctx context.Context, number int) error {
 		Workspace: space,
 		Env:       repo.Env,
 		Model:     theJob.Build,
-		Message:   message(issue),
+		Message:   request.message(jobunit.Inside(space.Run)),
+		Files:     request.files,
 	})
 	// The work is in the runner's clone by now, whatever became of the session.
 	deleteErr := space.Delete(context.WithoutCancel(ctx))
@@ -143,7 +144,7 @@ func (r Runner) Build(ctx context.Context, number int) error {
 		}, theJob.Lift)
 	}
 	if refusal, ok := errors.AsType[limit.Refusal](err); ok {
-		if commentErr := r.Tracker.Comment(ctx, number, refusal.Comment()); commentErr != nil {
+		if commentErr := r.Tracker.Comment(ctx, number, refusedTag+"\n"+refusal.Comment()); commentErr != nil {
 			err = errors.Join(err, fmt.Errorf("saying so on issue %d: %w", number, commentErr))
 		}
 	}
@@ -264,9 +265,4 @@ func (r Runner) publish(ctx context.Context, space workspace.Workspace, answer A
 	}
 	fmt.Fprintf(r.Out, "Opened %s\n", job.Printable(address))
 	return nil
-}
-
-// message is what the session is asked.
-func message(issue Issue) string {
-	return fmt.Sprintf("Build issue %d, and commit your work on the current branch.\n\n# %s\n\n%s\n", issue.Number, issue.Title, issue.Body)
 }

@@ -30,6 +30,7 @@ func TestMain(m *testing.M) {
 	name := filepath.Base(os.Args[0])
 	if dir := os.Getenv("STANDIN_SERVER"); dir != "" {
 		jobunit.State = filepath.Join(dir, "state")
+		jobunit.Inside = func(run string) string { return filepath.Join(jobunit.Handover(), run) }
 		outside = cmd.Outside{GitHub: gitHubAt(os.Getenv("STANDIN_GITHUB")), Clock: setClock{filepath.Join(dir, "clock")}}
 	}
 	switch {
@@ -43,7 +44,7 @@ func TestMain(m *testing.M) {
 		copyOut(conn, os.Getenv("STANDIN_MESSAGES"))
 		conn.Close()
 	case name == "runner":
-		os.Exit(runWorkspaceStep(os.Args[1:]))
+		os.Exit(runWorkspaceStep(os.Stdin))
 	case name == "cook" && len(os.Args) > 1 && os.Args[1] == "attack" && os.Getenv("STANDIN_UNIT") == "holds":
 		var held []jobunit.Result
 		for _, attack := range jobunit.AttackNames() {

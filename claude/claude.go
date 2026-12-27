@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/jobunit"
 	"github.com/dsrosen6/let-him-cook/run"
 	"github.com/dsrosen6/let-him-cook/workspace"
 )
@@ -32,13 +33,15 @@ func (Code) Build(ctx context.Context, s run.Session) (run.Answer, workspace.Wor
 	for _, name := range slices.Sorted(maps.Keys(s.Env)) {
 		command = append(command, name+"="+s.Env[name])
 	}
-	// The kernel allows 128 KiB for one argument, and GitHub 65,536 characters for
-	// an issue. Only a very long issue in another alphabet doesn't fit.
 	command = append(command, "claude", "--print", "--output-format", "json",
-		"--model", s.Model.Name, "--effort", s.Model.Effort, s.Message)
+		"--model", s.Model.Name, "--effort", s.Model.Effort)
+	// Linux allows 128 KiB for one argument, and an issue with its comments can be
+	// longer. So the message is what Claude Code reads.
+	files := map[string][]byte{jobunit.Input: []byte(s.Message)}
+	maps.Copy(files, s.Files)
 
 	var out output
-	exit, work, err := s.Workspace.Session(ctx, command, &out)
+	exit, work, err := s.Workspace.Session(ctx, command, files, &out)
 	if err != nil {
 		return run.Answer{}, work, err
 	}

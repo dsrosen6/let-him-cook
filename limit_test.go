@@ -60,6 +60,8 @@ func TestRunPublishesALiftedWorkflowChange(t *testing.T) {
 	if comments := r.hub.commentsOn(12); len(comments) != 1 {
 		t.Errorf("the issue has the comments %q, want only that of the first run", comments)
 	}
+	// The second session doesn't take that one for the maintainer's.
+	contains(t, r.message(), "Left out of issue owner/repo#12: 1 comment.")
 }
 
 func TestRunNeedsATokenToLookFor(t *testing.T) {

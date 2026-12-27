@@ -3,10 +3,12 @@ package main
 import (
 	"encoding/json/v2"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -19,6 +21,25 @@ func fakeClaude(args []string) int {
 		panic(err)
 	}
 	write("claude.json", string(asked))
+	message, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		panic(err)
+	}
+	write("claude.message", string(message))
+	// The files are gone when the session ends.
+	images := map[string][]byte{}
+	for _, line := range regexp.MustCompile(`(?m)^(\S+) is (/\S+)$`).FindAllStringSubmatch(string(message), -1) {
+		content, err := os.ReadFile(line[2])
+		if err != nil {
+			panic(err)
+		}
+		images[line[1]] = append([]byte(filepath.Ext(line[2])+" "), content...)
+	}
+	seen, err := json.Marshal(images)
+	if err != nil {
+		panic(err)
+	}
+	write("claude.images", string(seen))
 	write("claude.env", strings.Join(os.Environ(), "\n"))
 	// The proxy refuses a request without HTTPS even to a granted host, but for
 	// another reason. So this needs no internet.

@@ -31,6 +31,10 @@ func Root() string { return filepath.Join(State, "root") }
 // Handover holds a folder for each run, in which the runner hands in files.
 func Handover() string { return filepath.Join(State, "handover") }
 
+// Inside is where a run's folder is inside the job unit. It is a variable only
+// because the everyday tests have no mounts.
+var Inside = func(run string) string { return "/run/let-him-cook" }
+
 // TokenPath is the file with the Claude token. The maintainer's account can
 // change what is in it, but can't put a link in its place.
 func TokenPath() string { return filepath.Join(State, "claude-token") }

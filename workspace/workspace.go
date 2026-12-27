@@ -74,9 +74,11 @@ func (w Workspace) Make(ctx context.Context) error {
 
 // Session carries out command in the workspace, with the restrictions of a
 // session, copies what it prints to out, and fetches the work. The work comes
-// back also when the session was killed or ctx ended, beside the error.
-func (w Workspace) Session(ctx context.Context, command []string, out io.Writer) (exit int, work Work, err error) {
-	exit, err = w.do(ctx, jobunit.Session, command, out)
+// back also when the session was killed or ctx ended, beside the error. The files
+// are in jobunit.Inside for as long as the session goes on, and it can't change
+// them. The one named jobunit.Input is its standard input.
+func (w Workspace) Session(ctx context.Context, command []string, files map[string][]byte, out io.Writer) (exit int, work Work, err error) {
+	exit, err = w.do(ctx, jobunit.Session, command, files, out)
 	// A new start of the unit, so nothing that the session left running is there.
 	work, fetchErr := w.Fetch(context.WithoutCancel(ctx))
 	return exit, work, errors.Join(err, fetchErr)
@@ -84,12 +86,20 @@ func (w Workspace) Session(ctx context.Context, command []string, out io.Writer)
 
 // Check carries out command in the workspace, with the restrictions of a check.
 func (w Workspace) Check(ctx context.Context, command []string, out io.Writer) (exit int, err error) {
-	return w.do(ctx, jobunit.Check, command, out)
+	return w.do(ctx, jobunit.Check, command, nil, out)
 }
 
-func (w Workspace) do(ctx context.Context, kind jobunit.Kind, command []string, out io.Writer) (int, error) {
+func (w Workspace) do(ctx context.Context, kind jobunit.Kind, command []string, files map[string][]byte, out io.Writer) (int, error) {
 	inRepo := append([]string{"env", "--chdir=" + repoFolder}, command...)
-	return jobunit.Systemd{Hosts: w.Hosts}.Run(ctx, kind, w.Run, inRepo, out)
+	unit := jobunit.Systemd{Hosts: w.Hosts, HandIn: func(folder string) error {
+		for name, content := range files {
+			if err := writeFile(filepath.Join(folder, name), bytes.NewReader(content)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}}
+	return unit.Run(ctx, kind, w.Run, inRepo, out)
 }
 
 // Fetch brings the work into the runner's clone and keeps the bundle. A bundle
@@ -302,12 +312,17 @@ func (l *limited) Write(p []byte) (int, error) {
 }
 
 // copyFile makes a copy that every account can read.
-func copyFile(to, from string) (err error) {
+func copyFile(to, from string) error {
 	in, err := os.Open(from)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+	return writeFile(to, in)
+}
+
+// writeFile makes a file that every account can read.
+func writeFile(to string, in io.Reader) (err error) {
 	out, err := os.Create(to)
 	if err != nil {
 		return err
