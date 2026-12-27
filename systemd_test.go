@@ -378,3 +378,43 @@ print(c.recv(99).decode())`
 		t.Errorf("a program couldn't use a server it started:\n%s", out)
 	}
 }
+
+// The real systemd judges the start times, and the real unit hides the copy.
+func TestSystemdApply(t *testing.T) {
+	unit := installed(t)
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(program, filepath.Join(dir, "bin", "cook")); err != nil {
+		t.Fatal(err)
+	}
+	c := cloneOn(madeUpServer{t, dir, os.Environ()})
+
+	for _, start := range []string{"every night", "25:00", "--help", `*:0/15\nUnit=other.service`} {
+		c.write("jobs/build-issues/job.toml", strings.Replace(jobToml, "*:0/15", start, 1))
+		c.commit()
+		out, err := c.apply(theCode)
+		if err == nil {
+			t.Errorf("cook apply accepted the start %q", start)
+		}
+		contains(t, out, "systemd doesn't accept")
+	}
+	for _, start := range []string{"*:0/15", "08,17:00", "Mon..Fri 22:00"} {
+		c.write("jobs/build-issues/job.toml", strings.Replace(jobToml, "*:0/15", start, 1))
+		c.commit()
+		c.mustApply()
+	}
+
+	approved := filepath.Join(home(t), ".local/state/let-him-cook/repos/owner/repo/approved.json")
+	if _, err := os.Stat(approved); err != nil {
+		t.Fatal(err)
+	}
+	if exit, out := inUnit(t, unit, "reads-approved", "cat", approved); exit == 0 || !strings.Contains(out, "No such file") {
+		t.Errorf("the approved copy exists inside the unit: exit code %d\n%s", exit, out)
+	}
+}

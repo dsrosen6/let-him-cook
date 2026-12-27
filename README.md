@@ -6,6 +6,8 @@ What works so far is `cook install`. It creates the job account and the job unit
 
 The job unit also mounts `/etc`, read-only, because installed tools need it. So a session can read every file there that all accounts on the server can read, and what it reads could end up in a public pull request: keep secrets in `/etc` readable by root only.
 
+`cook apply`, run in a clone, reads the job files in the last commit under `.claude/let-him-cook/`, shows what changed since the approved copy, and updates that copy after a printed code is typed back.
+
 ## Working on it
 
 | Command | What it does |
