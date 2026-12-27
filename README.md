@@ -19,4 +19,6 @@ CI runs all of them on every push, the systemd tests on GitHub's own Ubuntu 26.0
 
 A setting in the job unit comes with an attack in `jobunit/attacks.go` that fails without it, and a line in `TestSystemdWeakenedUnit` that shows so.
 
+The plugin is the folder `plugin`, and the version in its manifest is also the version of `cook`. Pushing the tag `v` plus that version runs every test, publishes the downloads and then moves the `release` branch, which holds the plugin with their checksums. `scripts/release.sh build` and then `scripts/release.sh dry-run` show the result without publishing.
+
 The vocabulary is in [GLOSSARY.md](GLOSSARY.md) and the decisions are in [docs/adr](docs/adr).
