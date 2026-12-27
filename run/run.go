@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -51,7 +52,6 @@ type Sessions interface {
 // Session is what a session gets.
 type Session struct {
 	Workspace workspace.Workspace
-	Env       map[string]string
 	Model     job.Model
 	Message   string
 	// Files are what the message names in jobunit.Inside.
@@ -95,6 +95,7 @@ func (SystemClock) After(d time.Duration) <-chan time.Time { return time.After(d
 type Runner struct {
 	Home     string // the maintainer's home folder
 	Repo     string // such as owner/repo
+	Claude   string // where Claude Code is
 	Tracker  Tracker
 	Sessions Sessions
 	Clock    Clock
@@ -108,18 +109,29 @@ func (r Runner) Build(ctx context.Context, number int) error {
 	if err != nil {
 		return err
 	}
+	// The time keeps apart the runs of one issue, and the branches that they push.
+	id := fmt.Sprintf("%d-%s", number, r.Clock.Now().UTC().Format("20060102T150405Z"))
+	folder := filepath.Join(job.StateFolder(r.Home, r.Repo), "runs", id)
+	programs := filepath.Join(folder, "programs")
+	if err := jobunit.KeepPrograms(programs, r.Claude); err != nil {
+		return fmt.Errorf("putting the programs into the run's own folder: %w", err)
+	}
+	defer func() {
+		os.RemoveAll(programs)
+		os.Remove(folder) // which fails when it holds the work
+	}()
+
 	request, err := r.read(ctx, number)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(r.Out, "Building issue %d of %s: %s\n", number, r.Repo, job.Printable(request.issue.Title))
 
-	// The time keeps apart the runs of one issue, and the branches that they push.
-	id := fmt.Sprintf("%d-%s", number, r.Clock.Now().UTC().Format("20060102T150405Z"))
 	space, err := r.workspace(ctx, repo, theJob.Name, id)
 	if err != nil {
 		return err
 	}
+	space.Folder, space.Programs = folder, programs
 	if err := space.Make(ctx); err != nil {
 		if ctx.Err() != nil {
 			err = errors.Join(err, space.Delete(context.WithoutCancel(ctx))) // it may be half made
@@ -128,7 +140,6 @@ func (r Runner) Build(ctx context.Context, number int) error {
 	}
 	answer, work, err := r.session(ctx, theJob.SessionTime, Session{
 		Workspace: space,
-		Env:       repo.Env,
 		Model:     theJob.Build,
 		Message:   request.message(jobunit.Inside(space.Run)),
 		Files:     request.files,
@@ -191,8 +202,12 @@ func (r Runner) workspace(ctx context.Context, repo job.Repo, jobName, id string
 	if err != nil {
 		return workspace.Workspace{}, err
 	}
-	folder := job.StateFolder(r.Home, r.Repo)
-	clone := filepath.Join(folder, "clone.git")
+	clone := filepath.Join(job.StateFolder(r.Home, r.Repo), "clone.git")
+	unlock, err := workspace.LockClone(ctx, clone)
+	if err != nil {
+		return workspace.Workspace{}, err
+	}
+	defer unlock()
 	if err := workspace.InitClone(ctx, clone); err != nil {
 		return workspace.Workspace{}, fmt.Errorf("making the runner's own clone: %w", err)
 	}
@@ -201,17 +216,17 @@ func (r Runner) workspace(ctx context.Context, repo job.Repo, jobName, id string
 		return workspace.Workspace{}, fmt.Errorf("fetching the base branch %s: %w", repo.Base, err)
 	}
 	return workspace.Workspace{
-		Run:    run,
-		Clone:  clone,
-		Folder: filepath.Join(folder, "runs", id),
-		Start:  start,
-		Hosts:  repo.Hosts,
+		Run:   run,
+		Clone: clone,
+		Start: start,
+		Hosts: repo.Hosts,
+		Env:   repo.Env,
 	}, nil
 }
 
 // session has a session build for no longer than the limit.
 func (r Runner) session(ctx context.Context, limit time.Duration, s Session) (Answer, workspace.Work, error) {
-	fmt.Fprintf(r.Out, "A session is building, for %s at most.\n", limit)
+	fmt.Fprintf(r.Out, "Starting a session, for %s at most.\n", limit)
 	tooLong := fmt.Errorf("it took longer than %s, the time in session_limit", limit)
 	limited, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -231,6 +246,8 @@ func (r Runner) session(ctx context.Context, limit time.Duration, s Session) (An
 		return Answer{}, work, fmt.Errorf("the session was interrupted: %w", err)
 	case limited.Err() != nil:
 		return Answer{}, work, fmt.Errorf("the session was ended, because %w: %w", context.Cause(limited), err)
+	case errors.Is(err, workspace.ErrNotStarted):
+		return Answer{}, work, err
 	default:
 		return Answer{}, work, fmt.Errorf("the session failed: %w", err)
 	}

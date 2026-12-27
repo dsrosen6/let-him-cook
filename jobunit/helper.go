@@ -24,11 +24,11 @@ func Help(ctx context.Context, folder string) error {
 	if err != nil {
 		return err
 	}
-	var command []string
-	if err := json.Unmarshal(encoded, &command); err != nil {
+	var todo order
+	if err := json.Unmarshal(encoded, &todo); err != nil {
 		return fmt.Errorf("reading the command: %w", err)
 	}
-	if len(command) == 0 {
+	if len(todo.Command) == 0 {
 		return errors.New("the run's folder holds an empty command")
 	}
 
@@ -60,7 +60,14 @@ func Help(ctx context.Context, folder string) error {
 		return err
 	}
 	out := sender{conn}
-	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
+	cmd := exec.CommandContext(ctx, todo.Command[0], todo.Command[1:]...)
+	cmd.Env = os.Environ()
+	for name, value := range todo.Env {
+		cmd.Env = append(cmd.Env, name+"="+value)
+	}
+	if own, ok := todo.Env["PATH"]; ok {
+		cmd.Env = append(cmd.Env, "PATH="+folder+":"+own)
+	}
 	cmd.Stdout, cmd.Stderr = out, out
 	if input, err := os.Open(filepath.Join(folder, Input)); err == nil {
 		defer input.Close()

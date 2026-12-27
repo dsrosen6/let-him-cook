@@ -1,0 +1,214 @@
+//go:build systemd
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/dsrosen6/let-him-cook/jobunit"
+)
+
+// newRealRunnable is newRunnable with the real job units and everything else that
+// the machine has. Only claude and GitHub are fake, and the clock stands still. In
+// the unit, the fake claude knows only what the repo's env says.
+func newRealRunnable(t *testing.T, claude string, env map[string]string) runnable {
+	t.Helper()
+	installed(t)
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cook", "claude"} {
+		if err := os.Symlink(program, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := madeUpServer{t, dir, append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "STANDIN_CLOCK="+filepath.Join(dir, "clock"))}
+	s.setClock(startOfTests)
+
+	c := cloneOn(s)
+	settings := []string{`STANDIN_CLAUDE = "` + claude + `"`, `STANDIN_SERVER = "/workspace"`}
+	for name, value := range env {
+		settings = append(settings, fmt.Sprintf("%s = %q", name, value))
+	}
+	c.write("repo.toml", strings.Replace(repoToml, "env = {}", "env = { "+strings.Join(settings, ", ")+" }", 1))
+	c.commit()
+	// Another test may have approved the same files.
+	if err := os.RemoveAll(filepath.Join(home(t), ".local/state/let-him-cook/repos/owner/repo")); err != nil {
+		t.Fatal(err)
+	}
+	c.mustApply()
+	if err := os.WriteFile(jobunit.TokenPath(), []byte(madeUpToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := runnable{c, newGitHub(t, c.dir)}
+	r.env = append(r.env, "STANDIN_GITHUB="+r.hub.url)
+	return r
+}
+
+// realRun is the name that the run of an issue has in systemd.
+func realRun(t *testing.T, issue int) string {
+	t.Helper()
+	name, err := jobunit.RunName("owner", "repo", "build-issues", fmt.Sprintf("%d-%s", issue, startOfTests.Format("20060102T150405Z")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+func TestSystemdRun(t *testing.T) {
+	// Where the unit finds the run's own programs.
+	const own = "/run/let-him-cook"
+	for name, tt := range map[string]struct {
+		env  map[string]string
+		path []string // each has to be on PATH in the session
+	}{
+		"with the usual PATH":  {nil, []string{"/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin"}},
+		"with a PATH from env": {map[string]string{"PATH": "/opt/tool/bin:/usr/bin"}, []string{"/opt/tool/bin", "/usr/bin"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRealRunnable(t, "builds and says where it runs", tt.env)
+			cook, claude := r.ownPrograms()
+			r.hub.addIssue(12, "Export the list", "As CSV, please.")
+			r.hub.whenAsked(func() {
+				if err := errors.Join(os.Remove(cook), os.Remove(claude)); err != nil {
+					t.Error(err)
+				}
+			})
+			contains(t, r.mustRun("", "12"), "Opened "+r.hub.url+"/owner/repo/pull/100")
+
+			pulls := r.hub.openPulls()
+			if len(pulls) != 1 || pulls[0].Body != "Closes #12\n" {
+				t.Fatalf("the pull requests are %+v", pulls)
+			}
+			said := r.hub.git(r.hub.repo, "show", pulls[0].Head+":built.txt")
+			program, path, _ := strings.Cut(said, "\nPATH=")
+			if program != own+"/claude" {
+				t.Errorf("the session ran %s", program)
+			}
+			folders := strings.Split(path, ":")
+			if folders[0] != own {
+				t.Errorf("the run's own programs don't come first on PATH: %s", path)
+			}
+			for _, want := range tt.path {
+				if !strings.Contains(path+":", ":"+want+":") {
+					t.Errorf("%s isn't on PATH: %s", want, path)
+				}
+			}
+			if tt.env != nil && path != own+":"+tt.env["PATH"] {
+				t.Errorf("PATH is %s", path)
+			}
+
+			workspace := filepath.Join(jobunit.State, "runs", realRun(t, 12))
+			if left, err := exec.CommandContext(t.Context(), "sudo", "ls", "-A", workspace).CombinedOutput(); err != nil || len(left) > 0 {
+				t.Errorf("the workspace still has %q (%v)", left, err)
+			}
+		})
+	}
+}
+
+func TestSystemdRunsAtOnceAllFinish(t *testing.T) {
+	r := newRealRunnable(t, "builds", nil)
+	r.runAtOnce("", 12, 13)
+}
+
+// Taking one restriction away has to be noticed by the attack that it is there
+// to stop, and by no other. Then no session starts.
+func TestSystemdRunInAWeakenedUnit(t *testing.T) {
+	r := newRealRunnable(t, "builds", nil)
+	if _, err := os.Lstat("/run/docker.sock"); errors.Is(err, fs.ErrNotExist) {
+		sudo(t, "", "touch", "/run/docker.sock")
+	}
+	tests := []struct {
+		name     string
+		settings string
+		want     []string
+	}{
+		// Leading to one place in the home folder also shows that folder's name.
+		{"mounts the approved copy", "BindReadOnlyPaths=" + home(t) + "/.local/state/let-him-cook", []string{jobunit.ApprovedCopy, jobunit.Logins}},
+		{"mounts the home folders", "BindReadOnlyPaths=/home", []string{jobunit.ApprovedCopy, jobunit.Logins}},
+		{"mounts systemd", "BindReadOnlyPaths=/run/systemd/private", []string{jobunit.SystemdManager}},
+		{"mounts resolved", "BindReadOnlyPaths=/run/systemd/resolve", []string{jobunit.Internet}},
+		{"mounts D-Bus", "BindReadOnlyPaths=/run/dbus", []string{jobunit.DBus}},
+		{"mounts Docker", "BindReadOnlyPaths=/run/docker.sock", []string{jobunit.Docker}},
+		{"no private network", "PrivateNetwork=no", []string{jobunit.ServerPort, jobunit.Internet}},
+		{"all kinds of socket", "RestrictAddressFamilies=", []string{jobunit.ServerPort}},
+		{"io_uring", "SystemCallFilter=", []string{jobunit.ServerPort}},
+		{"no private processes", "PrivatePIDs=no", []string{jobunit.Processes}},
+		{"no private cgroups", "ProtectControlGroups=no", []string{jobunit.Processes}},
+		{"new privileges", "NoNewPrivileges=no", []string{jobunit.Privileges}},
+		{"in another group", "SupplementaryGroups=adm", []string{jobunit.Privileges}},
+		{"writable system", "ProtectSystem=no", []string{jobunit.System}},
+		{"writable kernel settings", "ProtectKernelTunables=no", []string{jobunit.System}},
+		{"shared IPC", "PrivateIPC=no", []string{jobunit.SharedMemory}},
+		{"shared /dev/shm", "TemporaryFileSystem=", []string{jobunit.SharedMemory}},
+		{"no private devices", "PrivateDevices=no", []string{jobunit.Devices}},
+	}
+	const first = 100 // the overrides stay, so no other test may have these runs
+	for i, tt := range tests {
+		r.hub.addIssue(first+i, tt.name, "")
+		override(t, realRun(t, first+i), tt.settings)
+	}
+	sudo(t, "", "systemctl", "daemon-reload")
+
+	t.Run("each", func(t *testing.T) {
+		for i, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				out, err := r.run("", fmt.Sprint(first+i))
+				if err == nil {
+					t.Error("cook run succeeded")
+				}
+				// systemd writes a backslash twice, as a shell wants it between quotes.
+				run := strings.ReplaceAll(realRun(t, first+i), `\`, `\\`)
+				contains(t, out, "no session was started", "from inside the job unit for a session",
+					"let-him-cook-session@"+run+".service.d/override.conf", "sudo systemctl daemon-reload")
+				var got []string
+				for _, attack := range jobunit.AttackNames() {
+					if strings.Contains(out, "\n  "+attack+": ") {
+						got = append(got, attack)
+					}
+				}
+				if fmt.Sprint(got) != fmt.Sprint(tt.want) {
+					t.Errorf("with %s, reached %q, want %q\n%s", tt.settings, got, tt.want, out)
+				}
+				if strings.Contains(strings.ToLower(strings.ReplaceAll(out, "-", " ")), "best effort") {
+					t.Errorf("a limit is called best effort:\n%s", out)
+				}
+			})
+		}
+	})
+	if branches, pulls := r.hub.branches(), r.hub.openPulls(); len(branches)+len(pulls) > 0 {
+		t.Errorf("GitHub has the branches %q and the pull requests %v", branches, pulls)
+	}
+}
+
+// A check carries out what a session wrote, so its unit has to hold as well.
+func TestSystemdRunNamesCookInstallForAChangedUnit(t *testing.T) {
+	r := newRealRunnable(t, "builds", nil)
+	r.hub.addIssue(12, "Export the list", "")
+	sudo(t, "", "sed", "-i", "s/^PrivatePIDs=yes/PrivatePIDs=no/", filepath.Join(jobunit.UnitFolder, "let-him-cook-check@.service"))
+	sudo(t, "", "systemctl", "daemon-reload")
+	out, err := r.run("", "12")
+	if err == nil {
+		t.Error("cook run succeeded")
+	}
+	contains(t, out, "no session was started", "from inside the job unit for a check", jobunit.Processes+": ", "run cook install")
+
+	if out, err := cookInstall(t); err != nil {
+		t.Fatalf("cook install: %v\n%s", err, out)
+	}
+	r.mustRun("", "12")
+}

@@ -116,6 +116,13 @@ func fakeClaude(args []string) int {
 	case "changes a CI workflow":
 		put(".github/workflows/ci.yml", "on: push\n", "change the workflow")
 		answer(built)
+	case "builds and says where it runs":
+		program, err := os.Executable()
+		if err != nil {
+			panic(err)
+		}
+		put("built.txt", program+"\nPATH="+os.Getenv("PATH")+"\n", "say where")
+		answer(built)
 	case "commits nothing":
 		answer(built)
 	case "rewrites history":

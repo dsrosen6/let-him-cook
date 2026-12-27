@@ -36,6 +36,7 @@ type fakeGitHub struct {
 	issues    map[string]fakeIssue // by owner/repo#1
 	access    map[string]string    // of accounts to the repo
 	files     map[string]string    // attached, by the id in their address
+	asked     func()               // called before an issue is handed out, if it is set
 	pulls     []fakePull
 	forbidden []string
 }
@@ -194,6 +195,13 @@ func (g *fakeGitHub) attach(files map[string]string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	maps.Copy(g.files, files)
+}
+
+// whenAsked has f called before each issue is handed out.
+func (g *fakeGitHub) whenAsked(f func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.asked = f
 }
 
 func (g *fakeGitHub) refusePushes() {

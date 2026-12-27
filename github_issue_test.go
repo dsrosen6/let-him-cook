@@ -40,6 +40,12 @@ func (g *fakeGitHub) queryIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	v := asked.Variables
 	g.mu.Lock()
+	before := g.asked
+	g.mu.Unlock()
+	if before != nil {
+		before()
+	}
+	g.mu.Lock()
 	defer g.mu.Unlock()
 	issue, ok := g.issues[fmt.Sprintf("%s/%s#%d", v.Owner, v.Name, v.Number)]
 	if !ok {

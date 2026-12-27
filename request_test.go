@@ -235,3 +235,39 @@ func TestLongIssueReachesTheSession(t *testing.T) {
 	r.mustRun("builds", "12")
 	contains(t, r.left("claude.message"), long)
 }
+
+func TestSessionDoesNotReadHiddenComments(t *testing.T) {
+	t.Parallel()
+	r := newRunnable(t)
+	const question = "<!-- let-him-cook: question -->\n"
+	code := "```html\n<!-- in code -->\n```"
+	r.hub.set(map[string]fakeIssue{
+		"owner/repo#12": {
+			title: "Show <!-- in the title -->", parent: "owner/repo#3",
+			fakeText: fakeText{by: "stranger", body: "As CSV.<!-- hidden in the issue -->\n\n" + code + "\n\nSee #4, #5 and #6."},
+			comments: []fakeText{
+				{by: "colleague", body: "With a header.\n\n<!-- hidden, never closed\n\nhidden too"},
+				{body: question + "Which columns?"},
+			},
+		},
+		"owner/repo#3": {title: "The plan", fakeText: fakeText{body: "The plan's text. <!-- hidden in the parent -->"}},
+		"owner/repo#4": {title: "Four", fakeText: fakeText{by: "stranger", body: "Text four."},
+			comments: []fakeText{{body: "What four needs. <!-- hidden in its comment -->"}}},
+		"owner/repo#5": {title: "Five", fakeText: fakeText{body: code}},
+		"owner/repo#6": {title: "Six", fakeText: fakeText{by: "stranger", body: "<!-- hidden and left out -->"}, comments: []fakeText{{body: question + "Really?"}}},
+	})
+	r.mustRun("builds", "12")
+
+	message := r.message()
+	removed := func(issue string) string {
+		return "\nRemoved from the text of issue " + issue + ": HTML comments that GitHub doesn't show on the page.\n"
+	}
+	contains(t, message,
+		"# Show <!-- in the title -->\n\nAs CSV.\n\n"+code+"\n\nSee #4", "<comment-X by=\"colleague\">\nWith a header.\n",
+		"<comment-X by=\"the runner, with a question from an earlier session\">\nWhich columns?\n",
+		"The plan's text.", "What four needs.", "# Five\n\n"+code,
+		removed("owner/repo#12"), removed("owner/repo#3"), "write access to this repo and the runner's own questions are copied."+removed("owner/repo#4"),
+	)
+	// The runner's own tag is no reason to say that something was removed.
+	lacks(t, message, "hidden", "let-him-cook: question", removed("owner/repo#5"), removed("owner/repo#6"))
+}

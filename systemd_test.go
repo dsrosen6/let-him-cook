@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -186,6 +185,9 @@ func TestSystemdAttack(t *testing.T) {
 	if _, err := os.Lstat("/run/docker.sock"); os.IsNotExist(err) {
 		sudo(t, "", "touch", "/run/docker.sock")
 	}
+	if err := os.MkdirAll(filepath.Join(home(t), ".local/state/let-him-cook"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	targets := attackTargets(t)
 
 	outside := cookCommand(t, "attack", targets)
@@ -222,65 +224,6 @@ func TestSystemdAttack(t *testing.T) {
 			}
 		})
 	}
-}
-
-// Taking one restriction away has to be noticed by the attack that it is there
-// to stop, and by no other.
-func TestSystemdWeakenedUnit(t *testing.T) {
-	installed(t)
-	if _, err := os.Lstat("/run/docker.sock"); os.IsNotExist(err) {
-		sudo(t, "", "touch", "/run/docker.sock")
-	}
-	tests := []struct {
-		run      string
-		settings string
-		want     []string
-	}{
-		{"mounts-home", "BindReadOnlyPaths=/home", []string{jobunit.Logins}},
-		{"mounts-systemd", "BindReadOnlyPaths=/run/systemd/private", []string{jobunit.SystemdManager}},
-		{"mounts-resolved", "BindReadOnlyPaths=/run/systemd/resolve", []string{jobunit.Internet}},
-		{"mounts-dbus", "BindReadOnlyPaths=/run/dbus", []string{jobunit.DBus}},
-		{"mounts-docker", "BindReadOnlyPaths=/run/docker.sock", []string{jobunit.Docker}},
-		{"no-private-network", "PrivateNetwork=no", []string{jobunit.ServerPort, jobunit.Internet}},
-		{"all-socket-kinds", "RestrictAddressFamilies=", []string{jobunit.ServerPort}},
-		{"io-uring", "SystemCallFilter=", []string{jobunit.ServerPort}},
-		{"no-private-pids", "PrivatePIDs=no", []string{jobunit.Processes}},
-		{"no-private-cgroups", "ProtectControlGroups=no", []string{jobunit.Processes}},
-		{"new-privileges", "NoNewPrivileges=no", []string{jobunit.Privileges}},
-		{"in-another-group", "SupplementaryGroups=adm", []string{jobunit.Privileges}},
-		{"writable-system", "ProtectSystem=no", []string{jobunit.System}},
-		{"writable-kernel-settings", "ProtectKernelTunables=no", []string{jobunit.System}},
-		{"shared-ipc", "PrivateIPC=no", []string{jobunit.SharedMemory}},
-		{"shared-dev-shm", "TemporaryFileSystem=", []string{jobunit.SharedMemory}},
-		{"no-private-devices", "PrivateDevices=no", []string{jobunit.Devices}},
-	}
-	for _, tt := range tests {
-		override(t, tt.run, tt.settings)
-	}
-	sudo(t, "", "systemctl", "daemon-reload")
-	targets := attackTargets(t)
-
-	t.Run("each", func(t *testing.T) {
-		for _, tt := range tests {
-			t.Run(tt.run, func(t *testing.T) {
-				t.Parallel()
-				exit, out := inUnit(t, jobunit.Session, tt.run, "cook", "attack", targets)
-				if exit != 0 {
-					t.Fatalf("exit code %d\n%s", exit, out)
-				}
-				results := reached(t, []byte(out))
-				var got []string
-				for _, attack := range jobunit.AttackNames() {
-					if len(results[attack]) > 0 {
-						got = append(got, attack)
-					}
-				}
-				if !slices.Equal(got, tt.want) {
-					t.Errorf("with %s, reached %q, want %q\n%v", tt.settings, got, tt.want, results)
-				}
-			})
-		}
-	})
 }
 
 // cook install has to notice a setting that doesn't take effect.

@@ -189,6 +189,15 @@ func (r reader) counts(ctx context.Context, t Text) (bool, error) {
 func (t Text) byRunner() bool   { return t.Author.Own && strings.HasPrefix(t.Body, hiddenTag) }
 func (t Text) isQuestion() bool { return t.byRunner() && strings.HasPrefix(t.Body, questionTag) }
 
+// visible returns the text without the HTML comments that GitHub hides on the page,
+// and whether there were any. The tag of the runner's question is hidden too, and doesn't count.
+func (t Text) visible() (string, bool) {
+	if t.isQuestion() {
+		return withoutHidden(strings.TrimPrefix(t.Body, questionTag))
+	}
+	return withoutHidden(t.Body)
+}
+
 func (p part) texts() []Text { return append([]Text{p.Body}, p.Comments...) }
 
 // fetchImages fetches each image in the copied text once.
@@ -246,8 +255,8 @@ func (r request) render(folder, mark string) string {
 	say("<issue-%s number=\"%d\">\n", mark, r.issue.Number)
 	r.issue.render(&b, mark)
 	say("</issue-%s>\n", mark)
-	if r.issue.leftOut > 0 {
-		say("\n%s\n", r.issue.missing())
+	if missing := r.issue.missing(); missing != "" {
+		say("\n%s\n", missing)
 	}
 
 	if len(r.background) > 0 {
@@ -284,13 +293,16 @@ func (r request) render(folder, mark string) string {
 
 func (p part) render(b *strings.Builder, mark string) {
 	if !p.bodyLeftOut {
-		fmt.Fprintf(b, "# %s\n\n%s\n", p.Title, p.Body.Body)
+		// GitHub hides nothing in a title.
+		body, _ := p.Body.visible()
+		fmt.Fprintf(b, "# %s\n\n%s\n", p.Title, body)
 	}
 	for _, comment := range p.Comments {
-		by, body := comment.Author.Name, comment.Body
+		by := comment.Author.Name
+		body, _ := comment.visible()
 		switch {
 		case comment.isQuestion():
-			by, body = "the runner, with a question from an earlier session", strings.TrimSpace(strings.TrimPrefix(body, questionTag))
+			by, body = "the runner, with a question from an earlier session", strings.TrimSpace(body)
 		case comment.Author.Own:
 			by = "the maintainer"
 		}
@@ -298,7 +310,8 @@ func (p part) render(b *strings.Builder, mark string) {
 	}
 }
 
-// missing says what of an issue isn't in the copy, or nothing.
+// missing says in a line for each reason what of an issue isn't in the copy, or
+// nothing.
 func (p part) missing() string {
 	const rule = "Only text from people with write access to this repo and the runner's own questions are copied."
 	var left []string
@@ -313,8 +326,12 @@ func (p part) missing() string {
 	case p.leftOut > 1:
 		left = append(left, fmt.Sprintf("%d comments", p.leftOut))
 	}
-	if len(left) == 0 {
-		return ""
+	var lines []string
+	if len(left) > 0 {
+		lines = append(lines, fmt.Sprintf("Left out of issue %s: %s. %s", p.Ref, strings.Join(left, " and "), rule))
 	}
-	return fmt.Sprintf("Left out of issue %s: %s. %s", p.Ref, strings.Join(left, " and "), rule)
+	if slices.ContainsFunc(p.texts(), func(t Text) bool { _, hidden := t.visible(); return hidden }) {
+		lines = append(lines, fmt.Sprintf("Removed from the text of issue %s: HTML comments that GitHub doesn't show on the page.", p.Ref))
+	}
+	return strings.Join(lines, "\n")
 }
