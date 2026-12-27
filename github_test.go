@@ -39,7 +39,12 @@ type fakeGitHub struct {
 	asked     func()               // called before an issue is handed out, if it is set
 	pulls     []fakePull
 	forbidden []string
+	lacks     []string // permissions that the GitHub token doesn't have
+	refusals  []string // the logins that it didn't accept
 }
+
+// gitHubToken is the only one that the fake GitHub knows. Everything needs it.
+const gitHubToken = "github_pat_made_up_token"
 
 // fakeIssue is by the maintainer unless it says otherwise.
 type fakeIssue struct {
@@ -121,8 +126,13 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 	mux.HandleFunc("GET /signed/{name}", g.getAttachment)
 	mux.HandleFunc("POST /api/repos/owner/repo/pulls", g.openPull)
 	mux.HandleFunc("POST /api/repos/owner/repo/issues/{number}/comments", g.addComment)
+	mux.HandleFunc("GET /api/repos/owner/repo", func(w http.ResponseWriter, _ *http.Request) { respond(w, http.StatusOK, map[string]string{}) })
+	mux.HandleFunc("GET /api/repos/owner/other", func(w http.ResponseWriter, _ *http.Request) { notFound(w) })
+	mux.HandleFunc("POST /api/repos/owner/repo/git/refs", g.empty("Contents"))
+	mux.HandleFunc("POST /api/repos/owner/repo/issues", g.empty("Issues"))
+	mux.HandleFunc("PUT /api/repos/owner/repo/contents/.github/workflows/{name}", g.empty("Workflows"))
 	mux.HandleFunc("/", g.unknown)
-	server := httptest.NewServer(mux)
+	server := httptest.NewServer(g.signedIn(mux))
 	g.url = server.URL
 	t.Cleanup(func() {
 		server.Close() // waits for the requests that are going
@@ -211,6 +221,67 @@ func (g *fakeGitHub) refusePushes() {
 	}
 }
 
+// signedIn lets only requests with the token through, as for a private repo. The
+// addresses that GitHub signs are at another company, which must never get it.
+func (g *fakeGitHub) signedIn(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		login := r.Header.Get("Authorization")
+		if strings.HasPrefix(r.URL.Path, "/signed/") {
+			if login != "" {
+				g.mu.Lock()
+				g.forbidden = append(g.forbidden, "a login at a signed address")
+				g.mu.Unlock()
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		user, password, basic := r.BasicAuth()
+		if password != gitHubToken && login != "Bearer "+gitHubToken {
+			if basic {
+				login = user
+			}
+			g.mu.Lock()
+			g.refusals = append(g.refusals, login)
+			g.mu.Unlock()
+			w.Header().Set("WWW-Authenticate", `Basic realm="GitHub"`)
+			respond(w, http.StatusUnauthorized, map[string]string{"message": "Bad credentials"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func notFound(w http.ResponseWriter) {
+	respond(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+}
+
+// refuses answers in the place of a handler when the token lacks a permission.
+func (g *fakeGitHub) refuses(w http.ResponseWriter, permission string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !slices.Contains(g.lacks, permission) {
+		return false
+	}
+	respond(w, http.StatusForbidden, map[string]string{"message": "Resource not accessible by personal access token"})
+	return true
+}
+
+// empty handles a request that cook makes only with nothing in it, to see whether
+// the token has a permission.
+func (g *fakeGitHub) empty(permission string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != "{}" {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			g.unknown(w, r)
+			return
+		}
+		if !g.refuses(w, permission) {
+			respond(w, http.StatusUnprocessableEntity, map[string]string{"message": "Invalid request."})
+		}
+	}
+}
+
 func (g *fakeGitHub) addComment(w http.ResponseWriter, r *http.Request) {
 	var comment struct {
 		Body string `json:"body"`
@@ -234,6 +305,9 @@ func (g *fakeGitHub) addComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *fakeGitHub) openPull(w http.ResponseWriter, r *http.Request) {
+	if g.refuses(w, "Pull requests") {
+		return
+	}
 	var pull fakePull
 	if err := json.UnmarshalRead(r.Body, &pull); err != nil {
 		respond(w, http.StatusBadRequest, map[string]string{"message": "Problems parsing JSON"})
@@ -347,7 +421,7 @@ func TestFakeGitHubFailsATestThatBreaksAHardLimit(t *testing.T) {
 			g := newGitHub(watched, dir)
 			script("git remote add origin $url/owner/repo.git; git checkout -q -b work; git commit -q --allow-empty -m second; "+
 				"git push -q origin HEAD:refs/heads/ours; git commit -q --allow-empty -m third; "+tt.script,
-				"url="+g.url, "repo="+g.repo)
+				"url="+strings.Replace(g.url, "://", "://x-access-token:"+gitHubToken+"@", 1), "repo="+g.repo)
 			for _, cleanup := range slices.Backward(watched.cleanups) {
 				cleanup()
 			}

@@ -17,6 +17,9 @@ import (
 // fakeClaude stands in for Claude Code. $STANDIN_CLAUDE says what it does, and
 // it leaves what it was given in files of the made-up server.
 func fakeClaude(args []string) int {
+	if os.Getenv("STANDIN_CLAUDE") == "" {
+		return fakeTokenCheck(args)
+	}
 	asked, err := json.Marshal(args)
 	if err != nil {
 		panic(err)
@@ -85,11 +88,7 @@ func fakeClaude(args []string) int {
 	}
 	undo := func() { fakeClaudeGit("revert", "--no-edit", "HEAD") }
 	token := func() string {
-		text, err := os.ReadFile(server("state/claude-token"))
-		if err != nil {
-			panic(err)
-		}
-		return strings.TrimSpace(string(text))
+		return os.Getenv("CLAUDE_CODE_OAUTH_TOKEN")
 	}
 	const built = `{"outcome":"built","title":"Add an export"}`
 	switch does := os.Getenv("STANDIN_CLAUDE"); does {
@@ -177,6 +176,37 @@ func fakeClaude(args []string) int {
 		panic("the fake claude can't do this: " + does)
 	}
 	return 0
+}
+
+// fakeTokenCheck stands in for the real Claude Code, outside the job unit, with the
+// answers that it gave to a made-up token and to a made-up API. The text of the
+// token says what is wrong with it.
+func fakeTokenCheck(args []string) int {
+	if os.Getenv("STANDIN_SERVER") != "" {
+		asked, err := json.Marshal(args)
+		if err != nil {
+			panic(err)
+		}
+		write("check.json", string(asked))
+		write("check.env", strings.Join(os.Environ(), "\n"))
+	}
+	token := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN")
+	_, fault, _ := strings.Cut(token, "oat01-")
+	switch fault {
+	case "ended":
+		fmt.Println(`{"type":"result","subtype":"success","is_error":true,"api_error_status":401,` +
+			`"result":"Failed to authenticate. API Error: 401 OAuth access token is invalid."}`)
+	case "used-up":
+		fmt.Println(`{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"You've hit your limit"}`)
+	case "offline":
+		fmt.Printf(`{"type":"result","subtype":"success","is_error":true,"api_error_status":null,"result":"Can't connect with %s"}`+"\n", token)
+	case "crashes":
+		fmt.Fprintln(os.Stderr, "Segmentation fault with "+token)
+	default:
+		answer("null")
+		return 0
+	}
+	return 1
 }
 
 // answer ends a session the way Claude Code does with --output-format json.

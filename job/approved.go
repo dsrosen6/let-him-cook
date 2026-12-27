@@ -41,11 +41,14 @@ func CurrentRepo(ctx context.Context) (string, error) {
 	return RepoName(strings.TrimSpace(string(remote)))
 }
 
-// StateFolder is where this server keeps what belongs to a repo. It is in the
-// folder that the test of the job unit looks for from inside.
+// ServerFolder is where this server keeps what belongs to no single repo. The test
+// of the job unit looks for this folder from inside.
+func ServerFolder(home string) string { return filepath.Join(home, ".local/state/let-him-cook") }
+
+// StateFolder is where this server keeps what belongs to a repo.
 func StateFolder(home, repo string) string {
 	// GitHub ignores case in names, so two spellings are one repo.
-	return filepath.Join(home, ".local/state/let-him-cook/repos", strings.ToLower(repo))
+	return filepath.Join(ServerFolder(home), "repos", strings.ToLower(repo))
 }
 
 // approvedPath is one file, so an update replaces the whole copy or nothing.
@@ -73,12 +76,16 @@ func Approve(home, repo string, files Files) error {
 	if err != nil {
 		return err
 	}
-	path := approvedPath(home, repo)
+	return Keep(approvedPath(home, repo), content)
+}
+
+// Keep replaces a whole file, or makes it. Only this account can read it.
+func Keep(path string, content []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	// CreateTemp makes a file that only this account can read.
-	file, err := os.CreateTemp(filepath.Dir(path), ".approved-")
+	file, err := os.CreateTemp(filepath.Dir(path), ".new-")
 	if err != nil {
 		return err
 	}

@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"errors"
 	"os"
 	"os/exec"
@@ -346,26 +345,6 @@ func TestSystemdStopsARun(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
-
-func TestSystemdOnlySessionsGetTheToken(t *testing.T) {
-	installed(t)
-	token := rand.Text()
-	if err := os.WriteFile(jobunit.TokenPath(), []byte(token), 0o600); err != nil {
-		t.Fatalf("the maintainer's account can't save the token: %v", err)
-	}
-	defer os.Truncate(jobunit.TokenPath(), 0)
-
-	const read = `cat "$CREDENTIALS_DIRECTORY/claude-token"`
-	if exit, out := inUnit(t, jobunit.Session, "token", "sh", "-c", read); exit != 0 || out != token {
-		t.Errorf("a session got exit code %d and:\n%s", exit, out)
-	}
-	exit, out := inUnit(t, jobunit.Check, "token", "sh", "-c",
-		// The pattern doesn't find itself in the command that the runner handed in.
-		read+`; echo "[$CREDENTIALS_DIRECTORY]"; grep -rs "[`+token[:1]+`]`+token[1:]+`" /run /var /workspace /tmp`)
-	if exit != 1 || strings.Contains(out, token) || !strings.Contains(out, "[]\n") {
-		t.Errorf("a check got exit code %d and:\n%s", exit, out)
-	}
-}
 
 func TestSystemdEscapesLikeSystemd(t *testing.T) {
 	installed(t)

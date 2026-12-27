@@ -21,23 +21,7 @@ import (
 func newRealRunnable(t *testing.T, claude string, env map[string]string) runnable {
 	t.Helper()
 	installed(t)
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "bin")
-	if err := os.Mkdir(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"cook", "claude"} {
-		if err := os.Symlink(program, filepath.Join(bin, name)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	s := madeUpServer{t, dir, append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "STANDIN_CLOCK="+filepath.Join(dir, "clock"))}
-	s.setClock(startOfTests)
-
+	s := realServer(t)
 	c := cloneOn(s)
 	settings := []string{`STANDIN_CLAUDE = "` + claude + `"`, `STANDIN_SERVER = "/workspace"`}
 	for name, value := range env {
@@ -50,6 +34,9 @@ func newRealRunnable(t *testing.T, claude string, env map[string]string) runnabl
 		t.Fatal(err)
 	}
 	c.mustApply()
+	if err := os.WriteFile(c.gitHubTokenFile(), []byte(gitHubToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(jobunit.TokenPath(), []byte(madeUpToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

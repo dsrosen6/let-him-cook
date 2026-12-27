@@ -30,8 +30,9 @@ func TestNoRequestCarriesTheToken(t *testing.T) {
 		w.Write([]byte("{}"))
 	}))
 	defer server.Close()
-	r := Server{API: server.URL}.Repo("owner/repo", check)
+	r := Server{API: server.URL}.Repo("owner/repo", check, file)
 
+	// The file also stands for that of the GitHub token, which isn't looked for.
 	send := func(method, path string, body any) error {
 		return r.call(t.Context(), method, path, body, new(struct{}))
 	}

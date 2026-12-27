@@ -8,6 +8,15 @@ Along with a start, the rule can't keep your account from cancelling whatever el
 
 The job unit also mounts `/etc`, read-only, because installed tools need it. So a session can read every file there that all accounts on the server can read, and what it reads could end up in a public pull request: keep secrets in `/etc` readable by root only.
 
+`cook install` then asks for two tokens, which can only be typed in a terminal and are never shown. Each is checked before it is saved, in a file that only your account can read. Run it in a clone of the repo.
+
+| Token | How to get it | How it is checked | Who gets it |
+|---|---|---|---|
+| GitHub, one per repo | A link that `cook install` prints, with everything filled in except the repo | Empty requests, which GitHub refuses either way. The answer shows whether contents, issues and pull requests may be written, and Workflows if that limit is lifted. | Only the runner, which fetches and pushes over HTTPS with it, whatever remote or login you use |
+| Claude, one per server | `claude setup-token` | Claude Code asks the smallest model for one word | Each session, from systemd. The checks that the runner starts don't get it. |
+
+`cook token github` and `cook token claude` replace one later. The Claude token lasts a year, and Claude Code doesn't say when one ends, so `cook` counts from the day that you enter it and shows that date. A session can read the Claude token and could send it to any host that you grant.
+
 Its only way to the internet is a proxy in `cook`, which lets HTTPS through to the hosts that were granted by exact name, and to `api.anthropic.com` for sessions. It refuses any name that leads to the server or its local network. One thing it can't see is which site a session asks for inside an encrypted connection. Some companies serve many sites from the same machines, so a granted host can open more than its name says: through `proxy.golang.org`, a session can also get pages of `www.google.com`. [ADR 0005](docs/adr/0005-the-proxy-checks-the-name-in-the-tls-greeting.md) has the details.
 
 `cook apply`, run in a clone, reads the job files in the last commit under `.claude/let-him-cook/`, shows what changed since the approved copy, and updates that copy after a printed code is typed back.
@@ -22,7 +31,7 @@ The repo's `checks` decide whether that goes on. They run on the base branch bef
 
 Before anything goes to GitHub, the runner looks for the Claude token in it: in every commit with its message, and in every text. It also refuses a change to the job's own files, and one to `.github/workflows` unless the approved copy has `lift = ["ci-workflows"]`. This counts for every commit, so a change that a later commit undoes is refused too. If anything is found, nothing is published, the work stays on the server, and the issue gets a fixed comment that says why. This finds the token only as it is written, not a disguised copy, and it doesn't see what a session sends straight to an allowed host.
 
-So far this works only with stand-ins for Claude Code and GitHub: there is no GitHub token yet, the Claude token has to be put in `/var/lib/let-him-cook/claude-token` by hand, and Claude Code doesn't get its real prompt.
+So far whole runs are tested only with stand-ins for Claude Code and GitHub, and Claude Code doesn't get its real prompt yet.
 
 The copy of the issue holds only text that somebody with write access stands behind. The issue's own title and text are always in it, because a person chose it to be built. Around it come the comments, the parent issue and the issues it mentions, as far as everyone who wrote or edited them is a person with write access to the repo and not a bot. HTML comments are removed from all of it, because GitHub doesn't show them to whoever reads the page. The session is told what was left out or removed. It gets images as files, and the tags around the copied text have names that no text can know in advance.
 
