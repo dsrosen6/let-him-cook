@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,7 +38,7 @@ func TestMain(m *testing.M) {
 	}
 }
 
-// standIns are the system commands that cook install calls. They keep the state
+// standIns are the system commands that cook calls. They keep the state
 // of a made-up server in the folder $STANDIN_SERVER.
 var standIns = map[string]func(args []string) int{
 	"sudo": func(args []string) int {
@@ -89,6 +90,13 @@ var standIns = map[string]func(args []string) int{
 			fmt.Printf("# %s\n%s", jobunit.UnitPath, text)
 		case "start":
 			return startWithoutRestrictions(args[len(args)-1])
+		}
+		return 0
+	},
+	// The real one is asked in the systemd tests.
+	"systemd-analyze": func(args []string) int {
+		if !slices.Equal(args, []string{"calendar", "--", "*:0/15"}) {
+			return 1
 		}
 		return 0
 	},
