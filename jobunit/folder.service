@@ -1,0 +1,16 @@
+# Makes the folder in which the runner hands a run its files, and waits until
+# they are there. The job units pull it in; nobody starts it.
+# Written by `cook install`, which replaces it when it differs.
+
+[Unit]
+Description=let-him-cook folder of run %i
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+User=let-him-cook
+TimeoutStartSec=60
+# Only root can put a name in the folder above, so none of them is ever a link.
+ExecStart=+/usr/bin/install -d -o {{maintainer}} -g let-him-cook -m 0750 {{state}}/handover/%i
+ExecStart=/bin/sh -c 'until [ -e "$0" ]; do sleep 0.05; done' {{state}}/handover/%i/command.json
+NoNewPrivileges=yes

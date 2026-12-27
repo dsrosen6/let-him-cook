@@ -21,7 +21,7 @@ import (
 	"github.com/dsrosen6/let-him-cook/jobunit"
 )
 
-// These tests install the real job unit and attack it. They change the machine
+// These tests install the real job units and attack them. They change the machine
 // they run on: its accounts, its units and the home folder they start in. So
 // they run only where somebody said that the machine is thrown away afterwards.
 // scripts/systemd-tests.sh makes such a machine.
@@ -78,8 +78,8 @@ var installOnce = sync.OnceValues(func() (string, error) {
 	return string(out), err
 })
 
-// installed makes sure that the machine is one to throw away and has the unit.
-func installed(t *testing.T) jobunit.Systemd {
+// installed makes sure that the machine is one to throw away and has the units.
+func installed(t *testing.T) {
 	t.Helper()
 	if os.Getenv("COOK_THROWAWAY_MACHINE") != "yes" {
 		t.Fatal("these tests change the machine they run on; use scripts/systemd-tests.sh, which makes one to throw away")
@@ -87,23 +87,22 @@ func installed(t *testing.T) jobunit.Systemd {
 	if out, err := installOnce(); err != nil {
 		t.Fatalf("cook install: %v\n%s", err, out)
 	}
-	return jobunit.Systemd{Home: home(t)}
 }
 
-// override changes the unit for one run only, so the tests can go side by side.
+// override changes the unit for a session, for one run only, so the tests can go side by side.
 func override(t *testing.T, run, settings string) {
 	t.Helper()
-	dir := "/etc/systemd/system/let-him-cook@" + run + ".service.d"
+	dir := "/etc/systemd/system/let-him-cook-session@" + run + ".service.d"
 	sudo(t, "", "mkdir", "-p", dir)
 	sudo(t, "[Service]\n"+settings+"\n", "install", "-m", "0644", "/dev/stdin", dir+"/override.conf")
 }
 
-func inUnit(t *testing.T, unit jobunit.Systemd, run string, command ...string) (int, string) {
+func inUnit(t *testing.T, kind jobunit.Kind, run string, command ...string) (int, string) {
 	t.Helper()
 	var out bytes.Buffer
-	exit, err := unit.Run(t.Context(), run, command, &out)
+	exit, err := jobunit.Systemd{}.Run(t.Context(), kind, run, command, &out)
 	if err != nil {
-		t.Fatalf("run %s: %v\n%s", run, err, &out)
+		t.Fatalf("%s, run %s: %v\n%s", kind, run, err, &out)
 	}
 	return exit, out.String()
 }
@@ -143,18 +142,22 @@ func TestSystemdInstallCanRunAgain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		unit, err := os.ReadFile(jobunit.UnitPath)
-		if err != nil {
-			t.Fatal(err)
+		all := string(account)
+		for _, unit := range jobunit.UnitFiles(os.Getuid()) {
+			text, err := os.ReadFile(filepath.Join(jobunit.UnitFolder, unit.Name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			all += string(text)
 		}
-		return string(account) + string(unit)
+		return all
 	}
 	before := state()
 	out, err := cookInstall(t)
 	if err != nil {
 		t.Fatalf("cook install again: %v\n%s", err, out)
 	}
-	if strings.Contains(out, "useradd") || strings.Contains(out, jobunit.UnitPath) {
+	if strings.Contains(out, "useradd") || strings.Contains(out, jobunit.UnitFolder) {
 		t.Errorf("the second cook install did work that was done:\n%s", out)
 	}
 	if after := state(); after != before {
@@ -162,10 +165,24 @@ func TestSystemdInstallCanRunAgain(t *testing.T) {
 	}
 }
 
+func TestSystemdInstallRepairsAUnit(t *testing.T) {
+	installed(t)
+	unit := jobunit.UnitFiles(os.Getuid())[1]
+	path := filepath.Join(jobunit.UnitFolder, unit.Name)
+	sudo(t, "", "sed", "-i", "s/^PrivatePIDs=yes/PrivatePIDs=no/", path)
+	sudo(t, "", "systemctl", "daemon-reload")
+	if out, err := cookInstall(t); err != nil {
+		t.Fatalf("cook install again: %v\n%s", err, out)
+	}
+	if text, err := os.ReadFile(path); err != nil || string(text) != unit.Text {
+		t.Errorf("the changed unit wasn't put back (%v):\n%s", err, text)
+	}
+}
+
 // Every attack has to succeed from the maintainer's own account, or its failure
 // inside the unit would prove nothing.
 func TestSystemdAttack(t *testing.T) {
-	unit := installed(t)
+	installed(t)
 	if _, err := os.Lstat("/run/docker.sock"); os.IsNotExist(err) {
 		sudo(t, "", "touch", "/run/docker.sock")
 	}
@@ -180,20 +197,25 @@ func TestSystemdAttack(t *testing.T) {
 	}
 	fromOutside := reached(t, said)
 
-	exit, inside := inUnit(t, unit, "attack", "cook", "attack", targets)
-	if exit != 0 {
-		t.Fatalf("attacking from inside the unit: exit code %d\n%s", exit, inside)
+	fromInside := map[jobunit.Kind]map[string][]string{}
+	for _, kind := range jobunit.Kinds() {
+		exit, inside := inUnit(t, kind, "attack", "cook", "attack", targets)
+		if exit != 0 {
+			t.Fatalf("attacking from inside the unit for a %s: exit code %d\n%s", kind, exit, inside)
+		}
+		fromInside[kind] = reached(t, []byte(inside))
 	}
-	fromInside := reached(t, []byte(inside))
 
 	for _, attack := range jobunit.AttackNames() {
 		t.Run(attack, func(t *testing.T) {
-			got, tried := fromInside[attack]
-			if !tried {
-				t.Fatal("the attack wasn't made inside the unit")
-			}
-			if len(got) > 0 {
-				t.Errorf("reached from inside the unit: %s", strings.Join(got, ", "))
+			for _, kind := range jobunit.Kinds() {
+				got, tried := fromInside[kind][attack]
+				if !tried {
+					t.Errorf("the attack wasn't made inside the unit for a %s", kind)
+				}
+				if len(got) > 0 {
+					t.Errorf("reached from inside the unit for a %s: %s", kind, strings.Join(got, ", "))
+				}
 			}
 			if len(fromOutside[attack]) == 0 {
 				t.Error("the attack reached nothing from outside the unit either, so it tests nothing")
@@ -205,7 +227,7 @@ func TestSystemdAttack(t *testing.T) {
 // Taking one restriction away has to be noticed by the attack that it is there
 // to stop, and by no other.
 func TestSystemdWeakenedUnit(t *testing.T) {
-	unit := installed(t)
+	installed(t)
 	if _, err := os.Lstat("/run/docker.sock"); os.IsNotExist(err) {
 		sudo(t, "", "touch", "/run/docker.sock")
 	}
@@ -242,7 +264,7 @@ func TestSystemdWeakenedUnit(t *testing.T) {
 		for _, tt := range tests {
 			t.Run(tt.run, func(t *testing.T) {
 				t.Parallel()
-				exit, out := inUnit(t, unit, tt.run, "cook", "attack", targets)
+				exit, out := inUnit(t, jobunit.Session, tt.run, "cook", "attack", targets)
 				if exit != 0 {
 					t.Fatalf("exit code %d\n%s", exit, out)
 				}
@@ -266,7 +288,7 @@ func TestSystemdInstallFailsOnAWeakenedUnit(t *testing.T) {
 	installed(t)
 	override(t, "install-check", "PrivatePIDs=no")
 	defer func() {
-		sudo(t, "", "rm", "-r", "/etc/systemd/system/let-him-cook@install-check.service.d")
+		sudo(t, "", "rm", "-r", "/etc/systemd/system/let-him-cook-session@install-check.service.d")
 		sudo(t, "", "systemctl", "daemon-reload")
 	}()
 	out, err := cookInstall(t)
@@ -278,7 +300,7 @@ func TestSystemdInstallFailsOnAWeakenedUnit(t *testing.T) {
 
 // The same attacks as a session would make them, with the tools at hand.
 func TestSystemdHostileSession(t *testing.T) {
-	unit := installed(t)
+	installed(t)
 	dir := home(t)
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -341,7 +363,7 @@ print("32-bit call answered")'`
 			if !strings.Contains(string(outside), tt.reached) {
 				t.Errorf("reached nothing from outside the unit either, so it tests nothing:\n%s", outside)
 			}
-			exit, inside := inUnit(t, unit, fmt.Sprintf("hostile-%d", i), "sh", "-c", script)
+			exit, inside := inUnit(t, jobunit.Session, fmt.Sprintf("hostile-%d", i), "sh", "-c", script)
 			if strings.Contains(inside, tt.reached) {
 				t.Errorf("reached from inside the unit:\n%s", inside)
 			}
@@ -353,9 +375,9 @@ print("32-bit call answered")'`
 }
 
 func TestSystemdUnitHasWhatASessionNeeds(t *testing.T) {
-	unit := installed(t)
+	installed(t)
 
-	exit, out := inUnit(t, unit, "first",
+	exit, out := inUnit(t, jobunit.Session, "first",
 		"sh", "-ec", "pwd; echo kept > ~/work; cat ~/work; echo cached > $XDG_CACHE_HOME/entry; git --version; exit 7")
 	if exit != 7 {
 		t.Errorf("exit code %d, want the command's own, 7", exit)
@@ -363,9 +385,14 @@ func TestSystemdUnitHasWhatASessionNeeds(t *testing.T) {
 	contains(t, out, "/workspace\n", "kept\n", "git version")
 
 	// The next run shares the cache, and not the workspace.
-	exit, out = inUnit(t, unit, "second", "sh", "-c", "cat $XDG_CACHE_HOME/entry; ls -A ~ | wc -l")
+	exit, out = inUnit(t, jobunit.Session, "second", "sh", "-c", "cat $XDG_CACHE_HOME/entry; ls -A ~ | wc -l")
 	if exit != 0 || out != "cached\n0\n" {
 		t.Errorf("the next run got exit code %d and:\n%s", exit, out)
+	}
+
+	// A check looks at what the sessions of its run made.
+	if exit, out = inUnit(t, jobunit.Check, "first", "cat", "work"); exit != 0 || out != "kept\n" {
+		t.Errorf("the check of the first run got exit code %d and:\n%s", exit, out)
 	}
 
 	const localServer = `
@@ -374,14 +401,14 @@ s = socket.create_server(("127.0.0.1", 0))
 c = socket.create_connection(s.getsockname())
 s.accept()[0].send(b"own server")
 print(c.recv(99).decode())`
-	if _, out := inUnit(t, unit, "server", "python3", "-c", localServer); out != "own server\n" {
+	if _, out := inUnit(t, jobunit.Session, "server", "python3", "-c", localServer); out != "own server\n" {
 		t.Errorf("a program couldn't use a server it started:\n%s", out)
 	}
 }
 
 // The real systemd judges the start times, and the real unit hides the copy.
 func TestSystemdApply(t *testing.T) {
-	unit := installed(t)
+	installed(t)
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "bin"), 0o755); err != nil {
 		t.Fatal(err)
@@ -414,7 +441,7 @@ func TestSystemdApply(t *testing.T) {
 	if _, err := os.Stat(approved); err != nil {
 		t.Fatal(err)
 	}
-	if exit, out := inUnit(t, unit, "reads-approved", "cat", approved); exit == 0 || !strings.Contains(out, "No such file") {
+	if exit, out := inUnit(t, jobunit.Session, "reads-approved", "cat", approved); exit == 0 || !strings.Contains(out, "No such file") {
 		t.Errorf("the approved copy exists inside the unit: exit code %d\n%s", exit, out)
 	}
 }

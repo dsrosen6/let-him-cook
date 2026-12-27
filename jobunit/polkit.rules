@@ -1,0 +1,16 @@
+// Lets the maintainer's account start and stop the job units of let-him-cook,
+// and nothing else. Written by `cook install`, which replaces it.
+polkit.addRule(function (action, subject) {
+    if (action.id !== "org.freedesktop.systemd1.manage-units" || subject.user !== {{maintainer}}) {
+        return;
+    }
+    var unit = String(action.lookup("unit"));
+    var verb = action.lookup("verb");
+    // systemd also asks for "start" when the caller brings a unit of their own,
+    // with any command as root. Only its message to a person tells the two apart.
+    var message = String(action.lookup("polkit.message"));
+    if (/^let-him-cook-(session|check)@{{run}}\.service$/.test(unit) &&
+        (verb === "start" || verb === "stop") && !/transient/.test(message)) {
+        return polkit.Result.YES;
+    }
+});
