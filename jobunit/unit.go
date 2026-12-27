@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/dsrosen6/let-him-cook/proxy"
@@ -102,7 +103,7 @@ func (s Systemd) Run(ctx context.Context, kind Kind, run string, command []strin
 		return errors.New("the job unit ended without connecting")
 	}
 
-	for !exists(folder) {
+	for !ready(folder) {
 		select {
 		case <-ctx.Done():
 			return 0, ctx.Err()
@@ -185,9 +186,11 @@ func systemctl(cmd *exec.Cmd) error {
 	return nil
 }
 
-func exists(path string) bool {
-	_, err := os.Lstat(path)
-	return err == nil
+// ready reports whether files can be put in the folder. Root makes it first, and
+// hands it to the maintainer's account a moment later.
+func ready(folder string) bool {
+	const writeAndEnter = 3
+	return syscall.Access(folder, writeAndEnter) == nil
 }
 
 // empty deletes what is in the folder, if there is one. The folder itself is in

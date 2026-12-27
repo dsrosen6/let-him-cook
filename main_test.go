@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,7 +146,13 @@ func startWithoutRestrictions(unit string) int {
 		return 1
 	}
 	folder := filepath.Join(jobunit.Handover(), run)
-	if err := os.MkdirAll(folder, 0o750); err != nil {
+	// Root makes the folder first and hands it to the maintainer's account after.
+	if err := os.Mkdir(folder, 0o500); err == nil {
+		time.Sleep(100 * time.Millisecond)
+	} else if !errors.Is(err, fs.ErrExist) {
+		panic(err)
+	}
+	if err := os.Chmod(folder, 0o750); err != nil {
 		panic(err)
 	}
 	for range 1000 {
