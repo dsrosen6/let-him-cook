@@ -14,7 +14,9 @@ Its only way to the internet is a proxy in `cook`, which lets HTTPS through to t
 
 Inside, the program can also give a run a workspace: a copy of the repo at one commit, in the job unit. The session's commits come back to the runner's own clone as a git bundle, and changes that were never committed come as a separate commit that is never published. The runner never runs git in a workspace, because the git settings and hooks there belong to the session.
 
-`cook run 12`, run in a clone, builds issue 12 and opens a pull request for it. It takes the issue and the newest commit of the base branch from GitHub, has a session build it in a workspace of its own, pushes the work as a new branch, and opens a pull request that starts with `Closes #12`. Your clone isn't used, and the settings are those of the approved copy. So far this works only against the stand-ins in the tests: there is no GitHub token yet, and Claude Code doesn't get its real prompt.
+`cook run 12`, run in a clone, builds issue 12 and opens a pull request for it. It takes the issue and the newest commit of the base branch from GitHub, has a session build it in a workspace of its own, pushes the work as a new branch, and opens a pull request that starts with `Closes #12`. Your clone isn't used, and the settings are those of the approved copy. Before anything goes to GitHub, the runner looks for the Claude token in it: in every commit with its message, and in every text. It also refuses a change to the job's own files, and one to `.github/workflows` unless the approved copy has `lift = ["ci-workflows"]`. This counts for every commit, so a change that a later commit undoes is refused too. If anything is found, nothing is published, the work stays on the server, and the issue gets a fixed comment that says why. This finds the token only as it is written, not a disguised copy, and it doesn't see what a session sends straight to an allowed host.
+
+So far this works only against the stand-ins in the tests: there is no GitHub token yet, the Claude token has to be put in `/var/lib/let-him-cook/claude-token` by hand, and Claude Code doesn't get its real prompt.
 
 ## Working on it
 

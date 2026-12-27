@@ -220,6 +220,11 @@ func Git(ctx context.Context, clone string, args ...string) (string, error) {
 	return git{dir: clone, env: ownSettings}.run(ctx, append([]string{"-c", "core.hooksPath=/dev/null"}, args...)...)
 }
 
+// GitStream is Git with an input, and with an output of any length.
+func GitStream(ctx context.Context, clone string, in io.Reader, out io.Writer, args ...string) error {
+	return git{dir: clone, env: ownSettings, in: in}.stream(ctx, out, append([]string{"-c", "core.hooksPath=/dev/null"}, args...)...)
+}
+
 // InitClone makes the runner's clone, empty, unless it is there.
 func InitClone(ctx context.Context, clone string) error {
 	if err := os.MkdirAll(clone, 0o700); err != nil {

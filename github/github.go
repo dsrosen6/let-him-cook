@@ -1,5 +1,6 @@
 // Package github is the only part of the program that talks to GitHub. It has no
-// way to merge, approve or force-push.
+// way to merge, approve or force-push, and everything it sends goes through the
+// check in package limit first.
 package github
 
 import (
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/limit"
 	"github.com/dsrosen6/let-him-cook/run"
 	"github.com/dsrosen6/let-him-cook/workspace"
 )
@@ -34,11 +36,12 @@ type Repo struct {
 	server Server
 	name   string // such as owner/repo
 	client *http.Client
+	check  *limit.Check
 }
 
 // Repo returns the repo with a name such as owner/repo.
-func (s Server) Repo(name string) Repo {
-	return Repo{s, name, &http.Client{Timeout: time.Minute}}
+func (s Server) Repo(name string, check *limit.Check) Repo {
+	return Repo{s, name, &http.Client{Timeout: time.Minute}, check}
 }
 
 // Issue returns an issue as it is now.
@@ -70,17 +73,28 @@ func (r Repo) OpenPullRequest(ctx context.Context, p run.PullRequest) (string, e
 	return opened.Address, nil
 }
 
-// call makes one request about the repo and reads the answer into got.
+// Comment adds a comment to an issue or a pull request.
+func (r Repo) Comment(ctx context.Context, number int, text string) error {
+	send := struct {
+		Body string `json:"body"`
+	}{text}
+	return r.call(ctx, http.MethodPost, fmt.Sprintf("/issues/%d/comments", number), send, new(struct{}))
+}
+
+// call makes one request about the repo and reads the answer into got. Every
+// request to the API is made here, so none gets past the check.
 func (r Repo) call(ctx context.Context, method, path string, send, got any) error {
-	var body io.Reader
+	var body []byte
 	if send != nil {
-		encoded, err := json.Marshal(send)
-		if err != nil {
+		var err error
+		if body, err = json.Marshal(send); err != nil {
 			return err
 		}
-		body = bytes.NewReader(encoded)
 	}
-	request, err := http.NewRequestWithContext(ctx, method, r.server.API+"/repos/"+r.name+path, body)
+	if err := r.check.Texts(path, string(body)); err != nil {
+		return err
+	}
+	request, err := http.NewRequestWithContext(ctx, method, r.server.API+"/repos/"+r.name+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -111,7 +125,7 @@ func (r Repo) call(ctx context.Context, method, path string, send, got any) erro
 
 // Fetch brings a branch into the runner's clone and returns its newest commit.
 func (r Repo) Fetch(ctx context.Context, clone, branch string) (string, error) {
-	kept := "refs/let-him-cook/base/" + branch
+	kept := fetched(branch)
 	if _, err := workspace.Git(ctx, clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
 		r.remote(), "+refs/heads/"+branch+":"+kept); err != nil {
 		return "", err
@@ -119,10 +133,21 @@ func (r Repo) Fetch(ctx context.Context, clone, branch string) (string, error) {
 	return workspace.Git(ctx, clone, "rev-parse", "--verify", kept+"^{commit}")
 }
 
-// Push makes a new branch on GitHub that ends at a commit of the runner's clone.
-// Without force, git refuses to replace commits that are there.
-func (r Repo) Push(ctx context.Context, clone, commit, branch string) error {
-	_, err := workspace.Git(ctx, clone, "push", "--quiet", r.remote(), commit+":refs/heads/"+branch)
+// fetched is the ref in the runner's clone for a branch as it was on GitHub.
+func fetched(branch string) string { return "refs/let-him-cook/base/" + branch }
+
+// Push makes a new branch on GitHub that ends at a commit of the runner's clone,
+// unless the push breaks a hard limit. Without force, git refuses to replace
+// commits that are there.
+func (r Repo) Push(ctx context.Context, p limit.Push) error {
+	base, err := workspace.Git(ctx, p.Clone, "rev-parse", "--verify", fetched(p.Base)+"^{commit}")
+	if err != nil {
+		return err
+	}
+	if err := r.check.Push(ctx, p, base); err != nil {
+		return err
+	}
+	_, err = workspace.Git(ctx, p.Clone, "push", "--quiet", r.remote(), p.Commit+":refs/heads/"+p.Branch)
 	return err
 }
 

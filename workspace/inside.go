@@ -172,8 +172,8 @@ func Clean() error {
 // git runs git commands in a folder.
 type git struct {
 	dir string
-	env []string // on top of this program's own
-	in  *os.File // what the command reads, if anything
+	env []string  // on top of this program's own
+	in  io.Reader // what the command reads, if anything
 }
 
 // run returns what the command printed, without the line break at the end.

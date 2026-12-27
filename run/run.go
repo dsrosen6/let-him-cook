@@ -13,19 +13,23 @@ import (
 
 	"github.com/dsrosen6/let-him-cook/job"
 	"github.com/dsrosen6/let-him-cook/jobunit"
+	"github.com/dsrosen6/let-him-cook/limit"
 	"github.com/dsrosen6/let-him-cook/workspace"
 )
 
 // Tracker is where the issues and pull requests of one repo are. Only its
-// methods change anything there.
+// methods change anything there, and each of them returns a limit.Refusal in place
+// of sending what breaks a hard limit.
 type Tracker interface {
 	Issue(ctx context.Context, number int) (Issue, error)
 	// Fetch brings a branch into the clone and returns its newest commit.
 	Fetch(ctx context.Context, clone, branch string) (commit string, err error)
 	// Push makes a new branch that ends at a commit of the clone.
-	Push(ctx context.Context, clone, commit, branch string) error
+	Push(ctx context.Context, p limit.Push) error
 	// OpenPullRequest returns the address of the new pull request.
 	OpenPullRequest(ctx context.Context, p PullRequest) (address string, err error)
+	// Comment adds a comment to an issue or a pull request.
+	Comment(ctx context.Context, number int, text string) error
 }
 
 // Issue is what a person asks for.
@@ -136,7 +140,12 @@ func (r Runner) Build(ctx context.Context, number int) error {
 			Body:  fmt.Sprintf("Closes #%d\n", number),
 			Head:  "let-him-cook/" + id,
 			Base:  repo.Base,
-		})
+		}, theJob.Lift)
+	}
+	if refusal, ok := errors.AsType[limit.Refusal](err); ok {
+		if commentErr := r.Tracker.Comment(ctx, number, refusal.Comment()); commentErr != nil {
+			err = errors.Join(err, fmt.Errorf("saying so on issue %d: %w", number, commentErr))
+		}
 	}
 	if deleteErr != nil {
 		err = errors.Join(err, fmt.Errorf("deleting the workspace: %w", deleteErr))
@@ -227,7 +236,7 @@ func (r Runner) session(ctx context.Context, limit time.Duration, s Session) (An
 }
 
 // publish pushes finished work and opens the pull request.
-func (r Runner) publish(ctx context.Context, space workspace.Workspace, answer Answer, work workspace.Work, p PullRequest) error {
+func (r Runner) publish(ctx context.Context, space workspace.Workspace, answer Answer, work workspace.Work, p PullRequest, lift []string) error {
 	if answer.Outcome != Built {
 		return fmt.Errorf("the session built nothing, and its answer is %q", answer.Outcome)
 	}
@@ -239,7 +248,14 @@ func (r Runner) publish(ctx context.Context, space workspace.Workspace, answer A
 	} else if !follows {
 		return errors.New("the session rewrote commits that were there before it, so its work can't be published")
 	}
-	if err := r.Tracker.Push(ctx, space.Clone, work.Commit, p.Head); err != nil {
+	if err := r.Tracker.Push(ctx, limit.Push{
+		Clone:  space.Clone,
+		Commit: work.Commit,
+		Branch: p.Head,
+		Base:   p.Base,
+		Lift:   lift,
+		Texts:  []string{p.Title, p.Body},
+	}); err != nil {
 		return fmt.Errorf("pushing the branch %s, so no pull request was opened: %w", p.Head, err)
 	}
 	address, err := r.Tracker.OpenPullRequest(ctx, p)
