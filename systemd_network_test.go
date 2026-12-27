@@ -52,21 +52,25 @@ func TestSystemdNetworkAttacks(t *testing.T) {
 	// A server on the one port that the proxy connects to, with names that
 	// anybody could give it.
 	sudo(t, "", "sysctl", "-qw", "net.ipv4.ip_unprivileged_port_start=443")
-	listener, err := net.Listen("tcp", ":443")
-	if err != nil {
-		holder, _ := exec.CommandContext(t.Context(), "sudo", "ss", "-Htanp", "sport = :443").CombinedOutput()
-		t.Fatalf("%v\n%s", err, holder)
-	}
-	service := httptest.NewUnstartedServer(http.NotFoundHandler())
-	service.Listener.Close()
-	service.Listener = listener
-	service.StartTLS()
-	t.Cleanup(service.Close)
 	said, err := exec.CommandContext(t.Context(), "hostname", "-I").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
 	address := strings.Fields(string(said))[0]
+	// Not on every address, because GitHub's machines can have a server of their
+	// own on 127.0.0.2.
+	for _, ip := range []string{"127.0.0.1", address} {
+		listener, err := net.Listen("tcp", net.JoinHostPort(ip, "443"))
+		if err != nil {
+			holder, _ := exec.CommandContext(t.Context(), "sudo", "ss", "-Htanp", "sport = :443").CombinedOutput()
+			t.Fatalf("%v\n%s", err, holder)
+		}
+		service := httptest.NewUnstartedServer(http.NotFoundHandler())
+		service.Listener.Close()
+		service.Listener = listener
+		service.StartTLS()
+		t.Cleanup(service.Close)
+	}
 	sudo(t, "127.0.0.1 loopback.cook.example\n"+address+" server.cook.example\n", "tee", "-a", "/etc/hosts")
 
 	hosts := []string{"github.com", "proxy.golang.org", "loopback.cook.example", "server.cook.example"}
