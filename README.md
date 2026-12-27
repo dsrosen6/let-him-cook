@@ -1,0 +1,22 @@
+# let-him-cook
+
+A Claude Code plugin that builds ready issues on a schedule, on your own Linux server. It isn't usable yet: the first version is being built, from [this spec](https://github.com/dsrosen6/skills/issues/25).
+
+What works so far is `cook install`. It creates the job account and the job unit, which is the restricted place where sessions and checks will run, and then attacks the unit from inside to show that the rest of the server is out of reach. It needs systemd 257 or newer, shows every root command first, and can be run again.
+
+The job unit also mounts `/etc`, read-only, because installed tools need it. So a session can read every file there that all accounts on the server can read, and what it reads could end up in a public pull request: keep secrets in `/etc` readable by root only.
+
+## Working on it
+
+| Command | What it does |
+|---|---|
+| `make build` | Builds `cook`, which is one file |
+| `make test` | The everyday tests. They need no root, no GitHub token and no Claude usage. |
+| `make systemd-test` | Installs the real job unit in an LXD container and attacks it, then deletes the container. It never touches your own systemd. |
+| `make vet` | `go vet` and `shellcheck` |
+
+CI runs all of them on every push, the systemd tests on GitHub's own Ubuntu 26.04 machine.
+
+A setting in the job unit comes with an attack in `jobunit/attacks.go` that fails without it, and a line in `TestSystemdWeakenedUnit` that shows so.
+
+The vocabulary is in [GLOSSARY.md](GLOSSARY.md) and the decisions are in [docs/adr](docs/adr).

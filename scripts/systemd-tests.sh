@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Runs the tests of the real job unit in an LXD container that is deleted
+# afterwards. Nothing on this machine's own systemd is touched. Needs LXD, an
+# account in the lxd group, and Go. Arguments go to the test program, such as
+# -test.run TestSystemdAttack.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+image=${COOK_TEST_IMAGE:-ubuntu:26.04}
+container=let-him-cook-tests-$$
+work=$(mktemp -d)
+cleanup() {
+	rm -rf "$work"
+	lxc delete --force "$container" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+# The container and the test program don't wait for each other.
+CGO_ENABLED=0 go test -c -tags systemd -o "$work/tests" . &
+build=$!
+lxc launch "$image" "$container" --ephemeral </dev/null
+wait "$build"
+
+lxc file push --mode 0755 "$work/tests" "$container/opt/tests"
+lxc exec "$container" -- sh -euc '
+	until [ -S /run/dbus/system_bus_socket ]; do sleep 0.2; done
+	useradd --create-home --shell /bin/bash maintainer
+	echo "maintainer ALL=(ALL) NOPASSWD: ALL" >/etc/sudoers.d/maintainer'
+lxc exec "$container" -- sudo -iu maintainer \
+	env COOK_THROWAWAY_MACHINE=yes /opt/tests -test.v "$@"

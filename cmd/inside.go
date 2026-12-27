@@ -1,0 +1,50 @@
+package cmd
+
+import (
+	"encoding/json/v2"
+	"fmt"
+	"os"
+
+	"github.com/dsrosen6/let-him-cook/jobunit"
+	"github.com/spf13/cobra"
+)
+
+// The commands here are the part of the program that runs inside the job unit.
+// Nobody types them.
+
+func newHelperCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:    "helper FOLDER",
+		Short:  "Carry out the command in a run's folder, inside the job unit",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return jobunit.Help(cmd.Context(), args[0])
+		},
+	}
+}
+
+func newAttackCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:    "attack TARGETS",
+		Short:  "Try to get out of the job unit, and print what was reached",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var targets jobunit.Targets
+			if err := json.Unmarshal([]byte(args[0]), &targets); err != nil {
+				return fmt.Errorf("reading the targets: %w", err)
+			}
+			// A unit without a workspace and a cache would hold, and be useless.
+			for _, dir := range []string{".", os.Getenv("XDG_CACHE_HOME")} {
+				file, err := os.CreateTemp(dir, ".let-him-cook-")
+				if err != nil {
+					return fmt.Errorf("writing to the workspace and the cache: %w", err)
+				}
+				file.Close()
+				os.Remove(file.Name())
+			}
+			return json.MarshalWrite(cmd.OutOrStdout(), jobunit.Attack(cmd.Context(), targets))
+		},
+	}
+}

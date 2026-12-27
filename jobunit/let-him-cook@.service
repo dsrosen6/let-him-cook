@@ -1,0 +1,56 @@
+# The job unit of let-him-cook. An instance is one run.
+# Written by `cook install`, which replaces it when it differs.
+
+[Unit]
+Description=let-him-cook job unit, run %i
+
+[Service]
+Type=exec
+User=let-him-cook
+ExecStart=/run/let-him-cook/cook helper /run/let-him-cook
+WorkingDirectory=/workspace
+Environment=HOME=/workspace XDG_CACHE_HOME=/cache
+UMask=0077
+
+# It starts from an empty root. What isn't mounted here doesn't exist inside.
+RootDirectory=/var/lib/let-him-cook/root
+MountAPIVFS=yes
+# Tools installed for the whole server.
+BindReadOnlyPaths=/usr /etc -/bin -/sbin -/lib -/lib64 -/opt
+# What the runner hands in: this program, the command, and the socket back.
+BindReadOnlyPaths={{folders}}/%i:/run/let-him-cook
+# The run's own workspace. No other run's is mounted.
+StateDirectory=let-him-cook/runs/%i
+StateDirectoryMode=0700
+BindPaths=/var/lib/let-him-cook/runs/%i:/workspace
+# The repo's cache. One for the server, because the first version covers one
+# repo. A second repo needs one of its own.
+CacheDirectory=let-him-cook
+CacheDirectoryMode=0700
+BindPaths=/var/cache/let-him-cook:/cache
+# systemd would mount its log sockets into the empty root by itself.
+BindLogSockets=no
+
+# A read-only system and empty home folders.
+ProtectSystem=strict
+ProtectHome=tmpfs
+ProtectKernelTunables=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+# Its own network, with nothing but its own loopback. A private network doesn't
+# cover every kind of socket (vsock can reach the server's sshd), and io_uring and
+# 32-bit system calls open sockets without passing the filter.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallFilter=~io_uring_setup
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+
+# Its own processes and shared memory. PrivateIPC= leaves /dev/shm shared.
+PrivatePIDs=yes
+ProtectControlGroups=strict
+PrivateIPC=yes
+TemporaryFileSystem=/dev/shm:mode=1777
+
+NoNewPrivileges=yes
