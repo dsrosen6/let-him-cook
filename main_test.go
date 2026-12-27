@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dsrosen6/let-him-cook/jobunit"
 )
@@ -20,6 +21,9 @@ import (
 // real sudo or systemd.
 func TestMain(m *testing.M) {
 	name := filepath.Base(os.Args[0])
+	if dir := os.Getenv("STANDIN_SERVER"); dir != "" {
+		jobunit.State = filepath.Join(dir, "state")
+	}
 	switch {
 	case name == "cook" && len(os.Args) > 1 && os.Args[1] == "attack" && os.Getenv("STANDIN_UNIT") == "holds":
 		var held []jobunit.Result
@@ -70,24 +74,53 @@ var standIns = map[string]func(args []string) int{
 	},
 	"install": func(args []string) int {
 		if args[0] == "-d" {
+			for _, dir := range args[3:] {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					panic(err)
+				}
+			}
 			return 0
 		}
-		var text bytes.Buffer
-		if _, err := text.ReadFrom(os.Stdin); err != nil {
+		text, err := os.ReadFile(args[len(args)-2])
+		if err != nil {
 			panic(err)
 		}
-		return write("unit", text.String())
+		path := args[len(args)-1]
+		if path == jobunit.TokenPath() {
+			return write("state/claude-token", string(text))
+		}
+		if _, err := os.Stat(server(filepath.Base(path))); err == nil {
+			fmt.Fprintln(os.Stderr, "install: No such file or directory") // as Ubuntu 26.04 does
+			return 1
+		}
+		return write(filepath.Base(path), string(text))
+	},
+	"rm": func(args []string) int {
+		if err := os.RemoveAll(server(filepath.Base(args[1]))); err != nil {
+			panic(err)
+		}
+		return 0
+	},
+	"pkaction": func([]string) int {
+		if os.Getenv("STANDIN_POLKIT") == "missing" {
+			return 1
+		}
+		fmt.Println("pkaction version 127")
+		return 0
 	},
 	"systemctl": func(args []string) int {
+		if args[0] == "--no-ask-password" {
+			args = args[1:]
+		}
 		switch args[0] {
 		case "--version":
 			fmt.Printf("systemd %s (%s-1ubuntu1)\n+PAM +AUDIT\n", os.Getenv("STANDIN_SYSTEMD"), os.Getenv("STANDIN_SYSTEMD"))
 		case "cat":
-			text, err := os.ReadFile(server("unit"))
+			text, err := os.ReadFile(server(args[1]))
 			if err != nil {
 				return 1
 			}
-			fmt.Printf("# %s\n%s", jobunit.UnitPath, text)
+			fmt.Printf("# %s\n%s", filepath.Join(jobunit.UnitFolder, args[1]), text)
 		case "start":
 			return startWithoutRestrictions(args[len(args)-1])
 		}
@@ -102,20 +135,24 @@ var standIns = map[string]func(args []string) int{
 	},
 }
 
-// startWithoutRestrictions is the job unit as a plain process.
+// startWithoutRestrictions is the job unit as a plain process, with the unit
+// that makes the run's folder and waits for the runner to fill it.
 func startWithoutRestrictions(unit string) int {
-	run := strings.TrimSuffix(strings.TrimPrefix(unit, "let-him-cook@"), ".service")
-	text, err := os.ReadFile(server("unit"))
-	if err != nil {
+	name, run, _ := strings.Cut(strings.TrimSuffix(unit, ".service"), "@")
+	if _, err := os.Stat(server(name + "@.service")); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	_, after, _ := strings.Cut(string(text), "BindReadOnlyPaths="+os.Getenv("HOME"))
-	folder, _, found := strings.Cut(after, "/%i:")
-	if !found {
-		fmt.Fprintln(os.Stderr, "the unit doesn't mount the run's folder")
-		return 1
+	folder := filepath.Join(jobunit.Handover(), run)
+	if err := os.MkdirAll(folder, 0o750); err != nil {
+		panic(err)
 	}
-	folder = filepath.Join(os.Getenv("HOME"), folder, run)
+	for range 1000 {
+		if _, err := os.Stat(filepath.Join(folder, "command.json")); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	cmd := exec.Command(filepath.Join(folder, "cook"), "helper", folder)
 	cmd.Dir = os.Getenv("STANDIN_SERVER")
 	cmd.Env = append(os.Environ(), "XDG_CACHE_HOME="+cmd.Dir)
@@ -216,15 +253,23 @@ func TestInstallShowsEveryRootCommandBeforeItRuns(t *testing.T) {
 		t.Fatalf("cook install didn't ask:\n%s", out)
 	}
 	ran := strings.Split(strings.TrimSpace(s.asRoot()), "\n")
-	if len(ran) != 5 {
-		t.Errorf("%d root commands ran, want 5:\n%s", len(ran), s.asRoot())
+	if len(ran) != 13 {
+		t.Errorf("%d root commands ran, want 13:\n%s", len(ran), s.asRoot())
 	}
 	for _, command := range ran {
 		shown := strings.ReplaceAll(before, "'", "")
 		contains(t, shown, "sudo "+command)
 	}
-	contains(t, before, "PrivatePIDs=yes", "User=let-him-cook")
-	contains(t, out, "The job account and the job unit are ready.")
+	contains(t, before, "PrivatePIDs=yes", "User=let-him-cook", "polkit.addRule(", jobunit.RulePath)
+	contains(t, out, "The job account, the job units and the root rule are ready.")
+
+	// With the rule and without the units, any command could be started as root.
+	first := func(part string) int {
+		return slices.IndexFunc(ran, func(command string) bool { return strings.Contains(command, part) })
+	}
+	if first(jobunit.RulePath) < first("daemon-reload") {
+		t.Errorf("the rule was installed before the units it names:\n%s", s.asRoot())
+	}
 }
 
 func TestInstallChangesNothingWithoutAYes(t *testing.T) {
@@ -253,9 +298,12 @@ func TestInstallAgainOnlyChecks(t *testing.T) {
 		t.Fatalf("cook install again: %v\n%s", err, out)
 	}
 	again := strings.TrimPrefix(s.asRoot(), first)
-	want := "install -d -m 0755 /var/lib/let-him-cook/root\n" +
+	state := filepath.Join(s.dir, "state")
+	want := "install -d -m 0755 " + state + " " + state + "/root " + state + "/handover\n" +
 		"systemctl daemon-reload\n" +
-		"systemctl start --wait let-him-cook@install-check.service\n"
+		"rm -f " + jobunit.RulePath + "\n" +
+		"install -m 0644 /dev/stdin " + jobunit.RulePath + "\n" +
+		"systemctl reload-or-restart polkit.service\n"
 	if again != want {
 		t.Errorf("the second cook install ran:\n%swant:\n%s", again, want)
 	}
@@ -267,7 +315,7 @@ func TestInstallReplacesAChangedUnit(t *testing.T) {
 	if out, err := s.cook("y\n", "install"); err != nil {
 		t.Fatalf("cook install: %v\n%s", err, out)
 	}
-	unit := filepath.Join(s.dir, "unit")
+	unit := filepath.Join(s.dir, "let-him-cook-check@.service")
 	want, err := os.ReadFile(unit)
 	if err != nil {
 		t.Fatal(err)
@@ -299,6 +347,38 @@ func TestInstallRefusesOldSystemd(t *testing.T) {
 	s := newServer(t, "257", "holds")
 	if out, err := s.cook("y\n", "install"); err != nil {
 		t.Errorf("cook install refused systemd 257: %v\n%s", err, out)
+	}
+}
+
+func TestInstallNeedsPolkit(t *testing.T) {
+	t.Parallel()
+	s := newServer(t, "259", "holds")
+	s.env = append(s.env, "STANDIN_POLKIT=missing")
+	out, err := s.cook("y\n", "install")
+	if err == nil {
+		t.Error("cook install went on without polkit")
+	}
+	contains(t, out, "sudo apt install polkitd")
+	if ran := s.asRoot(); ran != "" {
+		t.Errorf("root commands ran:\n%s", ran)
+	}
+}
+
+func TestInstallKeepsTheToken(t *testing.T) {
+	t.Parallel()
+	s := newServer(t, "259", "holds")
+	if out, err := s.cook("y\n", "install"); err != nil {
+		t.Fatalf("cook install: %v\n%s", err, out)
+	}
+	token := filepath.Join(s.dir, "state", "claude-token")
+	if err := os.WriteFile(token, []byte("made-up-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := s.cook("y\n", "install"); err != nil {
+		t.Fatalf("cook install again: %v\n%s", err, out)
+	}
+	if got, err := os.ReadFile(token); err != nil || string(got) != "made-up-token" {
+		t.Errorf("the token is now %q (%v)", got, err)
 	}
 }
 

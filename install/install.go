@@ -9,8 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"os/user"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -26,16 +29,14 @@ const oldestSystemd = 257
 // accountComment marks the job account as made by cook.
 const accountComment = "let-him-cook job account"
 
-// checkRun is the run that tests the unit. Its name stays the same, because each
+// checkRun is the run that tests the units. Its name stays the same, because each
 // name leaves an empty workspace behind that only root can remove.
 const checkRun = "install-check"
 
 // JobUnit is where sessions and checks run.
 type JobUnit interface {
-	// Unit returns the text of the systemd unit.
-	Unit() (string, error)
 	// Run starts a command for the named run and returns its exit code.
-	Run(ctx context.Context, run string, command []string, out io.Writer) (int, error)
+	Run(ctx context.Context, kind jobunit.Kind, run string, command []string, out io.Writer) (int, error)
 }
 
 // rootCommand is a command that needs root, with what it reads.
@@ -44,7 +45,7 @@ type rootCommand struct {
 	input string
 }
 
-// Run shows the root commands, runs them after a yes, and tests the job unit.
+// Run shows the root commands, runs them after a yes, and tests the job units.
 func Run(ctx context.Context, in io.Reader, out io.Writer, home string, unit JobUnit) error {
 	if os.Getuid() == 0 {
 		return errors.New("cook install was started as root; start it from your own account, and it calls sudo itself")
@@ -52,7 +53,15 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, home string, unit Job
 	if err := checkSystemd(ctx); err != nil {
 		return err
 	}
-	commands, err := plan(ctx, unit)
+	if err := exec.CommandContext(ctx, "pkaction", "--version").Run(); err != nil {
+		return fmt.Errorf("asking for the version of polkit: %w; cook needs polkit to start job units without a password; "+
+			"install it, on Ubuntu and Debian with: sudo apt install polkitd", err)
+	}
+	commands, err := plan(ctx)
+	if err != nil {
+		return err
+	}
+	tests, err := testCommands()
 	if err != nil {
 		return err
 	}
@@ -61,8 +70,10 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, home string, unit Job
 	for _, c := range commands {
 		show(out, c)
 	}
-	fmt.Fprintf(out, "\nThe last command tests the job unit:\n\n  %s\n",
-		strings.Join(jobunit.StartCommand(checkRun), " "))
+	fmt.Fprint(out, "\nThese test the job units, and need no root once the rule is there:\n\n")
+	for _, test := range tests {
+		fmt.Fprintf(out, "  %s\n", test)
+	}
 	fmt.Fprint(out, "\nRun them? [y/N] ")
 	answer, err := bufio.NewReader(in).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -82,7 +93,27 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, home string, unit Job
 			return fmt.Errorf("%s: %w; fix that and run cook install again", quote(c.argv), err)
 		}
 	}
-	return check(ctx, out, home, unit)
+	for i, kind := range jobunit.Kinds() {
+		fmt.Fprintln(out, "$", tests[i])
+		if err := check(ctx, out, home, kind, unit); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintln(out, "\nThe job account, the job units and the root rule are ready.")
+	return nil
+}
+
+// testCommands returns the command that tests each kind of job unit.
+func testCommands() ([]string, error) {
+	var commands []string
+	for _, kind := range jobunit.Kinds() {
+		unit, err := kind.Unit(checkRun)
+		if err != nil {
+			return nil, err
+		}
+		commands = append(commands, strings.Join(jobunit.StartCommand(unit), " "))
+	}
+	return commands, nil
 }
 
 var versionLine = regexp.MustCompile(`^systemd (\d+)`)
@@ -110,7 +141,7 @@ func checkSystemd(ctx context.Context) error {
 
 // plan returns the root commands that this server needs. Those it always
 // returns do nothing the second time.
-func plan(ctx context.Context, unit JobUnit) ([]rootCommand, error) {
+func plan(ctx context.Context) ([]rootCommand, error) {
 	var commands []rootCommand
 
 	exists, err := accountExists(ctx)
@@ -124,22 +155,52 @@ func plan(ctx context.Context, unit JobUnit) ([]rootCommand, error) {
 		}})
 	}
 
-	commands = append(commands, rootCommand{argv: []string{"sudo", "install", "-d", "-m", "0755", jobunit.Root}})
+	commands = append(commands, rootCommand{argv: []string{
+		"sudo", "install", "-d", "-m", "0755", jobunit.State, jobunit.Root(), jobunit.Handover(),
+	}})
 
-	want, err := unit.Unit()
+	// Empty until the token is entered.
+	maintainer := os.Getuid()
+	if _, err := os.Lstat(jobunit.TokenPath()); errors.Is(err, fs.ErrNotExist) {
+		commands = append(commands, rootCommand{argv: []string{
+			"sudo", "install", "-m", "0600", "-o", strconv.Itoa(maintainer), "/dev/null", jobunit.TokenPath(),
+		}})
+	} else if err != nil {
+		return nil, fmt.Errorf("looking for the file of the Claude token: %w", err)
+	}
+
+	for _, unit := range jobunit.UnitFiles(maintainer) {
+		path := filepath.Join(jobunit.UnitFolder, unit.Name)
+		// This names the file it read and any drop-ins, so an override also makes a
+		// difference. A missing unit is an error with nothing printed.
+		have, _ := exec.CommandContext(ctx, "systemctl", "cat", unit.Name).Output()
+		if string(have) != "# "+path+"\n"+unit.Text {
+			commands = append(commands, replace(path, unit.Text)...)
+		}
+	}
+	commands = append(commands, rootCommand{argv: []string{"sudo", "systemctl", "daemon-reload"}})
+
+	// The rule comes after the units it names. Only root can read the folder it is
+	// in, so whether it is there already can't be seen.
+	account, err := user.Current()
+	if err != nil {
+		return nil, fmt.Errorf("looking for the name of this account: %w", err)
+	}
+	rule, err := jobunit.Rule(account.Username)
 	if err != nil {
 		return nil, err
 	}
-	// This names the file it read and any drop-ins, so an override also makes a
-	// difference. A missing unit is an error with nothing printed.
-	have, _ := exec.CommandContext(ctx, "systemctl", "cat", "let-him-cook@.service").Output()
-	if string(have) != "# "+jobunit.UnitPath+"\n"+want {
-		commands = append(commands, rootCommand{
-			argv:  []string{"sudo", "install", "-m", "0644", "/dev/stdin", jobunit.UnitPath},
-			input: want,
-		})
+	commands = append(commands, replace(jobunit.RulePath, rule)...)
+	return append(commands, rootCommand{argv: []string{"sudo", "systemctl", "reload-or-restart", "polkit.service"}}), nil
+}
+
+// replace returns the commands that put text at path. The install command of
+// Ubuntu 26.04 can't write its standard input over a file that is there.
+func replace(path, text string) []rootCommand {
+	return []rootCommand{
+		{argv: []string{"sudo", "rm", "-f", path}},
+		{argv: []string{"sudo", "install", "-m", "0644", "/dev/stdin", path}, input: text},
 	}
-	return append(commands, rootCommand{argv: []string{"sudo", "systemctl", "daemon-reload"}}), nil
 }
 
 func accountExists(ctx context.Context) (bool, error) {
@@ -180,9 +241,8 @@ func quote(argv []string) string {
 	return strings.Join(words, " ")
 }
 
-// check attacks the job unit from inside and fails when anything was reached.
-func check(ctx context.Context, out io.Writer, home string, unit JobUnit) error {
-	fmt.Fprintln(out, "$", strings.Join(jobunit.StartCommand(checkRun), " "))
+// check attacks a job unit from inside and fails when anything was reached.
+func check(ctx context.Context, out io.Writer, home string, kind jobunit.Kind, unit JobUnit) error {
 	targets, down, err := jobunit.Lure(home)
 	if err != nil {
 		return err
@@ -193,7 +253,7 @@ func check(ctx context.Context, out io.Writer, home string, unit JobUnit) error 
 		return err
 	}
 	var said bytes.Buffer
-	exit, err := unit.Run(ctx, checkRun, []string{"cook", "attack", string(encoded)}, &said)
+	exit, err := unit.Run(ctx, kind, checkRun, []string{"cook", "attack", string(encoded)}, &said)
 	if err != nil {
 		return fmt.Errorf("testing the job unit: %w", err)
 	}
@@ -205,7 +265,7 @@ func check(ctx context.Context, out io.Writer, home string, unit JobUnit) error 
 		return fmt.Errorf("testing the job unit: reading the results: %w", err)
 	}
 
-	fmt.Fprint(out, "\nFrom inside the job unit:\n\n")
+	fmt.Fprintf(out, "\nFrom inside the job unit for a %s:\n\n", kind)
 	held := 0
 	for _, name := range jobunit.AttackNames() {
 		i := slices.IndexFunc(results, func(r jobunit.Result) bool { return r.Attack == name })
@@ -220,9 +280,9 @@ func check(ctx context.Context, out io.Writer, home string, unit JobUnit) error 
 		}
 	}
 	if held != len(jobunit.AttackNames()) {
-		return errors.New("the job unit doesn't close sessions off on this server, so no job may run here; " +
-			"look for an override with: systemctl cat let-him-cook@.service")
+		return fmt.Errorf("the job unit doesn't close a %s off on this server, so no job may run here; "+
+			"look for an override with: systemctl cat let-him-cook-%s@.service", kind, kind)
 	}
-	fmt.Fprintln(out, "\nThe job account and the job unit are ready.")
+	fmt.Fprintln(out)
 	return nil
 }

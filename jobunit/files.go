@@ -1,0 +1,138 @@
+package jobunit
+
+import (
+	_ "embed"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+const (
+	// Account is the job account.
+	Account = "let-him-cook"
+	// UnitFolder is where the units are installed.
+	UnitFolder = "/etc/systemd/system"
+	// RulePath is where the root rule is installed.
+	RulePath = "/etc/polkit-1/rules.d/50-let-him-cook.rules"
+)
+
+// State holds what the job units need on the server. It belongs to root, and so
+// do the names in it: systemd follows links there as root. It is a variable only
+// because the everyday tests have no root.
+var State = "/var/lib/let-him-cook"
+
+// Root is the empty folder that the job units start from.
+func Root() string { return filepath.Join(State, "root") }
+
+// Handover holds a folder for each run, in which the runner hands in files.
+func Handover() string { return filepath.Join(State, "handover") }
+
+// TokenPath is the file with the Claude token. The maintainer's account can
+// change what is in it, but can't put a link in its place.
+func TokenPath() string { return filepath.Join(State, "claude-token") }
+
+// Kind is what a job unit is for. Both kinds have the same restrictions.
+type Kind string
+
+const (
+	// Session is for Claude Code. Only this kind gets the Claude token.
+	Session Kind = "session"
+	// Check is for the repo's checks.
+	Check Kind = "check"
+)
+
+// Kinds lists every kind.
+func Kinds() []Kind { return []Kind{Session, Check} }
+
+// Unit returns the name of the kind's unit for a run.
+func (k Kind) Unit(run string) (string, error) {
+	name := "let-him-cook-" + string(k) + "@" + run + ".service"
+	if !runName.MatchString(run) {
+		return "", fmt.Errorf("the run %q can't be part of a unit's name", run)
+	}
+	// The longest name that systemd accepts.
+	if len(name) > 255 {
+		return "", fmt.Errorf("the unit's name %s is longer than systemd allows; use a shorter name for the job", name)
+	}
+	return name, nil
+}
+
+// runPattern is what the root rule accepts as a run. A run's name becomes the
+// name of a folder, so it can't be "..".
+const runPattern = `[A-Za-z0-9:_\\][A-Za-z0-9:_.\\-]*`
+
+var runName = regexp.MustCompile("^" + runPattern + "$")
+
+// RunName returns the name of a run of a job, which is unlike that of any run of
+// another job.
+func RunName(owner, repo, job, run string) (string, error) {
+	parts := []string{owner, repo, job, run}
+	for i, part := range parts {
+		// systemd turns a slash into a hyphen, which separates the parts here.
+		if part == "" || strings.Contains(part, "/") {
+			return "", errors.New("the owner, repo, job and run each need a name without a slash")
+		}
+		parts[i] = escape(part)
+	}
+	return strings.Join(parts, "-"), nil
+}
+
+// escape does what systemd-escape does for a text without slashes.
+func escape(text string) string {
+	var b strings.Builder
+	for i := range len(text) {
+		c := text[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == ':', c == '_', c == '.' && i > 0:
+			b.WriteByte(c)
+		default:
+			fmt.Fprintf(&b, `\x%02x`, c)
+		}
+	}
+	return b.String()
+}
+
+//go:embed job-unit.service
+var jobUnit string
+
+//go:embed folder.service
+var folderUnit string
+
+//go:embed polkit.rules
+var rule string
+
+// UnitFile is a systemd unit to install.
+type UnitFile struct{ Name, Text string }
+
+// UnitFiles returns the units for the maintainer with this user number.
+func UnitFiles(maintainer int) []UnitFile {
+	var files []UnitFile
+	for _, kind := range Kinds() {
+		token := ""
+		if kind == Session {
+			token = "LoadCredential=claude-token:" + TokenPath() + "\n"
+		}
+		files = append(files, UnitFile{
+			Name: "let-him-cook-" + string(kind) + "@.service",
+			Text: strings.NewReplacer("{{kind}}", string(kind), "{{state}}", State, "{{token}}\n", token).Replace(jobUnit),
+		})
+	}
+	return append(files, UnitFile{
+		Name: "let-him-cook-folder@.service",
+		Text: strings.NewReplacer("{{maintainer}}", strconv.Itoa(maintainer), "{{state}}", State).Replace(folderUnit),
+	})
+}
+
+// Rule returns the polkit rule that lets the maintainer's account start and stop
+// job units.
+func Rule(account string) (string, error) {
+	quoted, err := json.Marshal(account)
+	if err != nil {
+		return "", fmt.Errorf("writing the account's name into the rule: %w", err)
+	}
+	return strings.NewReplacer("{{maintainer}}", string(quoted), "{{run}}", runPattern).Replace(rule), nil
+}

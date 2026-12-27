@@ -1,32 +1,25 @@
 // Package jobunit is the restricted place where a job's sessions and checks
-// run: the systemd unit, the way in and out of it, and the attacks that test it.
+// run: the systemd units, the rule that lets the maintainer's account start them,
+// the way in and out, and the attacks that test them.
 package jobunit
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	_ "embed"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
+	"time"
 )
 
 const (
-	// Account is the job account.
-	Account = "let-him-cook"
-	// UnitPath is where the unit is installed.
-	UnitPath = "/etc/systemd/system/let-him-cook@.service"
-	// Root is the empty folder that the unit starts from.
-	Root = "/var/lib/let-him-cook/root"
-
 	commandFile = "command.json"
 	socketFile  = "socket"
 
@@ -34,14 +27,8 @@ const (
 	maxMessage = 1 << 20
 )
 
-//go:embed let-him-cook@.service
-var unitTemplate string
-
-// Systemd starts commands in the installed job unit.
-type Systemd struct {
-	// Home is the maintainer's home folder.
-	Home string
-}
+// Systemd starts commands in the installed job units, as the root rule allows.
+type Systemd struct{}
 
 // message is what the helper sends: some output, or the exit code at the end.
 type message struct {
@@ -49,70 +36,81 @@ type message struct {
 	Exit   *int   `json:"exit,omitempty"`
 }
 
-// folders is where each run has the folder that is mounted into its unit.
-func (s Systemd) folders() string {
-	return filepath.Join(s.Home, ".local/state/let-him-cook/units")
+// StartCommand starts a unit and waits until it ends. It never asks for a
+// password, because the root rule is there so that nobody has to be.
+func StartCommand(unit string) []string {
+	return []string{"systemctl", "--no-ask-password", "start", "--wait", unit}
 }
 
-// plainPath is a path that means the same to systemd as it does here. systemd
-// gives spaces, colons, quotes, backslashes and percent signs a meaning.
-var plainPath = regexp.MustCompile(`^/[A-Za-z0-9/._@+-]*$`)
-
-// Unit returns the text of the unit for this maintainer.
-func (s Systemd) Unit() (string, error) {
-	if !plainPath.MatchString(s.Home) {
-		return "", fmt.Errorf("the home folder %q has a character that can't go in a systemd unit; "+
-			"use an account whose home folder has only letters, digits and . _ @ + -", s.Home)
-	}
-	return strings.ReplaceAll(unitTemplate, "{{folders}}", s.folders()), nil
-}
-
-// StartCommand is the root command that starts the unit for a run and waits
-// until it ends.
-func StartCommand(run string) []string {
-	return []string{"sudo", "systemctl", "start", "--wait", "let-him-cook@" + run + ".service"}
-}
-
-// Run starts command in the job unit, copies what it prints to out, and returns
-// its exit code. The name of the run becomes the unit's instance.
-func (s Systemd) Run(ctx context.Context, run string, command []string, out io.Writer) (int, error) {
-	folder := filepath.Join(s.folders(), run)
-	listener, err := prepare(folder, command)
+// Run starts command in the kind's job unit, copies what it prints to out, and
+// returns its exit code. The run's name becomes the unit's instance. The unit has
+// ended when Run returns, also when ctx was cancelled.
+func (Systemd) Run(ctx context.Context, kind Kind, run string, command []string, out io.Writer) (exit int, err error) {
+	unit, err := kind.Unit(run)
 	if err != nil {
-		return 0, fmt.Errorf("preparing the run's folder: %w", err)
+		return 0, err
 	}
-	defer os.RemoveAll(folder)
-	defer listener.Close()
+	folder := filepath.Join(Handover(), run)
+	// The unit waits for the files, so none may be left from before.
+	if err := empty(folder); err != nil {
+		return 0, fmt.Errorf("emptying the run's folder: %w", err)
+	}
 
-	// The unit may end, or never start, without connecting. Closing the
-	// listener then ends the wait below.
-	unitCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	ended := make(chan error, 1)
+	var failure error // of the start, once ended is closed
+	ended := make(chan struct{})
+	startCtx, forget := context.WithCancel(context.WithoutCancel(ctx))
+	defer forget()
 	go func() {
-		var said bytes.Buffer
-		argv := StartCommand(run)
-		start := exec.CommandContext(unitCtx, argv[0], argv[1:]...)
-		start.Stdout, start.Stderr = &said, &said
-		err := start.Run()
+		defer close(ended)
+		argv := StartCommand(unit)
+		failure = systemctl(exec.CommandContext(startCtx, argv[0], argv[1:]...))
+	}()
+	defer func() {
 		if err != nil {
-			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(said.String()))
+			err = errors.Join(err, stop(ctx, unit, ended))
 		}
-		ended <- err
+		err = errors.Join(err, empty(folder))
+	}()
+	notConnected := func() error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		<-ended
+		if failure != nil {
+			return fmt.Errorf("starting the job unit: %w", failure)
+		}
+		return errors.New("the job unit ended without connecting")
+	}
+
+	for !exists(folder) {
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-ended:
+			return 0, notConnected()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	listener, err := handIn(folder, command)
+	if err != nil {
+		return 0, fmt.Errorf("filling the run's folder: %w", err)
+	}
+	defer listener.Close()
+	defer context.AfterFunc(ctx, func() { listener.Close() })()
+	// The unit may end, or never start, without connecting.
+	go func() {
+		<-ended
 		listener.Close()
 	}()
 
 	conn, err := listener.Accept()
 	if err != nil {
-		if err := <-ended; err != nil {
-			return 0, fmt.Errorf("starting the job unit: %w", err)
-		}
-		return 0, errors.New("the job unit ended without connecting")
+		return 0, notConnected()
 	}
 	defer conn.Close()
 	defer context.AfterFunc(ctx, func() { conn.Close() })()
 
-	exit, err := receive(conn, out)
+	exit, err = receive(conn, out)
 	if ctx.Err() != nil {
 		return 0, ctx.Err()
 	}
@@ -120,28 +118,69 @@ func (s Systemd) Run(ctx context.Context, run string, command []string, out io.W
 		return 0, err
 	}
 	// The exit code came, so how systemd saw the end no longer matters. The
-	// wait lets the next run use the same name.
-	<-ended
-	return exit, nil
+	// wait lets the next start use the same name.
+	select {
+	case <-ended:
+		return exit, nil
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
 }
 
-// prepare makes the folder that is mounted into the unit. The job account can
-// read what is in it, but nobody else can get to it.
-func prepare(folder string, command []string) (net.Listener, error) {
-	parent := filepath.Dir(folder)
-	if err := os.MkdirAll(parent, 0o700); err != nil {
-		return nil, err
+// stop ends a unit that a cancelled or failed run left going.
+func stop(ctx context.Context, unit string, ended <-chan struct{}) error {
+	select {
+	case <-ended:
+		// A signal from the terminal also ends the start command, and then the
+		// unit goes on without it.
+		if ctx.Err() == nil {
+			return nil
+		}
+	default:
 	}
-	if err := os.Chmod(parent, 0o700); err != nil {
-		return nil, err
+	// systemd kills a unit that hasn't stopped after 90 seconds.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	if err := systemctl(exec.CommandContext(ctx, "systemctl", "--no-ask-password", "stop", unit)); err != nil {
+		return fmt.Errorf("stopping the job unit: %w", err)
 	}
-	if err := os.RemoveAll(folder); err != nil {
-		return nil, err
-	}
-	if err := os.Mkdir(folder, 0o755); err != nil {
-		return nil, err
-	}
+	return nil
+}
 
+// systemctl runs the command and puts what it said into the error.
+func systemctl(cmd *exec.Cmd) error {
+	if said, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(said)))
+	}
+	return nil
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+// empty deletes what is in the folder, if there is one. The folder itself is in
+// one that belongs to root.
+func empty(folder string) error {
+	entries, err := os.ReadDir(folder)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := os.RemoveAll(filepath.Join(folder, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// handIn fills the folder that is mounted into the unit. The job account can read
+// what is in it, but no other account can get to it.
+func handIn(folder string, command []string) (_ net.Listener, err error) {
 	program, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -150,23 +189,12 @@ func prepare(folder string, command []string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	encoded, err := json.Marshal(command)
-	if err != nil {
-		return nil, err
-	}
 	if err := writeFile(filepath.Join(folder, "cook"), content, 0o755); err != nil {
 		return nil, err
 	}
-	if err := writeFile(filepath.Join(folder, commandFile), encoded, 0o644); err != nil {
-		return nil, err
-	}
-	// A strict umask would otherwise keep the job account out.
-	if err := os.Chmod(folder, 0o755); err != nil {
-		return nil, err
-	}
 
-	// The path of a socket has to be short, and the way through the working
-	// folder's own descriptor always is.
+	// The path of a socket has to be short, and the way through the folder's own
+	// descriptor always is.
 	dir, err := os.Open(folder)
 	if err != nil {
 		return nil, err
@@ -176,10 +204,27 @@ func prepare(folder string, command []string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The folder is removed as a whole, and by then the short path is gone.
+	defer func() {
+		if err != nil {
+			listener.Close()
+		}
+	}()
+	// By the time it is closed, the short path is gone.
 	listener.(*net.UnixListener).SetUnlinkOnClose(false)
 	if err := os.Chmod(filepath.Join(folder, socketFile), 0o666); err != nil {
-		listener.Close()
+		return nil, err
+	}
+
+	// The unit starts as soon as the command is there, so it comes last and whole.
+	encoded, err := json.Marshal(command)
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(folder, commandFile)
+	if err := writeFile(path+".new", encoded, 0o644); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(path+".new", path); err != nil {
 		return nil, err
 	}
 	return listener, nil

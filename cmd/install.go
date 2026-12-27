@@ -11,8 +11,10 @@ import (
 func newInstallCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "install",
-		Short: "Create the job account and the job unit, then attack the unit to test it",
-		Long: `Create the job account and the job unit, then attack the unit to test it.
+		Short: "Create the job account, the job units and the root rule, then attack the units to test them",
+		Long: `Create the job account, the job units and the root rule, then attack the units to
+test them. The rule lets this account start and stop job units without a password,
+and nothing else.
 
 Every command that needs root is shown before any of them runs, and nothing runs
 without a yes. Running it again repairs what is missing and changes nothing else.`,
@@ -22,8 +24,7 @@ without a yes. Running it again repairs what is missing and changes nothing else
 			if err != nil {
 				return err
 			}
-			unit := jobunit.Systemd{Home: home}
-			return install.Run(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), home, unit)
+			return install.Run(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), home, jobunit.Systemd{})
 		},
 	}
 }

@@ -1,8 +1,13 @@
-# The job unit of let-him-cook. An instance is one run.
+# The job unit of let-him-cook for a {{kind}}. An instance is one run.
 # Written by `cook install`, which replaces it when it differs.
 
 [Unit]
-Description=let-him-cook job unit, run %i
+Description=let-him-cook {{kind}}, run %i
+# Makes the run's folder and waits until the runner has filled it.
+Requires=let-him-cook-folder@%i.service
+After=let-him-cook-folder@%i.service
+# The maintainer's account may not reset a failed unit, so none stays behind.
+CollectMode=inactive-or-failed
 
 [Service]
 Type=exec
@@ -11,18 +16,22 @@ ExecStart=/run/let-him-cook/cook helper /run/let-him-cook
 WorkingDirectory=/workspace
 Environment=HOME=/workspace XDG_CACHE_HOME=/cache
 UMask=0077
+{{token}}
 
 # It starts from an empty root. What isn't mounted here doesn't exist inside.
-RootDirectory=/var/lib/let-him-cook/root
+RootDirectory={{state}}/root
 MountAPIVFS=yes
 # Tools installed for the whole server.
 BindReadOnlyPaths=/usr /etc -/bin -/sbin -/lib -/lib64 -/opt
 # What the runner hands in: this program, the command, and the socket back.
-BindReadOnlyPaths={{folders}}/%i:/run/let-him-cook
-# The run's own workspace. No other run's is mounted.
+# systemd follows a link in a mount's path as root, so every folder above this
+# one belongs to root.
+BindReadOnlyPaths={{state}}/handover/%i:/run/let-him-cook
+# The run's own workspace, for its sessions and its checks. No other run's is
+# mounted.
 StateDirectory=let-him-cook/runs/%i
 StateDirectoryMode=0700
-BindPaths=/var/lib/let-him-cook/runs/%i:/workspace
+BindPaths={{state}}/runs/%i:/workspace
 # The repo's cache. One for the server, because the first version covers one
 # repo. A second repo needs one of its own.
 CacheDirectory=let-him-cook
