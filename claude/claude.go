@@ -37,10 +37,17 @@ func Program() (string, error) {
 // Code is Claude Code.
 type Code struct{}
 
-// Build starts a new session in the workspace and waits for its answer.
+// Build starts or continues a session in the workspace and waits for its answer.
 func (Code) Build(ctx context.Context, s run.Session) (run.Answer, workspace.Work, error) {
 	command := []string{jobunit.Claude, "--print", "--output-format", "json",
 		"--model", s.Model.Name, "--effort", s.Model.Effort}
+	// What Claude Code keeps of a session is in its home folder, which is the
+	// workspace's.
+	if s.Continue {
+		command = append(command, "--resume", s.ID)
+	} else {
+		command = append(command, "--session-id", s.ID)
+	}
 	// Linux allows 128 KiB for one argument, and an issue with its comments can be
 	// longer. So the message is what Claude Code reads.
 	files := map[string][]byte{jobunit.Input: []byte(s.Message)}

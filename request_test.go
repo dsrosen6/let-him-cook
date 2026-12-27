@@ -271,3 +271,26 @@ func TestSessionDoesNotReadHiddenComments(t *testing.T) {
 	// The runner's own tag is no reason to say that something was removed.
 	lacks(t, message, "hidden", "let-him-cook: question", removed("owner/repo#5"), removed("owner/repo#6"))
 }
+
+func TestRepairingSessionStillHasTheImages(t *testing.T) {
+	t.Parallel()
+	r := newChecked(t, []string{fast}, nil)
+	const id, png = "00000001-0000-4000-8000-000000000000", "\x89PNG\r\n\x1a\nattached"
+	r.hub.attach(map[string]string{id: png})
+	link := r.hub.url + "/user-attachments/assets/" + id
+	r.hub.addIssue(12, "Export the list", "Like this: ![]("+link+")")
+	r.mustRun("leaves fast, good", "12")
+
+	// This is what the second turn had.
+	contains(t, r.left("claude.json"), "--resume")
+	message := r.left("claude.message")
+	contains(t, message, "ended with exit code 3")
+	lacks(t, message, "Export the list")
+	var got map[string][]byte
+	if err := json.Unmarshal([]byte(r.left("claude.images")), &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := ".png " + png; string(got[link]) != want {
+		t.Errorf("the session had the images %q, want %q", got, want)
+	}
+}

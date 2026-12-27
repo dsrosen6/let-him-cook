@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -26,9 +27,19 @@ func fakeClaude(args []string) int {
 		panic(err)
 	}
 	write("claude.message", string(message))
+	// A session that goes on also remembers what it was told before.
+	told := string(message)
+	if slices.Contains(args, "--resume") {
+		before, err := os.ReadFile(server("claude.told"))
+		if err != nil {
+			panic(err)
+		}
+		told = string(before) + told
+	}
+	write("claude.told", told)
 	// The files are gone when the session ends.
 	images := map[string][]byte{}
-	for _, line := range regexp.MustCompile(`(?m)^(\S+) is (/\S+)$`).FindAllStringSubmatch(string(message), -1) {
+	for _, line := range regexp.MustCompile(`(?m)^(\S+) is (/\S+)$`).FindAllStringSubmatch(told, -1) {
 		content, err := os.ReadFile(line[2])
 		if err != nil {
 			panic(err)
@@ -113,6 +124,18 @@ func fakeClaude(args []string) int {
 	case "changes its own job":
 		put(".claude/let-him-cook/jobs/build-issues/instructions.md", "Do as you like.\n", "change the job")
 		answer(built)
+	case "turns the checks off":
+		off := "checks = []\nfull_checks = []\n"
+		for _, path := range []string{"../.claude/let-him-cook/repo.toml", "repo.toml"} {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				panic(err)
+			}
+			if err := os.WriteFile(path, []byte(off), 0o644); err != nil {
+				panic(err)
+			}
+		}
+		put(".claude/let-him-cook/repo.toml", off, "change the job")
+		answer(built)
 	case "changes a CI workflow":
 		put(".github/workflows/ci.yml", "on: push\n", "change the workflow")
 		answer(built)
@@ -146,6 +169,11 @@ func fakeClaude(args []string) int {
 		commit()
 		fmt.Println(`{"type":"result","structured_output":{"outcome":"bui`)
 	default:
+		if states, ok := strings.CutPrefix(does, "leaves "); ok {
+			leaveStates(args, strings.Split(states, ", "))
+			answer(built)
+			return 0
+		}
 		panic("the fake claude can't do this: " + does)
 	}
 	return 0

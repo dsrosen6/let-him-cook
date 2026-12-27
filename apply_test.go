@@ -19,7 +19,7 @@ const (
 	repoToml = `format = 1
 tracker = "github"
 base = "main"
-checks = ["go test ./..."]
+checks = ["git log -1"]
 full_checks = []
 hosts = ["proxy.golang.org"]
 env = {}
