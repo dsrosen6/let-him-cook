@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/dsrosen6/let-him-cook/job"
 	"github.com/dsrosen6/let-him-cook/jobunit"
@@ -45,8 +46,8 @@ type PullRequest struct {
 
 // Sessions has Claude Code work in a workspace.
 type Sessions interface {
-	// Build has a new session do what the message asks. The work comes back also
-	// when the session failed, beside the error.
+	// Build has a session do what the message asks. The work comes back also when
+	// the session failed, beside the error.
 	Build(ctx context.Context, s Session) (Answer, workspace.Work, error)
 }
 
@@ -56,6 +57,10 @@ type Session struct {
 	Env       map[string]string
 	Model     job.Model
 	Message   string
+	// ID is a UUID that the runner chose for the session.
+	ID string
+	// Continue says that the session with this ID goes on. Otherwise it is new.
+	Continue bool
 }
 
 // Outcome is how a session says that it ended.
@@ -120,24 +125,48 @@ func (r Runner) Build(ctx context.Context, number int) error {
 	if err != nil {
 		return err
 	}
+	checks := checks{runner: r, space: space, repo: repo, limit: theJob.ChecksLimit}
+	if err := checks.base(ctx, repo.Checks); err != nil {
+		return err
+	}
 	if err := space.Make(ctx); err != nil {
 		if ctx.Err() != nil {
 			err = errors.Join(err, space.Delete(context.WithoutCancel(ctx))) // it may be half made
 		}
 		return fmt.Errorf("making the workspace: %w", err)
 	}
-	answer, work, err := r.session(ctx, theJob.SessionTime, Session{
+	session := Session{
 		Workspace: space,
 		Env:       repo.Env,
 		Model:     theJob.Build,
-		Message:   message(issue),
-	})
+		ID:        uuid.New().String(),
+	}
+	build := func(message string) (built, error) {
+		session.Message = message
+		answer, work, err := r.session(ctx, theJob.SessionTime, session)
+		session.Continue = true
+		if err == nil {
+			err = usable(ctx, space, answer, work)
+		}
+		return built{answer, work}, err
+	}
+	b, err := build(message(issue))
+	if err == nil {
+		b, err = checks.pass(ctx, b, build)
+	}
+	answer, work := b.answer, b.work
 	// The work is in the runner's clone by now, whatever became of the session.
 	deleteErr := space.Delete(context.WithoutCancel(ctx))
 	if err == nil {
-		err = r.publish(ctx, space, answer, work, PullRequest{
+		body := fmt.Sprintf("Closes #%d\n", number)
+		if len(repo.Checks)+len(repo.FullChecks) == 0 {
+			const none = "No checks ran, because the job has none."
+			fmt.Fprintln(r.Out, none)
+			body += "\n" + none + "\n"
+		}
+		err = r.publish(ctx, space, work, PullRequest{
 			Title: answer.Title,
-			Body:  fmt.Sprintf("Closes #%d\n", number),
+			Body:  body,
 			Head:  "let-him-cook/" + id,
 			Base:  repo.Base,
 		}, theJob.Lift)
@@ -212,16 +241,8 @@ func (r Runner) workspace(ctx context.Context, repo job.Repo, jobName, id string
 func (r Runner) session(ctx context.Context, limit time.Duration, s Session) (Answer, workspace.Work, error) {
 	fmt.Fprintf(r.Out, "A session is building, for %s at most.\n", limit)
 	tooLong := fmt.Errorf("it took longer than %s, the time in session_limit", limit)
-	limited, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	over := r.Clock.After(limit)
-	go func() {
-		select {
-		case <-over:
-			cancel(tooLong)
-		case <-limited.Done():
-		}
-	}()
+	limited, cancel := r.limited(ctx, limit, tooLong)
+	defer cancel()
 	answer, work, err := r.Sessions.Build(limited, s)
 	switch {
 	case err == nil:
@@ -235,8 +256,22 @@ func (r Runner) session(ctx context.Context, limit time.Duration, s Session) (An
 	}
 }
 
-// publish pushes finished work and opens the pull request.
-func (r Runner) publish(ctx context.Context, space workspace.Workspace, answer Answer, work workspace.Work, p PullRequest, lift []string) error {
+// limited returns a context that ends with the cause once the time is over.
+func (r Runner) limited(ctx context.Context, limit time.Duration, cause error) (context.Context, context.CancelFunc) {
+	limited, cancel := context.WithCancelCause(ctx)
+	over := r.Clock.After(limit)
+	go func() {
+		select {
+		case <-over:
+			cancel(cause)
+		case <-limited.Done():
+		}
+	}()
+	return limited, func() { cancel(nil) }
+}
+
+// usable returns an error when a session ended without work to go on with.
+func usable(ctx context.Context, space workspace.Workspace, answer Answer, work workspace.Work) error {
 	if answer.Outcome != Built {
 		return fmt.Errorf("the session built nothing, and its answer is %q", answer.Outcome)
 	}
@@ -248,6 +283,11 @@ func (r Runner) publish(ctx context.Context, space workspace.Workspace, answer A
 	} else if !follows {
 		return errors.New("the session rewrote commits that were there before it, so its work can't be published")
 	}
+	return nil
+}
+
+// publish pushes finished work and opens the pull request.
+func (r Runner) publish(ctx context.Context, space workspace.Workspace, work workspace.Work, p PullRequest, lift []string) error {
 	if err := r.Tracker.Push(ctx, limit.Push{
 		Clone:  space.Clone,
 		Commit: work.Commit,

@@ -1,0 +1,338 @@
+package main
+
+import (
+	"encoding/json/v2"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// The checks here look at the word in the file state, and fail on their own name.
+// Each writes down the commit that it runs on. The odd bytes could stop the
+// message to the session.
+const (
+	fast = `echo "fast on $(git log -1 --format=%s)" >> "$STANDIN_SERVER/order"
+case "$(cat state 2> /dev/null)" in
+*fast*) printf 'fast is broken\000\377\n'; exit 3 ;;
+hang) echo "about to hang"; touch "$STANDIN_SERVER/hanging"; sleep 3600 ;;
+esac`
+	full = `echo "full on $(git log -1 --format=%s)" >> "$STANDIN_SERVER/order"
+case "$(cat state 2> /dev/null)" in *full*) echo "full is broken"; exit 4 ;; esac`
+)
+
+// leaveStates is a fake session that leaves the first state when it is new, and the
+// next one each time it goes on. A state in brackets is never committed.
+func leaveStates(args, states []string) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		panic(err)
+	}
+	option := func(name string) string {
+		if i := slices.Index(args, name); i >= 0 {
+			return args[i+1]
+		}
+		return ""
+	}
+	memory := filepath.Join(home, "session-"+option("--session-id"))
+	turn := 1
+	if id := option("--resume"); id != "" {
+		memory = filepath.Join(home, "session-"+id)
+		before, err := os.ReadFile(memory)
+		if err != nil {
+			panic("No conversation found with session ID: " + id)
+		}
+		turn = len(before) + 1
+	}
+	if err := os.WriteFile(memory, []byte(strings.Repeat("x", turn)), 0o600); err != nil {
+		panic(err)
+	}
+	log, err := os.OpenFile(server("order"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		panic(err)
+	}
+	defer log.Close()
+	fmt.Fprintf(log, "session, turn %d\n", turn)
+
+	committed, uncommitted, _ := strings.Cut(states[turn-1], " (")
+	leave := func(state string) {
+		if err := os.WriteFile("state", []byte(state), 0o600); err != nil {
+			panic(err)
+		}
+	}
+	leave(committed)
+	fakeClaudeGit("add", "state")
+	fakeClaudeGit("commit", "-q", "--allow-empty", "-m", fmt.Sprintf("build %d", turn))
+	if uncommitted != "" {
+		leave(strings.TrimSuffix(uncommitted, ")"))
+	}
+}
+
+// setChecks approves other checks. The base branch on GitHub doesn't get them.
+func (r runnable) setChecks(checks, fullChecks []string) {
+	r.t.Helper()
+	list := func(commands []string) string {
+		text, err := json.Marshal(append([]string{}, commands...))
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		return string(text)
+	}
+	r.write("repo.toml", strings.NewReplacer(`checks = ["git log -1"]`, "checks = "+list(checks),
+		"full_checks = []", "full_checks = "+list(fullChecks)).Replace(repoToml))
+	r.commit()
+	r.mustApply()
+}
+
+func newChecked(t *testing.T, checks, fullChecks []string) runnable {
+	t.Helper()
+	r := newRunnable(t)
+	r.link("cat", "sleep", "touch")
+	r.setChecks(checks, fullChecks)
+	return r
+}
+
+// setBase puts a commit with a state on the base branch on GitHub.
+func (r runnable) setBase(state string) {
+	r.t.Helper()
+	if err := os.WriteFile(filepath.Join(r.dir, "state"), []byte(state), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+	r.git("add", "-A")
+	r.git("commit", "-q", "--allow-empty", "-m", "base is "+state)
+	r.hub.git(r.hub.repo, "fetch", "-q", r.dir, "main:main")
+}
+
+// order returns what ran since the last call, and forgets it.
+func (r runnable) order() []string {
+	r.t.Helper()
+	path := filepath.Join(r.madeUpServer.dir, "order")
+	text, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		r.t.Fatal(err)
+	}
+	os.Remove(path)
+	return strings.Split(strings.TrimSuffix(string(text), "\n"), "\n")
+}
+
+func (r runnable) wantOrder(want ...string) {
+	r.t.Helper()
+	if got := r.order(); !slices.Equal(got, want) {
+		r.t.Errorf("this ran:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+func TestRunChecksTheWorkAndHasItRepaired(t *testing.T) {
+	t.Parallel()
+	const base = "fast on base is good"
+	tests := []struct {
+		name, claude string
+		passes       bool
+		says         string
+		order        []string
+	}{
+		{"passes at once", "leaves good", true, "Opened ", []string{
+			base, "session, turn 1", "fast on build 1", "full on build 1",
+		}},
+		{"the second try repairs it", "leaves fast, fast, good", true, "try 2 of 2", []string{
+			base, "session, turn 1", "fast on build 1", "session, turn 2", "fast on build 2",
+			"session, turn 3", "fast on build 3", "full on build 3",
+		}},
+		{"never passes", "leaves fast, fast, fast", false, "the checks never passed", []string{
+			base, "session, turn 1", "fast on build 1", "session, turn 2", "fast on build 2",
+			"session, turn 3", "fast on build 3",
+		}},
+		{"full_checks repaired at the second try", "leaves full, full, good", true, "Opened ", []string{
+			base, "session, turn 1", "fast on build 1", "full on build 1", "full on base is good",
+			"session, turn 2", "fast on build 2", "full on build 2", "session, turn 3", "fast on build 3", "full on build 3",
+		}},
+		{"full_checks have tries of their own", "leaves fast, fast, full, full, full", false, "the checks never passed", []string{
+			base, "session, turn 1", "fast on build 1", "session, turn 2", "fast on build 2",
+			"session, turn 3", "fast on build 3", "full on build 3", "full on base is good",
+			"session, turn 4", "fast on build 4", "full on build 4", "session, turn 5", "fast on build 5", "full on build 5",
+		}},
+		{"a repair for full_checks breaks checks", "leaves full, fast, fast", false, "the checks never passed", []string{
+			base, "session, turn 1", "fast on build 1", "full on build 1", "full on base is good",
+			"session, turn 2", "fast on build 2", "session, turn 3", "fast on build 3",
+		}},
+		{"only a change in no commit would pass", "leaves fast, fast (good), fast (good)", false, "the checks never passed", []string{
+			base, "session, turn 1", "fast on build 1", "session, turn 2", "fast on build 2",
+			"session, turn 3", "fast on build 3",
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := newChecked(t, []string{fast}, []string{full})
+			r.setBase("good")
+			out, err := r.run(tt.claude, "12")
+			contains(t, out, tt.says)
+			r.wantOrder(tt.order...)
+			if (err == nil) != tt.passes {
+				t.Fatalf("cook run: %v\n%s", err, out)
+			}
+			if tt.passes {
+				r.noWorkspace()
+				last := fmt.Sprintf("build %d", strings.Count(tt.claude, ",")+1)
+				if got := r.hub.git(r.hub.repo, "log", "-1", "--format=%s", r.hub.openPulls()[0].Head); got != last {
+					t.Errorf("the pull request ends with %q, want %q", got, last)
+				}
+				return
+			}
+			r.nothingPublished()
+			broken := "fast"
+			if strings.HasSuffix(tt.claude, "full") {
+				broken = "full"
+			}
+			_, end, _ := strings.Cut(out, "the checks never passed")
+			contains(t, end, `the check "echo \"`+broken+" on", broken+" is broken")
+			contains(t, r.kept(out), "build 1")
+		})
+	}
+}
+
+func TestRunTellsTheSessionWhatFailed(t *testing.T) {
+	t.Parallel()
+	r := newChecked(t, []string{"true", fast}, nil)
+	r.mustRun("leaves fast, good", "12")
+	var asked []string
+	if err := json.Unmarshal([]byte(r.left("claude.json")), &asked); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, asked[len(asked)-1], "ended with exit code 3", "    "+fast[:20], `fast is broken\x00?`)
+	contains(t, strings.Join(asked, " "), "--model opus --effort medium --resume ")
+}
+
+func TestRunChecksTheBaseBranchFirst(t *testing.T) {
+	t.Parallel()
+	r := newChecked(t, []string{fast}, []string{full})
+	r.setBase("fast")
+	out, err := r.run("leaves good", "12")
+	if err == nil {
+		t.Error("cook run succeeded on a base branch whose checks fail")
+	}
+	contains(t, out, "Trying once more", "the job is broken", "the base branch main", "fast is broken")
+	r.wantOrder("fast on base is fast", "fast on base is fast")
+	r.nothingPublished()
+	if _, err := os.Stat(filepath.Join(r.madeUpServer.dir, "claude.json")); !os.IsNotExist(err) {
+		t.Errorf("a session started: %v", err)
+	}
+
+	// full_checks run there only after they failed on the work.
+	r.setBase("full")
+	out, err = r.run("leaves full, good", "12")
+	if err == nil {
+		t.Error("cook run succeeded on a base branch whose full_checks fail")
+	}
+	contains(t, out, "the job is broken", "full is broken")
+	r.wantOrder("fast on base is full", "session, turn 1", "fast on build 1", "full on build 1",
+		"full on base is full", "full on base is full")
+	contains(t, r.kept(out), "build 1")
+	r.nothingPublished()
+}
+
+func TestRunRemembersAPassOnTheBaseBranch(t *testing.T) {
+	t.Parallel()
+	// It fails the first time that it ever runs.
+	flaky := fast + `
+test -e "$STANDIN_SERVER/flaked" || { touch "$STANDIN_SERVER/flaked"; exit 1; }`
+	r := newChecked(t, []string{flaky}, nil)
+	r.setBase("good")
+	minute := 0
+	run := func(want ...string) {
+		t.Helper()
+		minute++
+		r.setClock(startOfTests.Add(time.Duration(minute) * time.Minute))
+		r.mustRun("leaves good", "12")
+		r.wantOrder(append(want, "session, turn 1", "fast on build 1")...)
+	}
+	run("fast on base is good", "fast on base is good")
+	run()
+	r.setBase("better")
+	run("fast on base is better")
+	r.setChecks([]string{flaky, "true"}, nil)
+	run("fast on base is better")
+	run()
+}
+
+func TestRunEndsChecksThatHang(t *testing.T) {
+	t.Parallel()
+	for _, interrupt := range []bool{false, true} {
+		t.Run(fmt.Sprintf("Ctrl-C %v", interrupt), func(t *testing.T) {
+			t.Parallel()
+			r := newChecked(t, []string{fast}, nil)
+			cmd := r.start("leaves hang, good", "12")
+			var said strings.Builder
+			cmd.Stdout, cmd.Stderr = &said, &said
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			r.waitFor("hanging")
+			ended := make(chan error, 1)
+			go func() { ended <- cmd.Wait() }()
+			if interrupt {
+				if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+					t.Fatal(err)
+				}
+				if err := <-ended; err == nil {
+					t.Error("cook run succeeded")
+				}
+				contains(t, said.String(), "the checks were interrupted")
+				contains(t, r.kept(said.String()), "build 1")
+				r.nothingPublished()
+				return
+			}
+			r.setClock(startOfTests.Add(30*time.Minute - time.Second))
+			time.Sleep(300 * time.Millisecond)
+			if order := r.order(); len(order) != 3 {
+				t.Errorf("a second before the limit, this ran: %q", order)
+			}
+			r.setClock(startOfTests.Add(30 * time.Minute))
+			if err := <-ended; err != nil {
+				t.Fatalf("cook run: %v\n%s", err, &said)
+			}
+			contains(t, said.String(), "took longer than 30m0s, the time in checks_limit", "Opened ")
+			contains(t, r.left("claude.json"), "took longer than 30m0s", "about to hang")
+			r.noWorkspace()
+		})
+	}
+}
+
+func TestRunWithoutChecksSaysSo(t *testing.T) {
+	t.Parallel()
+	r := newChecked(t, nil, nil)
+	contains(t, r.mustRun("builds", "12"), "No checks ran")
+	contains(t, r.hub.openPulls()[0].Body, "Closes #12\n\nNo checks ran")
+
+	r.setChecks(nil, []string{full})
+	r.setClock(startOfTests.Add(time.Hour))
+	if out := r.mustRun("builds", "12"); strings.Contains(out, "No checks ran") {
+		t.Errorf("full_checks ran, and cook says that none did:\n%s", out)
+	}
+	r.wantOrder("full on build it")
+}
+
+func TestOnlyTheApprovedCopyChoosesTheChecks(t *testing.T) {
+	t.Parallel()
+	r := newChecked(t, []string{fast}, nil)
+	// The base branch has other checks, which nobody approved.
+	r.write("repo.toml", strings.Replace(repoToml, "git log -1", "false", 1))
+	r.setBase("good")
+	r.mustRun("leaves fast, good", "12")
+	r.wantOrder("fast on base is good", "session, turn 1", "fast on build 1", "session, turn 2", "fast on build 2")
+
+	// A session turns them off in its commits, in its folder and at home.
+	r.setClock(startOfTests.Add(time.Hour))
+	out, err := r.run("turns the checks off", "12")
+	if err == nil {
+		t.Errorf("cook run succeeded:\n%s", out)
+	}
+	r.wantOrder("fast on change the job")
+	if pulls := r.hub.openPulls(); len(pulls) != 1 {
+		t.Errorf("GitHub has the pull requests %+v, want only that of the first run", pulls)
+	}
+}

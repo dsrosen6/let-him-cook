@@ -141,7 +141,8 @@ func TestRunStartsFromTheCurrentBaseWithApprovedSettings(t *testing.T) {
 	t.Parallel()
 	r := newRunnable(t)
 	r.hub.addIssue(13, "Import it too", "")
-	r.write("repo.toml", strings.Replace(repoToml, "env = {}", `env = { TZ = "Europe/Paris" }`, 1))
+	r.write("repo.toml", strings.NewReplacer("env = {}", `env = { TZ = "Europe/Paris" }`,
+		`"git log -1"`, `"test $TZ = Europe/Paris"`).Replace(repoToml))
 	r.commit()
 	r.mustApply()
 	r.hub.git(r.hub.repo, "fetch", "-q", r.dir, "main:main")
