@@ -28,7 +28,11 @@ const (
 )
 
 // Systemd starts commands in the installed job units, as the root rule allows.
-type Systemd struct{}
+type Systemd struct {
+	// HandIn puts more files into the run's folder, if it is set. They have to be
+	// readable by all, and nobody else gets to the folder.
+	HandIn func(folder string) error
+}
 
 // message is what the helper sends: some output, or the exit code at the end.
 type message struct {
@@ -45,7 +49,7 @@ func StartCommand(unit string) []string {
 // Run starts command in the kind's job unit, copies what it prints to out, and
 // returns its exit code. The run's name becomes the unit's instance. The unit has
 // ended when Run returns, also when ctx was cancelled.
-func (Systemd) Run(ctx context.Context, kind Kind, run string, command []string, out io.Writer) (exit int, err error) {
+func (s Systemd) Run(ctx context.Context, kind Kind, run string, command []string, out io.Writer) (exit int, err error) {
 	unit, err := kind.Unit(run)
 	if err != nil {
 		return 0, err
@@ -89,6 +93,11 @@ func (Systemd) Run(ctx context.Context, kind Kind, run string, command []string,
 		case <-ended:
 			return 0, notConnected()
 		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if s.HandIn != nil {
+		if err := s.HandIn(folder); err != nil {
+			return 0, fmt.Errorf("filling the run's folder: %w", err)
 		}
 	}
 	listener, err := handIn(folder, command)
