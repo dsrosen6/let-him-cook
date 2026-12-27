@@ -33,6 +33,7 @@ type fakeGitHub struct {
 
 	mu        sync.Mutex
 	issues    map[int]fakeIssue
+	asked     func() // called before an issue is handed out, if it is set
 	pulls     []fakePull
 	comments  map[int][]string // by the number of the issue
 	forbidden []string
@@ -160,6 +161,13 @@ func (g *fakeGitHub) addIssue(number int, title, body string) {
 	g.issues[number] = fakeIssue{number, title, body}
 }
 
+// whenAsked has f called before each issue is handed out.
+func (g *fakeGitHub) whenAsked(f func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.asked = f
+}
+
 func (g *fakeGitHub) refusePushes() {
 	g.t.Helper()
 	if err := os.WriteFile(g.refused, nil, 0o600); err != nil {
@@ -168,6 +176,12 @@ func (g *fakeGitHub) refusePushes() {
 }
 
 func (g *fakeGitHub) getIssue(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	asked := g.asked
+	g.mu.Unlock()
+	if asked != nil {
+		asked()
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for _, issue := range g.issues {

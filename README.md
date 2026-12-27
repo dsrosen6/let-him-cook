@@ -14,11 +14,15 @@ Its only way to the internet is a proxy in `cook`, which lets HTTPS through to t
 
 Inside, the program can also give a run a workspace: a copy of the repo at one commit, in the job unit. The session's commits come back to the runner's own clone as a git bundle, and changes that were never committed come as a separate commit that is never published. The runner never runs git in a workspace, because the git settings and hooks there belong to the session.
 
-`cook run 12`, run in a clone, builds issue 12 and opens a pull request for it. It takes the issue and the newest commit of the base branch from GitHub, has a session build it in a workspace of its own, pushes the work as a new branch, and opens a pull request that starts with `Closes #12`. Your clone isn't used, and the settings are those of the approved copy. Before anything goes to GitHub, the runner looks for the Claude token in it: in every commit with its message, and in every text. It also refuses a change to the job's own files, and one to `.github/workflows` unless the approved copy has `lift = ["ci-workflows"]`. This counts for every commit, so a change that a later commit undoes is refused too. If anything is found, nothing is published, the work stays on the server, and the issue gets a fixed comment that says why. This finds the token only as it is written, not a disguised copy, and it doesn't see what a session sends straight to an allowed host.
+`cook run 12`, run in a clone, builds issue 12 and opens a pull request for it. It takes the issue and the newest commit of the base branch from GitHub, has a session build it in a workspace of its own, pushes the work as a new branch, and opens a pull request that starts with `Closes #12`. Your clone isn't used, and the settings are those of the approved copy. The session and all else that touches its workspace run in the job unit.
+
+Before every session, `cook` attacks both job units from inside, as `cook install` does. If anything is in reach that must not be, no session starts, and the message says what was reached and how to fix it. A run also keeps the `cook` and the Claude Code that it started with, as hard links where possible, so updating or deleting either doesn't affect it. In the unit, those two come first on `PATH`, before the usual system folders or the `PATH` in the repo's `env`.
 
 The repo's `checks` decide whether that goes on. They run on the base branch before any session starts, and a check that fails there twice ends the run, because then the job is broken. A pass is remembered for that commit. After the build they run on what the session committed, and the session gets two tries to repair a failure. `full_checks` run once at the end, with two tries of their own, after which `checks` run again too. If the work never passes, no pull request opens, and `cook run` names the check. Each command runs with `sh -c` in a fresh copy of the repo, so the list has to install what it needs, and `checks_limit` covers the whole list. Which checks run comes from the approved copy, so a session can't change that.
 
-So far this works only against the stand-ins in the tests: there is no GitHub token yet, the Claude token has to be put in `/var/lib/let-him-cook/claude-token` by hand, and Claude Code doesn't get its real prompt.
+Before anything goes to GitHub, the runner looks for the Claude token in it: in every commit with its message, and in every text. It also refuses a change to the job's own files, and one to `.github/workflows` unless the approved copy has `lift = ["ci-workflows"]`. This counts for every commit, so a change that a later commit undoes is refused too. If anything is found, nothing is published, the work stays on the server, and the issue gets a fixed comment that says why. This finds the token only as it is written, not a disguised copy, and it doesn't see what a session sends straight to an allowed host.
+
+So far this works only with stand-ins for Claude Code and GitHub: there is no GitHub token yet, the Claude token has to be put in `/var/lib/let-him-cook/claude-token` by hand, and Claude Code doesn't get its real prompt.
 
 ## Working on it
 
@@ -40,7 +44,7 @@ CI runs all of them on every push, the systemd tests on GitHub's own Ubuntu 26.0
 
 Most tests run `cook` as a person would, with stand-ins for what is outside it: a fake `claude` (`claude_test.go`), a fake GitHub with a local git repo (`github_test.go`), a plain process for the job unit, and a clock that the test sets. The fake GitHub fails any test in which it receives a merge, an approval, a force-push, a push to the base branch, or a request that it doesn't know.
 
-A setting in the job unit comes with an attack in `jobunit/attacks.go` that fails without it, and a line in `TestSystemdWeakenedUnit` that shows so.
+A setting in the job unit comes with an attack in `jobunit/attacks.go` that fails without it, and a line in `TestSystemdRunInAWeakenedUnit` that shows so.
 
 The plugin is the folder `plugin`, and the version in its manifest is also the version of `cook`. Pushing the tag `v` plus that version runs every test, publishes the downloads and then moves the `release` branch, which holds the plugin with their checksums. `scripts/release.sh build` and then `scripts/release.sh dry-run` show the result without publishing.
 

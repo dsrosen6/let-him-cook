@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/dsrosen6/let-him-cook/jobunit"
+	"golang.org/x/sys/unix"
 )
 
 // Bundle is the name of the kept bundle in a run's folder.
@@ -40,7 +41,15 @@ type Workspace struct {
 	Start  string // the full id of the commit that the run starts from
 	// Hosts are the internet hosts granted to the run's sessions and checks.
 	Hosts []string
+	// Env is set for the run's sessions and checks.
+	Env map[string]string
+	// Programs is the folder from jobunit.KeepPrograms that the units run cook and
+	// Claude Code from. Without one, they run this program and no Claude Code.
+	Programs string
 }
+
+// ErrNotStarted is the error of a session that never began.
+var ErrNotStarted = errors.New("no session was started")
 
 // Work is what a run made, as commits in the runner's clone. Either can be empty.
 type Work struct {
@@ -66,17 +75,27 @@ func (w Workspace) Make(ctx context.Context) error {
 	if _, err := w.git(ctx, "bundle", "create", "--quiet", "--version=2", bundle, w.ref("start")); err != nil {
 		return err
 	}
-	unit := jobunit.Systemd{HandIn: func(folder string) error {
+	handIn := func(folder string) error {
 		return copyFile(filepath.Join(folder, startBundle), bundle)
-	}}
-	return w.cook(ctx, unit, nil, "make", w.Start)
+	}
+	return w.cook(ctx, handIn, nil, "make", w.Start)
 }
 
 // Session carries out command in the workspace, with the restrictions of a
 // session, copies what it prints to out, and fetches the work. The work comes
 // back also when the session was killed or ctx ended, beside the error.
+//
+// It tests the job unit from inside first. If anything is in reach that must not
+// be, the error is ErrNotStarted. No session starts in any other way.
 func (w Workspace) Session(ctx context.Context, command []string, out io.Writer) (exit int, work Work, err error) {
-	exit, err = w.do(ctx, jobunit.Session, command, out)
+	home, err := os.UserHomeDir()
+	if err == nil {
+		err = w.unit(jobunit.Cook).Closed(ctx, w.Run, home)
+	}
+	if err != nil {
+		return 0, Work{}, fmt.Errorf("%w: %w", ErrNotStarted, err)
+	}
+	exit, err = w.do(ctx, jobunit.Session, command, out, jobunit.Cook, jobunit.Claude)
 	// A new start of the unit, so nothing that the session left running is there.
 	work, fetchErr := w.Fetch(context.WithoutCancel(ctx))
 	return exit, work, errors.Join(err, fetchErr)
@@ -84,12 +103,25 @@ func (w Workspace) Session(ctx context.Context, command []string, out io.Writer)
 
 // Check carries out command in the workspace, with the restrictions of a check.
 func (w Workspace) Check(ctx context.Context, command []string, out io.Writer) (exit int, err error) {
-	return w.do(ctx, jobunit.Check, command, out)
+	return w.do(ctx, jobunit.Check, command, out, jobunit.Cook)
 }
 
-func (w Workspace) do(ctx context.Context, kind jobunit.Kind, command []string, out io.Writer) (int, error) {
+func (w Workspace) do(ctx context.Context, kind jobunit.Kind, command []string, out io.Writer, programs ...string) (int, error) {
+	unit := w.unit(programs...)
+	unit.Hosts, unit.Env = w.Hosts, w.Env
 	inRepo := append([]string{"env", "--chdir=" + repoFolder}, command...)
-	return jobunit.Systemd{Hosts: w.Hosts}.Run(ctx, kind, w.Run, inRepo, out)
+	return unit.Run(ctx, kind, w.Run, inRepo, out)
+}
+
+// unit returns the job unit with some of the run's own programs.
+func (w Workspace) unit(programs ...string) jobunit.Systemd {
+	var unit jobunit.Systemd
+	if w.Programs != "" {
+		for _, name := range programs {
+			unit.Programs = append(unit.Programs, filepath.Join(w.Programs, name))
+		}
+	}
+	return unit
 }
 
 // Fetch brings the work into the runner's clone and keeps the bundle. A bundle
@@ -116,7 +148,7 @@ func (w Workspace) fetch(ctx context.Context) (Work, error) {
 	}
 	defer os.Remove(file.Name()) // fails once the file has its real name
 	defer file.Close()
-	if err := w.cook(ctx, jobunit.Systemd{}, file, "pack", w.Start); err != nil {
+	if err := w.cook(ctx, nil, file, "pack", w.Start); err != nil {
 		return Work{}, err
 	}
 
@@ -186,14 +218,16 @@ func (w Workspace) checkPack(ctx context.Context, bundle *os.File, offset int64)
 // Delete deletes the workspace at the end of the run. Only the job account can.
 // The runner's clone and the bundle stay.
 func (w Workspace) Delete(ctx context.Context) error {
-	return w.cook(ctx, jobunit.Systemd{}, nil, "clean")
+	return w.cook(ctx, nil, nil, "clean")
 }
 
 // cook runs this program's own part inside the job unit, in the unit for checks,
 // which has no token. What it prints goes to out, if there is one.
-func (w Workspace) cook(ctx context.Context, unit jobunit.Systemd, out io.Writer, args ...string) error {
+func (w Workspace) cook(ctx context.Context, handIn func(folder string) error, out io.Writer, args ...string) error {
+	unit := w.unit(jobunit.Cook)
+	unit.HandIn = handIn
 	said := &limited{left: maxBundle, out: out}
-	exit, err := unit.Run(ctx, jobunit.Check, w.Run, append([]string{"cook", "workspace"}, args...), said)
+	exit, err := unit.Run(ctx, jobunit.Check, w.Run, append([]string{jobunit.Cook, "workspace"}, args...), said)
 	if err != nil {
 		return err
 	}
@@ -232,6 +266,35 @@ func InitClone(ctx context.Context, clone string) error {
 	}
 	_, err := Git(ctx, clone, "init", "--quiet", "--bare", "--template=")
 	return err
+}
+
+// LockClone waits until no other run holds the clone. It is for the parts that all
+// runs share, such as the base branch, where git gives up when another git is at
+// work. Call unlock at the end.
+func LockClone(ctx context.Context, clone string) (unlock func(), err error) {
+	if err := os.MkdirAll(filepath.Dir(clone), 0o700); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(clone+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return func() { file.Close() }, nil
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
+			file.Close()
+			return nil, fmt.Errorf("locking %s: %w", file.Name(), err)
+		}
+		select {
+		case <-ctx.Done():
+			file.Close()
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 func (w Workspace) git(ctx context.Context, args ...string) (string, error) {

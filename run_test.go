@@ -2,14 +2,19 @@ package main
 
 import (
 	"encoding/json/v2"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/dsrosen6/let-him-cook/jobunit"
 )
 
 const madeUpToken = "sk-ant-oat01-made-up_token"
@@ -335,5 +340,161 @@ func TestRunRefusesToStart(t *testing.T) {
 	r.nothingPublished()
 	if _, err := os.Stat(filepath.Join(r.madeUpServer.dir, "claude.json")); !os.IsNotExist(err) {
 		t.Errorf("a session started: %v", err)
+	}
+}
+
+// ownPrograms gives the server a cook and a claude that a test may replace, with
+// links to them on PATH as Claude Code's installer makes.
+func (r runnable) ownPrograms() (cook, claude string) {
+	r.t.Helper()
+	program, err := os.Executable()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	content, err := os.ReadFile(program)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	place := func(name string) string {
+		path := filepath.Join(r.madeUpServer.dir, "own-"+name)
+		if err := os.WriteFile(path, content, 0o755); err != nil {
+			r.t.Fatal(err)
+		}
+		link := filepath.Join(r.madeUpServer.dir, "bin", name)
+		if err := errors.Join(os.Remove(link), os.Symlink(path, link)); err != nil {
+			r.t.Fatal(err)
+		}
+		return path
+	}
+	return place("cook"), place("claude")
+}
+
+func TestRunKeepsItsPrograms(t *testing.T) {
+	t.Parallel()
+	replace := func(path string) error {
+		if err := os.WriteFile(path+".new", []byte("#!/bin/sh\necho the new version ran >&2\nexit 1\n"), 0o755); err != nil {
+			return err
+		}
+		return os.Rename(path+".new", path)
+	}
+	for name, change := range map[string]func(path string) error{"replaced": replace, "deleted": os.Remove} {
+		for _, mode := range []os.FileMode{0o755, 0o700} {
+			t.Run(fmt.Sprintf("%s with mode %o", name, mode), func(t *testing.T) {
+				t.Parallel()
+				r := newRunnable(t)
+				cook, claude := r.ownPrograms()
+				for _, path := range []string{cook, claude} {
+					if err := os.Chmod(path, mode); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before, err := os.Stat(claude)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The run has started, and no job unit has yet.
+				r.hub.whenAsked(func() {
+					kept, err := filepath.Glob(filepath.Join(r.madeUpServer.dir, "home/.local/state/let-him-cook/repos/owner/repo/runs/*/programs/claude"))
+					if err != nil || len(kept) != 1 {
+						t.Errorf("the run keeps %q (%v)", kept, err)
+						return
+					}
+					// A file that only the maintainer can run would be no use in the unit.
+					if got, err := os.Stat(kept[0]); err != nil || os.SameFile(got, before) != (mode == 0o755) || got.Mode() != 0o755 {
+						t.Errorf("the run keeps %v (%v)", got, err)
+					}
+					if err := errors.Join(change(cook), change(claude)); err != nil {
+						t.Error(err)
+					}
+				})
+				r.mustRun("builds", "12")
+				if len(r.hub.openPulls()) != 1 {
+					t.Error("there is no pull request")
+				}
+				// The old version of Claude Code would fill the disk.
+				left, err := filepath.Glob(filepath.Join(r.madeUpServer.dir, "home/.local/state/let-him-cook/repos/owner/repo/runs/*/programs"))
+				if err != nil || len(left) > 0 {
+					t.Errorf("the run left %q (%v)", left, err)
+				}
+			})
+		}
+	}
+}
+
+func TestRunStartsNoSessionInAnOpenUnit(t *testing.T) {
+	t.Parallel()
+	r := newRunnable(t)
+	r.env = append(r.env, "STANDIN_UNIT=plain process")
+	out, err := r.run("builds", "12")
+	if err == nil {
+		t.Error("cook run succeeded")
+	}
+	contains(t, out, "no session was started", "from inside the job unit for a session", "run cook install",
+		jobunit.ApprovedCopy+": "+filepath.Join(r.madeUpServer.dir, "home/.local/state/let-him-cook"), jobunit.ServerPort+": ", jobunit.Processes+": ")
+	if _, err := os.Stat(filepath.Join(r.madeUpServer.dir, "claude.json")); !os.IsNotExist(err) {
+		t.Errorf("a session started: %v", err)
+	}
+	r.nothingPublished()
+}
+
+func TestRunNeedsClaudeCode(t *testing.T) {
+	t.Parallel()
+	r := newRunnable(t)
+	if err := os.Remove(filepath.Join(r.madeUpServer.dir, "bin/claude")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := r.run("builds", "12")
+	if err == nil {
+		t.Error("cook run succeeded")
+	}
+	contains(t, out, "looking for Claude Code", "install it with: ")
+}
+
+func TestRunSetsPathFromEnv(t *testing.T) {
+	t.Parallel()
+	r := newRunnable(t)
+	path := filepath.Join(r.madeUpServer.dir, "bin") + ":/opt/tool/bin"
+	r.write("repo.toml", strings.Replace(repoToml, "env = {}", `env = { PATH = "`+path+`" }`, 1))
+	r.commit()
+	r.mustApply()
+	r.mustRun("builds", "12")
+	i := strings.Index(r.left("claude.env"), "PATH=")
+	line, _, _ := strings.Cut(r.left("claude.env")[max(i, 0):], "\n")
+	if !strings.HasSuffix(line, ":"+path) || strings.Count(line, ":") != 2 {
+		t.Errorf("the session got %s, want the run's folder and %s", line, path)
+	}
+}
+
+func TestRunsAtOnceAllFinish(t *testing.T) {
+	t.Parallel()
+	r := newRunnable(t)
+	r.runAtOnce("builds", 12, 13, 14, 15, 16, 17, 18, 19)
+}
+
+// runAtOnce starts a run for each issue, and each has to open a pull request.
+func (r runnable) runAtOnce(claude string, issues ...int) {
+	r.t.Helper()
+	// They all go on to the clone that they share at the same moment.
+	var waiting sync.WaitGroup
+	waiting.Add(len(issues))
+	r.hub.whenAsked(func() { waiting.Done(); waiting.Wait() })
+	var runs sync.WaitGroup
+	for _, issue := range issues {
+		r.hub.addIssue(issue, fmt.Sprint("Issue ", issue), "")
+		runs.Go(func() {
+			if out, err := r.run(claude, fmt.Sprint(issue)); err != nil {
+				r.t.Errorf("cook run %d: %v\n%s", issue, err, out)
+			}
+		})
+	}
+	runs.Wait()
+	var closes []string
+	for _, p := range r.hub.openPulls() {
+		closes = append(closes, strings.TrimSpace(p.Body))
+	}
+	for _, issue := range issues {
+		if !slices.Contains(closes, fmt.Sprintf("Closes #%d", issue)) {
+			r.t.Errorf("no pull request closes issue %d: %q", issue, closes)
+		}
 	}
 }

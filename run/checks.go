@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -122,12 +121,8 @@ func (c checks) on(ctx context.Context, what, commit string, commands []string) 
 	limited, cancel := c.runner.limited(ctx, c.limit, tooLong)
 	defer cancel()
 	for _, command := range commands {
-		argv := []string{"env"}
-		for _, name := range slices.Sorted(maps.Keys(c.repo.Env)) {
-			argv = append(argv, name+"="+c.repo.Env[name])
-		}
 		var out tail
-		exit, err := space.Check(limited, append(argv, "sh", "-c", command), &out)
+		exit, err := space.Check(limited, []string{"sh", "-c", command}, &out)
 		switch {
 		case err == nil && exit == 0:
 		case err == nil:
@@ -182,8 +177,11 @@ func (c checks) repair(ctx context.Context, b built, failed *failure, commands [
 		}
 		fmt.Fprintf(c.runner.Out, "The check %q %s. The session gets try %d of %d to repair it.\n",
 			job.Printable(failed.command), failed.how, try, repairs)
-		var err error
-		if b, err = build(checkFailed(*failed)); err != nil {
+		next, err := build(checkFailed(*failed))
+		if errors.Is(err, workspace.ErrNotStarted) {
+			return b, err // the work is still that of the session before
+		}
+		if b = next; err != nil {
 			return b, err
 		}
 		if failed, err = c.on(ctx, "the repaired work", b.work.Commit, commands); err != nil {

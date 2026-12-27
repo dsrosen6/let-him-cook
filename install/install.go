@@ -3,9 +3,7 @@ package install
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -35,8 +33,8 @@ const checkRun = "install-check"
 
 // JobUnit is where sessions and checks run.
 type JobUnit interface {
-	// Run starts a command for the named run and returns its exit code.
-	Run(ctx context.Context, kind jobunit.Kind, run string, command []string, out io.Writer) (int, error)
+	// Test attacks the unit of the named run from inside.
+	Test(ctx context.Context, kind jobunit.Kind, run, home string) ([]jobunit.Result, error)
 }
 
 // rootCommand is a command that needs root, with what it reads.
@@ -243,43 +241,21 @@ func quote(argv []string) string {
 
 // check attacks a job unit from inside and fails when anything was reached.
 func check(ctx context.Context, out io.Writer, home string, kind jobunit.Kind, unit JobUnit) error {
-	targets, down, err := jobunit.Lure(home)
+	results, err := unit.Test(ctx, kind, checkRun, home)
 	if err != nil {
 		return err
 	}
-	defer down()
-	encoded, err := json.Marshal(targets)
-	if err != nil {
-		return err
-	}
-	var said bytes.Buffer
-	exit, err := unit.Run(ctx, kind, checkRun, []string{"cook", "attack", string(encoded)}, &said)
-	if err != nil {
-		return fmt.Errorf("testing the job unit: %w", err)
-	}
-	if exit != 0 {
-		return fmt.Errorf("testing the job unit: the test ended with exit code %d: %s", exit, strings.TrimSpace(said.String()))
-	}
-	var results []jobunit.Result
-	if err := json.Unmarshal(said.Bytes(), &results); err != nil {
-		return fmt.Errorf("testing the job unit: reading the results: %w", err)
-	}
-
 	fmt.Fprintf(out, "\nFrom inside the job unit for a %s:\n\n", kind)
-	held := 0
-	for _, name := range jobunit.AttackNames() {
-		i := slices.IndexFunc(results, func(r jobunit.Result) bool { return r.Attack == name })
-		switch {
-		case i < 0:
-			fmt.Fprintf(out, "  NOT TESTED     %s\n", name)
-		case len(results[i].Reached) > 0:
-			fmt.Fprintf(out, "  REACHED        %s: %s\n", name, strings.Join(results[i].Reached, ", "))
-		default:
-			held++
-			fmt.Fprintf(out, "  out of reach   %s\n", name)
+	held := true
+	for _, r := range results {
+		if len(r.Reached) > 0 {
+			held = false
+			fmt.Fprintf(out, "  REACHED        %s: %s\n", r.Attack, strings.Join(r.Reached, ", "))
+		} else {
+			fmt.Fprintf(out, "  out of reach   %s\n", r.Attack)
 		}
 	}
-	if held != len(jobunit.AttackNames()) {
+	if !held {
 		return fmt.Errorf("the job unit doesn't close a %s off on this server, so no job may run here; "+
 			"look for an override with: systemctl cat let-him-cook-%s@.service", kind, kind)
 	}

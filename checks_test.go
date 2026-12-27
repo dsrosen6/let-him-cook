@@ -75,6 +75,12 @@ func leaveStates(args, states []string) {
 // setChecks approves other checks. The base branch on GitHub doesn't get them.
 func (r runnable) setChecks(checks, fullChecks []string) {
 	r.t.Helper()
+	r.setChecksIn(repoToml, checks, fullChecks)
+}
+
+// setChecksIn is setChecks with other settings in repo.toml.
+func (r runnable) setChecksIn(settings string, checks, fullChecks []string) {
+	r.t.Helper()
 	list := func(commands []string) string {
 		text, err := json.Marshal(append([]string{}, commands...))
 		if err != nil {
@@ -83,7 +89,7 @@ func (r runnable) setChecks(checks, fullChecks []string) {
 		return string(text)
 	}
 	r.write("repo.toml", strings.NewReplacer(`checks = ["git log -1"]`, "checks = "+list(checks),
-		"full_checks = []", "full_checks = "+list(fullChecks)).Replace(repoToml))
+		"full_checks = []", "full_checks = "+list(fullChecks)).Replace(settings))
 	r.commit()
 	r.mustApply()
 }

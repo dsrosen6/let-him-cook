@@ -44,6 +44,18 @@ type Systemd struct {
 	// HandIn puts more files into the run's folder, if it is set. They have to be
 	// readable by all, and nobody else gets to the folder.
 	HandIn func(folder string) error
+	// Programs are the paths of the programs that the unit gets, such as those that
+	// a run keeps. Without any, it gets this one.
+	Programs []string
+	// Env is set for the command, on top of what the unit has. The unit's programs
+	// come first on PATH whatever it says.
+	Env map[string]string
+}
+
+// order is what the helper carries out.
+type order struct {
+	Command []string          `json:"command"`
+	Env     map[string]string `json:"env"`
 }
 
 // hosts returns what a job unit of this kind can reach.
@@ -130,7 +142,7 @@ func (s Systemd) Run(ctx context.Context, kind Kind, run string, command []strin
 	defer proxies.Wait()
 	defer closeProxy()
 
-	listener, err := handIn(folder, command)
+	listener, err := s.handIn(folder, command)
 	if err != nil {
 		return 0, fmt.Errorf("filling the run's folder: %w", err)
 	}
@@ -221,17 +233,16 @@ func empty(folder string) error {
 
 // handIn fills the folder that is mounted into the unit. The job account can read
 // what is in it, but no other account can get to it.
-func handIn(folder string, command []string) (_ net.Listener, err error) {
-	program, err := os.Executable()
-	if err != nil {
-		return nil, err
+func (s Systemd) handIn(folder string, command []string) (_ net.Listener, err error) {
+	if len(s.Programs) == 0 {
+		if err := place(filepath.Join(folder, Cook), thisProgram); err != nil {
+			return nil, err
+		}
 	}
-	content, err := os.ReadFile(program)
-	if err != nil {
-		return nil, err
-	}
-	if err := writeFile(filepath.Join(folder, "cook"), content, 0o755); err != nil {
-		return nil, err
+	for _, program := range s.Programs {
+		if err := place(filepath.Join(folder, filepath.Base(program)), program); err != nil {
+			return nil, err
+		}
 	}
 
 	listener, err := openSocket(folder, socketFile)
@@ -245,7 +256,7 @@ func handIn(folder string, command []string) (_ net.Listener, err error) {
 	}()
 
 	// The unit starts as soon as the command is there, so it comes last and whole.
-	encoded, err := json.Marshal(command)
+	encoded, err := json.Marshal(order{command, s.Env})
 	if err != nil {
 		return nil, err
 	}
