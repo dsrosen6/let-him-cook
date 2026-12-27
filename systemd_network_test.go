@@ -54,7 +54,8 @@ func TestSystemdNetworkAttacks(t *testing.T) {
 	sudo(t, "", "sysctl", "-qw", "net.ipv4.ip_unprivileged_port_start=443")
 	listener, err := net.Listen("tcp", ":443")
 	if err != nil {
-		t.Fatal(err)
+		holder, _ := exec.CommandContext(t.Context(), "sudo", "ss", "-Htanp", "sport = :443").CombinedOutput()
+		t.Fatalf("%v\n%s", err, holder)
 	}
 	service := httptest.NewUnstartedServer(http.NotFoundHandler())
 	service.Listener.Close()
