@@ -2,7 +2,9 @@
 
 A Claude Code plugin that builds ready issues on a schedule, on your own Linux server. It isn't usable yet: the first version is being built, from [this spec](https://github.com/dsrosen6/skills/issues/25).
 
-What works so far is `cook install`. It creates the job account and the job unit, which is the restricted place where sessions and checks will run, and then attacks the unit from inside to show that nothing else on the server is in reach. It needs systemd 257 or newer, shows every root command first, and can be run again.
+What works so far is `cook install`. It creates the job account and the job unit, which is the restricted place where sessions and checks will run, and then attacks the unit from inside to show that the rest of the server is out of reach. It needs systemd 257 or newer, shows every root command first, and can be run again.
+
+The job unit also mounts `/etc`, read-only, because installed tools need it. So a session can read every file there that all accounts on the server can read, and what it reads could end up in a public pull request: keep secrets in `/etc` readable by root only.
 
 ## Working on it
 
