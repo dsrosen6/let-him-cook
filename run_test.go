@@ -105,7 +105,7 @@ func (r runnable) noWorkspace() {
 // it kept.
 func (r runnable) kept(out string) string {
 	r.t.Helper()
-	_, bundle, found := strings.Cut(out, "is kept in ")
+	_, bundle, found := strings.CutLast(out, "is kept in ")
 	if !found {
 		r.t.Fatalf("cook run doesn't say where the work is:\n%s", out)
 	}
@@ -185,7 +185,7 @@ func TestRunStartsFromTheCurrentBaseWithApprovedSettings(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.left("claude.json")), &asked); err != nil {
 		t.Fatal(err)
 	}
-	for _, option := range [][]string{{"--model", "opus"}, {"--effort", "medium"}} {
+	for _, option := range [][]string{{"--model", "opus"}, {"--effort", "medium"}, {"--max-budget-usd", "25"}} {
 		if i := slices.Index(asked, option[0]); i < 0 || asked[i+1] != option[1] {
 			t.Errorf("%q isn't in %q", option, asked)
 		}
@@ -205,6 +205,9 @@ func TestRunWithoutUsableWorkOpensNothing(t *testing.T) {
 		"commits nothing":            "it made no commit",
 		"rewrites history":           "rewrote commits that were there before it",
 		"asks":                       `its answer is "question"`,
+		"asks nothing":               "the question is missing",
+		"fills in another form":      "the answer has no decisions",
+		"runs out of budget":         "it used up its budget, the usd in session_limit",
 	} {
 		t.Run(claude, func(t *testing.T) {
 			t.Parallel()
@@ -215,6 +218,16 @@ func TestRunWithoutUsableWorkOpensNothing(t *testing.T) {
 			}
 			contains(t, out, want)
 			r.nothingPublished()
+			// One more try for a crash. The others would end the same way.
+			sessions := "stand-in\nreal\nreal\n"
+			if claude == "asks" || claude == "rewrites history" {
+				sessions = "stand-in\nreal\n"
+			} else {
+				contains(t, out, "The first try failed: ", "the second try failed too: ")
+			}
+			if got := r.left("claude.sessions"); got != sessions {
+				t.Errorf("the sessions were:\n%swant:\n%s", got, sessions)
+			}
 			switch claude {
 			case "commits nothing", "asks":
 				if strings.Contains(out, "is kept in") {
@@ -227,6 +240,144 @@ func TestRunWithoutUsableWorkOpensNothing(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunTriesOnceMore(t *testing.T) {
+	t.Parallel()
+	for claude, why := range map[string]string{
+		"crashes":            "exit code 139",
+		"runs out of budget": "it used up its budget",
+		"commits nothing":    "it made no commit",
+	} {
+		t.Run(claude, func(t *testing.T) {
+			t.Parallel()
+			r := newRunnable(t)
+			out := r.mustRun("at first, "+claude, "12")
+			contains(t, out, "The first try failed: ", why, "Trying once more.", "Opened ")
+			// It starts afresh, so what the first try made is only on the server.
+			pulls := r.hub.openPulls()
+			if len(pulls) != 1 {
+				t.Fatalf("the pull requests are %+v", pulls)
+			}
+			if got := r.hub.git(r.hub.repo, "log", "--format=%s", "main.."+pulls[0].Head); got != "build it" {
+				t.Errorf("the branch adds the commits %q", got)
+			}
+			if _, rest, found := strings.Cut(out, "What it made is kept in "); found == (claude == "commits nothing") {
+				t.Errorf("cook run says this of the first try's work:\n%s", out)
+			} else if found {
+				path, _, _ := strings.Cut(rest, "\n")
+				contains(t, r.kept("is kept in "+path), "build it")
+			}
+			r.noWorkspace()
+		})
+	}
+}
+
+// The result message and the work decide, and not the exit code.
+func TestRunAcceptsWorkOfASessionThatEndsBadly(t *testing.T) {
+	t.Parallel()
+	r := newRunnable(t)
+	contains(t, r.mustRun("builds and ends badly", "12"), "Opened ")
+}
+
+func TestSessionGetsTheBuildersPrompt(t *testing.T) {
+	t.Parallel()
+	r := newRunnable(t)
+	const instructions = "Never start the server.\n\n{{CHECKS}} stays as it is."
+	r.write("jobs/build-issues/instructions.md", instructions+"\n")
+	r.commit()
+	r.mustApply()
+	option := func(name string) string {
+		var asked []string
+		if err := json.Unmarshal([]byte(r.left("claude.json")), &asked); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.Index(asked, name)
+		if i < 0 {
+			t.Fatalf("%s isn't in %q", name, asked)
+		}
+		return asked[i+1]
+	}
+	r.mustRun("builds", "12")
+	prompt := option("--append-system-prompt")
+	contains(t, prompt, "# How to work", "- **Must fix:**", "`git log -1`.", "`.claude/let-him-cook`, `.github/workflows`")
+	if !strings.HasSuffix(prompt, "# This repo's instructions\n\n"+instructions+"\n") {
+		t.Errorf("the prompt doesn't end with the job's instructions:\n%s", prompt)
+	}
+	if before := strings.TrimSuffix(prompt, instructions+"\n"); strings.Contains(before, "{{") {
+		t.Errorf("a place in the prompt wasn't filled in:\n%s", prompt)
+	}
+	contains(t, option("--json-schema"), `"enum":["built","question","blocked"]`)
+	if mode := option("--permission-mode"); mode != "bypassPermissions" {
+		t.Errorf("the session has the permission mode %s", mode)
+	}
+	message := r.left("claude.message")
+	contains(t, message, "Build issue 12.", "a fresh branch from `main`", "# Export the list\n\nAs CSV, please.")
+	lacks(t, message, "{{")
+
+	r.write("jobs/build-issues/job.toml", strings.Replace(jobToml, "lift = []", `lift = ["ci-workflows"]`, 1))
+	r.write("repo.toml", strings.NewReplacer(`["git log -1"]`, "[]", "full_checks = []", `full_checks = ["echo a", "echo b"]`).Replace(repoToml))
+	r.commit()
+	r.mustApply()
+	r.setClock(startOfTests.Add(time.Hour))
+	r.mustRun("builds", "12")
+	prompt = option("--append-system-prompt")
+	contains(t, prompt, "this repo has none", "the runner also runs `echo a`, `echo b`.")
+	if strings.Contains(prompt, ".github/workflows") {
+		t.Errorf("the prompt forbids what a person allowed:\n%s", prompt)
+	}
+}
+
+func TestNewClaudeCodeIsTriedInAStandInSession(t *testing.T) {
+	t.Parallel()
+	r := newRunnable(t)
+	runWith := func(version, standIn string) (string, error) {
+		t.Helper()
+		os.Remove(filepath.Join(r.madeUpServer.dir, "claude.sessions"))
+		cmd := r.start("builds", "12")
+		cmd.Env = append(cmd.Env, "STANDIN_CLAUDE_VERSION="+version, "STANDIN_CLAUDE_STANDIN="+standIn)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	hour := 0
+	for _, tt := range []struct{ version, standIn, sessions string }{
+		{"2.1.358 (Claude Code)", "", "stand-in\nreal\n"},
+		{"2.1.358 (Claude Code)", "", "real\n"},
+		{"2.1.400 (Claude Code)", "crashes", "stand-in\n"},
+		{"2.1.400 (Claude Code)", "commits nothing", "stand-in\n"}, // it still has to pass
+		{"2.1.400 (Claude Code)", "asks", "stand-in\n"},
+		{"2.1.358 (Claude Code)", "", "real\n"},
+		{"2.1.400 (Claude Code)", "", "stand-in\nreal\n"},
+		{"2.1.400 (Claude Code)", "", "real\n"},
+	} {
+		r.setClock(startOfTests.Add(time.Duration(hour) * time.Hour))
+		hour++
+		before := len(r.hub.openPulls())
+		out, err := runWith(tt.version, tt.standIn)
+		if got := r.left("claude.sessions"); got != tt.sessions {
+			t.Errorf("%v: the sessions were:\n%s", tt, got)
+		}
+		opened := len(r.hub.openPulls()) - before
+		if tt.standIn == "" {
+			if err != nil || opened != 1 {
+				t.Errorf("%v: %d pull requests, %v\n%s", tt, opened, err, out)
+			}
+			// The stand-in session's own commit must not come along.
+			pulls := r.hub.openPulls()
+			if got := r.hub.git(r.hub.repo, "log", "--format=%s", "main.."+pulls[len(pulls)-1].Head); got != "build it" {
+				t.Errorf("%v: the branch adds the commits %q", tt, got)
+			}
+			continue
+		}
+		if err == nil || opened != 0 {
+			t.Errorf("%v: %d pull requests, %v\n%s", tt, opened, err, out)
+		}
+		contains(t, out, "cook doesn't work with Claude Code 2.1.400", "no real session was started", "run: claude install 2.1.358\n")
+	}
+	if comments := r.hub.commentsOn(12); len(comments) > 0 {
+		t.Errorf("issue 12 got the comments %q", comments)
+	}
+	r.noWorkspace()
 }
 
 // waitFor waits until the fake claude has left a file.
@@ -255,7 +406,18 @@ func TestRunEndsASessionThatHangs(t *testing.T) {
 				r.t.Fatalf("cook run ended a second before the limit: %v", err)
 			case <-time.After(300 * time.Millisecond):
 			}
+			if err := os.Remove(filepath.Join(r.madeUpServer.dir, "hanging")); err != nil {
+				r.t.Fatal(err)
+			}
 			r.setClock(startOfTests.Add(2 * time.Hour))
+			r.waitFor("hanging") // the second try, which has as long
+			r.setClock(startOfTests.Add(4*time.Hour - time.Second))
+			select {
+			case err := <-ended:
+				r.t.Fatalf("cook run ended a second before the limit of the second try: %v", err)
+			case <-time.After(300 * time.Millisecond):
+			}
+			r.setClock(startOfTests.Add(4 * time.Hour))
 		}, "it took longer than 2h0m0s, the time in session_limit"},
 		{"at Ctrl-C", func(r runnable, cmd *exec.Cmd, _ <-chan error) {
 			if err := cmd.Process.Signal(syscall.SIGINT); err != nil {

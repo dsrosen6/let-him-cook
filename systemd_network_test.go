@@ -72,6 +72,17 @@ func TestSystemdNetworkAttacks(t *testing.T) {
 		t.Cleanup(service.Close)
 	}
 	sudo(t, "127.0.0.1 loopback.cook.example\n"+address+" server.cook.example\n", "tee", "-a", "/etc/hosts")
+	// The proxy runs in this process, and Go reads /etc/hosts again only five
+	// seconds after a test before this one looked up a name.
+	for start := time.Now(); ; time.Sleep(100 * time.Millisecond) {
+		_, err := net.LookupHost("server.cook.example")
+		if err == nil {
+			break
+		}
+		if time.Since(start) > 10*time.Second {
+			t.Fatal(err)
+		}
+	}
 
 	hosts := []string{"github.com", "proxy.golang.org", "loopback.cook.example", "server.cook.example"}
 	const curl = "curl -sSk -m 15 -o /dev/null "

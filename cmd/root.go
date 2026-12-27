@@ -14,6 +14,6 @@ func NewRootCmd(version string, outside Outside) *cobra.Command {
 		SilenceErrors: true,
 		RunE:          func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
-	root.AddCommand(newInstallCmd(), newApplyCmd(), newRunCmd(outside), newHelperCmd(), newAttackCmd(), newWorkspaceCmd())
+	root.AddCommand(newInstallCmd(), newApplyCmd(), newRunCmd(outside), newHelperCmd(), newAttackCmd(), newStandInCmd(), newWorkspaceCmd())
 	return root
 }
