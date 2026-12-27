@@ -22,7 +22,7 @@ const (
 	// repairs is how often the builder's session may repair a failure.
 	repairs = 2
 	// keptEnd is how much of a failed check's output is kept. The builder gets it
-	// in its message, which Linux limits to 128 KiB.
+	// in its message.
 	keptEnd = 16 << 10
 	// shownEnd is how much of it cook prints.
 	shownEnd = 1000
@@ -207,7 +207,7 @@ func (t *tail) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// String returns text that fits in an argument and is safe in a terminal.
+// String returns text that is safe in a terminal.
 func (t *tail) String() string {
 	return job.Printable(strings.ToValidUTF8(string(bytes.TrimSpace(t.end)), "?"))
 }

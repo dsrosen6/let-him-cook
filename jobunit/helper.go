@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -68,6 +69,12 @@ func Help(ctx context.Context, folder string) error {
 		cmd.Env = append(cmd.Env, "PATH="+folder+":"+own)
 	}
 	cmd.Stdout, cmd.Stderr = out, out
+	if input, err := os.Open(filepath.Join(folder, Input)); err == nil {
+		defer input.Close()
+		cmd.Stdin = input
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	// A process the command left behind may hold its output open.
 	cmd.WaitDelay = time.Second
 	err = cmd.Run()

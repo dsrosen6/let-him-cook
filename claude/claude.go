@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"os/exec"
 	"slices"
 	"strings"
@@ -38,8 +39,6 @@ type Code struct{}
 
 // Build starts or continues a session in the workspace and waits for its answer.
 func (Code) Build(ctx context.Context, s run.Session) (run.Answer, workspace.Work, error) {
-	// The kernel allows 128 KiB for one argument, and GitHub 65,536 characters for
-	// an issue. Only a very long issue in another alphabet doesn't fit.
 	command := []string{jobunit.Claude, "--print", "--output-format", "json",
 		"--model", s.Model.Name, "--effort", s.Model.Effort}
 	// What Claude Code keeps of a session is in its home folder, which is the
@@ -49,10 +48,13 @@ func (Code) Build(ctx context.Context, s run.Session) (run.Answer, workspace.Wor
 	} else {
 		command = append(command, "--session-id", s.ID)
 	}
-	command = append(command, s.Message)
+	// Linux allows 128 KiB for one argument, and an issue with its comments can be
+	// longer. So the message is what Claude Code reads.
+	files := map[string][]byte{jobunit.Input: []byte(s.Message)}
+	maps.Copy(files, s.Files)
 
 	var out output
-	exit, work, err := s.Workspace.Session(ctx, command, &out)
+	exit, work, err := s.Workspace.Session(ctx, command, files, &out)
 	if err != nil {
 		return run.Answer{}, work, err
 	}

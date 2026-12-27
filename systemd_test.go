@@ -397,6 +397,7 @@ func TestSystemdWorkspace(t *testing.T) {
 		"work comes out":             testWorkComesOut,
 		"a killed session":           testKilledSession,
 		"planted hooks and settings": testPlantedTraps,
+		"files of a session":         testFilesOfASession,
 	} {
 		t.Run(name, func(t *testing.T) {
 			run, err := jobunit.RunName("a-b", "repo.go", "build:issues", strings.ReplaceAll(name, " ", "-"))

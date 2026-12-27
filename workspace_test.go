@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dsrosen6/let-him-cook/jobunit"
 	"github.com/dsrosen6/let-him-cook/workspace"
 )
 
@@ -25,8 +27,9 @@ type step struct {
 	Workspace workspace.Workspace
 	Call      string
 	Command   []string
-	Seconds   int      // until the runner gives up, if not 0
-	Env       []string `json:"-"` // for the made-up server
+	Files     map[string][]byte // for a session
+	Seconds   int               // until the runner gives up, if not 0
+	Env       []string          `json:"-"` // for the made-up server
 }
 
 type stepResult struct {
@@ -36,9 +39,9 @@ type stepResult struct {
 	Error string
 }
 
-func runWorkspaceStep(args []string) int {
+func runWorkspaceStep(encoded io.Reader) int {
 	var s step
-	if err := json.Unmarshal([]byte(args[0]), &s); err != nil {
+	if err := json.UnmarshalRead(encoded, &s); err != nil {
 		panic(err)
 	}
 	if err := json.MarshalWrite(os.Stdout, s.do(context.Background())); err != nil {
@@ -60,7 +63,10 @@ func (s step) do(ctx context.Context) stepResult {
 	case "make":
 		err = s.Workspace.Make(ctx)
 	case "session":
-		result.Exit, result.Work, err = s.Workspace.Session(ctx, s.Command, &out)
+		for i, arg := range s.Command {
+			s.Command[i] = strings.ReplaceAll(arg, "{{inside}}", jobunit.Inside(s.Workspace.Run))
+		}
+		result.Exit, result.Work, err = s.Workspace.Session(ctx, s.Command, s.Files, &out)
 	case "check":
 		result.Exit, err = s.Workspace.Check(ctx, s.Command, &out)
 	case "fetch":
@@ -120,7 +126,7 @@ func newStandInRun(t *testing.T) testRun {
 	if err := os.Symlink(program, filepath.Join(bin, "runner")); err != nil {
 		t.Fatal(err)
 	}
-	s.link("git", "env", "sh", "sleep", "chmod", "mkdir", "kill", "cat", "touch")
+	s.link("git", "env", "sh", "sleep", "chmod", "mkdir", "kill", "cat", "touch", "wc")
 	s.installUnits()
 	// A colon in the name would split PATH here. The real unit has a fixed path.
 	return newRun(t, s.dir, `a\x2db-repo-job-12.1`, func(step step) stepResult {
@@ -129,7 +135,8 @@ func newStandInRun(t *testing.T) testRun {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.CommandContext(t.Context(), filepath.Join(bin, "runner"), string(encoded))
+		cmd := exec.CommandContext(t.Context(), filepath.Join(bin, "runner"))
+		cmd.Stdin = bytes.NewReader(encoded)
 		cmd.Env = append(slices.Clone(s.env), step.Env...)
 		var said bytes.Buffer
 		cmd.Stderr = &said
@@ -165,6 +172,12 @@ func (r testRun) call(name string, script ...string) stepResult {
 		r.t.Fatalf("%s: exit code %d, %s\n%s", name, result.Exit, result.Error, result.Out)
 	}
 	return result
+}
+
+// session gives a session files.
+func (r testRun) session(files map[string][]byte, script string) stepResult {
+	r.t.Helper()
+	return r.do(step{Workspace: r.space, Call: "session", Command: []string{"sh", "-ec", script}, Files: files})
 }
 
 func (r testRun) try(name string, seconds int, script ...string) stepResult {
@@ -250,6 +263,20 @@ func testKilledSession(t *testing.T, r testRun) {
 	contains(t, r.git("log", "-1", "--format=%B", result.Work.Unfinished), "Some files are missing")
 }
 
+func testFilesOfASession(t *testing.T, r testRun) {
+	r.call("make")
+	long := strings.Repeat("0123456789abcdef", 1<<16) // no argument can be this long
+	files := map[string][]byte{jobunit.Input: []byte(long), "image-1.png": []byte("a picture")}
+	result := r.session(files, "wc -c; cat '{{inside}}/image-1.png'; ! echo x 2>/dev/null >'{{inside}}/image-1.png' || test -O '{{inside}}'")
+	if result.Error != "" || strings.TrimSpace(result.Out) != fmt.Sprintf("%d\na picture", len(long)) {
+		t.Errorf("the session got %q (%s)", result.Out, result.Error)
+	}
+	// A later session doesn't have them.
+	if result := r.call("session", "cat; test -e '{{inside}}/cook'; test ! -e '{{inside}}/image-1.png'"); result.Out != "" {
+		t.Errorf("a later session got %q", result.Out)
+	}
+}
+
 // plantTraps makes everything git may run leave its name in a file.
 const plantTraps = identity + `
 trap=~/trapped
@@ -290,6 +317,11 @@ func TestWorkComesOutAsABundle(t *testing.T) {
 func TestKilledSessionStillDelivers(t *testing.T) {
 	t.Parallel()
 	testKilledSession(t, newStandInRun(t))
+}
+
+func TestSessionGetsItsFiles(t *testing.T) {
+	t.Parallel()
+	testFilesOfASession(t, newStandInRun(t))
 }
 
 func TestSessionThatEndsTheHelperStillDelivers(t *testing.T) {

@@ -190,7 +190,7 @@ func TestRunStartsFromTheCurrentBaseWithApprovedSettings(t *testing.T) {
 			t.Errorf("%q isn't in %q", option, asked)
 		}
 	}
-	contains(t, asked[len(asked)-1], "issue 13", "Import it too")
+	contains(t, r.left("claude.message"), "issue 13", "Import it too")
 	contains(t, r.left("claude.env"), "TZ=Europe/Paris")
 	contains(t, r.left("claude.hosts"), "proxy.golang.org 403 proxy.golang.org can only be reached with HTTPS",
 		"example.com 403 example.com isn't one of the allowed hosts")
@@ -317,7 +317,7 @@ func TestRunRefusesToStart(t *testing.T) {
 		name, number, want string
 		change             func()
 	}{
-		{"no such issue", "99", "GitHub answered 404 Not Found", func() {}},
+		{"no such issue", "99", "Could not resolve to an Issue with the number of 99.", func() {}},
 		{"not a number", "twelve", "isn't the number of an issue", func() {}},
 		{"two jobs", "12", "has 2 jobs", func() {
 			r.write("jobs/other/job.toml", jobToml)

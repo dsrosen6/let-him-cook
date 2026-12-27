@@ -209,8 +209,9 @@ func TestRunTellsTheSessionWhatFailed(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.left("claude.json")), &asked); err != nil {
 		t.Fatal(err)
 	}
-	contains(t, asked[len(asked)-1], "ended with exit code 3", "    "+fast[:20], `fast is broken\x00?`)
+	contains(t, r.left("claude.message"), "ended with exit code 3", "    "+fast[:20], `fast is broken\x00?`)
 	contains(t, strings.Join(asked, " "), "--model opus --effort medium --resume ")
+	lacks(t, strings.Join(asked, " "), "ended with exit code 3")
 }
 
 func TestRunChecksTheBaseBranchFirst(t *testing.T) {
@@ -302,7 +303,7 @@ func TestRunEndsChecksThatHang(t *testing.T) {
 				t.Fatalf("cook run: %v\n%s", err, &said)
 			}
 			contains(t, said.String(), "took longer than 30m0s, the time in checks_limit", "Opened ")
-			contains(t, r.left("claude.json"), "took longer than 30m0s", "about to hang")
+			contains(t, r.left("claude.message"), "took longer than 30m0s", "about to hang")
 			r.noWorkspace()
 		})
 	}

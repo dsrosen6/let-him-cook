@@ -14,7 +14,7 @@ Its only way to the internet is a proxy in `cook`, which lets HTTPS through to t
 
 Inside, the program can also give a run a workspace: a copy of the repo at one commit, in the job unit. The session's commits come back to the runner's own clone as a git bundle, and changes that were never committed come as a separate commit that is never published. The runner never runs git in a workspace, because the git settings and hooks there belong to the session.
 
-`cook run 12`, run in a clone, builds issue 12 and opens a pull request for it. It takes the issue and the newest commit of the base branch from GitHub, has a session build it in a workspace of its own, pushes the work as a new branch, and opens a pull request that starts with `Closes #12`. Your clone isn't used, and the settings are those of the approved copy. The session and all else that touches its workspace run in the job unit.
+`cook run 12`, run in a clone, builds issue 12 and opens a pull request for it. It takes a copy of the issue and the newest commit of the base branch from GitHub, has a session build it in a workspace of its own, pushes the work as a new branch, and opens a pull request that starts with `Closes #12`. Your clone isn't used, and the settings are those of the approved copy. The session and all else that touches its workspace run in the job unit.
 
 Before every session, `cook` attacks both job units from inside, as `cook install` does. If anything is in reach that must not be, no session starts, and the message says what was reached and how to fix it. A run also keeps the `cook` and the Claude Code that it started with, as hard links where possible, so updating or deleting either doesn't affect it. In the unit, those two come first on `PATH`, before the usual system folders or the `PATH` in the repo's `env`.
 
@@ -23,6 +23,8 @@ The repo's `checks` decide whether that goes on. They run on the base branch bef
 Before anything goes to GitHub, the runner looks for the Claude token in it: in every commit with its message, and in every text. It also refuses a change to the job's own files, and one to `.github/workflows` unless the approved copy has `lift = ["ci-workflows"]`. This counts for every commit, so a change that a later commit undoes is refused too. If anything is found, nothing is published, the work stays on the server, and the issue gets a fixed comment that says why. This finds the token only as it is written, not a disguised copy, and it doesn't see what a session sends straight to an allowed host.
 
 So far this works only with stand-ins for Claude Code and GitHub: there is no GitHub token yet, the Claude token has to be put in `/var/lib/let-him-cook/claude-token` by hand, and Claude Code doesn't get its real prompt.
+
+The copy of the issue holds only text that somebody with write access stands behind. The issue's own title and text are always in it, because a person chose it to be built. Around it come the comments, the parent issue and the issues it mentions, as far as everyone who wrote or edited them is a person with write access to the repo and not a bot. HTML comments are removed from all of it, because GitHub doesn't show them to whoever reads the page. The session is told what was left out or removed. It gets images as files, and the tags around the copied text have names that no text can know in advance.
 
 ## Working on it
 

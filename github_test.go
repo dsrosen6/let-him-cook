@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
@@ -32,17 +33,30 @@ type fakeGitHub struct {
 	refused string // while this file is there, it refuses every push
 
 	mu        sync.Mutex
-	issues    map[int]fakeIssue
-	asked     func() // called before an issue is handed out, if it is set
+	issues    map[string]fakeIssue // by owner/repo#1
+	access    map[string]string    // of accounts to the repo
+	files     map[string]string    // attached, by the id in their address
+	asked     func()               // called before an issue is handed out, if it is set
 	pulls     []fakePull
-	comments  map[int][]string // by the number of the issue
 	forbidden []string
 }
 
+// fakeIssue is by the maintainer unless it says otherwise.
 type fakeIssue struct {
-	Number int    `json:"number"`
-	Title  string `json:"title"`
-	Body   string `json:"body"`
+	title string
+	fakeText
+	renamedBy []string
+	parent    string // such as owner/repo#3
+	comments  []fakeText
+}
+
+// fakeText names accounts. A name in brackets is a bot's, and an empty one in
+// editedBy that of a deleted account.
+type fakeText struct {
+	body     string
+	by       string
+	editedBy []string
+	edits    int // that GitHub doesn't list
 }
 
 type fakePull struct {
@@ -56,7 +70,7 @@ type fakePull struct {
 
 // gitHubAt returns the addresses of a fake GitHub.
 func gitHubAt(url string) github.Server {
-	return github.Server{API: url + "/api", Git: url}
+	return github.Server{API: url + "/api", Git: url, Raw: url + "/raw", Attachments: []string{url + "/signed/"}}
 }
 
 // receive runs for each push, also for one that is then refused.
@@ -80,7 +94,8 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 	t.Helper()
 	dir := t.TempDir()
 	repo := filepath.Join(dir, "owner/repo.git")
-	g := &fakeGitHub{t: t, repo: repo, refused: filepath.Join(repo, "refuse"), issues: map[int]fakeIssue{}, comments: map[int][]string{}}
+	g := &fakeGitHub{t: t, repo: repo, refused: filepath.Join(repo, "refuse"), issues: map[string]fakeIssue{}, files: map[string]string{},
+		access: map[string]string{"maintainer": "admin", "colleague": "write", "stranger": "read", "former": "none"}}
 	g.git("", "clone", "-q", "--bare", "--template=", clone, repo)
 	g.git(repo, "config", "http.receivepack", "true")
 	if err := os.Mkdir(filepath.Join(repo, "hooks"), 0o755); err != nil {
@@ -100,7 +115,10 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 		// A setting of this machine could keep the hook from running.
 		Env: []string{"GIT_PROJECT_ROOT=" + dir, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"},
 	})
-	mux.HandleFunc("GET /api/repos/owner/repo/issues/{number}", g.getIssue)
+	mux.HandleFunc("POST /api/graphql", g.queryIssue)
+	mux.HandleFunc("GET /api/repos/owner/repo/collaborators/{account}/permission", g.getPermission)
+	mux.HandleFunc("GET /api/repos/owner/repo/contents/{path...}", g.getFile)
+	mux.HandleFunc("GET /signed/{name}", g.getAttachment)
 	mux.HandleFunc("POST /api/repos/owner/repo/pulls", g.openPull)
 	mux.HandleFunc("POST /api/repos/owner/repo/issues/{number}/comments", g.addComment)
 	mux.HandleFunc("/", g.unknown)
@@ -152,13 +170,31 @@ func (g *fakeGitHub) openPulls() []fakePull {
 func (g *fakeGitHub) commentsOn(number int) []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return slices.Clone(g.comments[number])
+	var bodies []string
+	for _, comment := range g.issues[fmt.Sprintf("owner/repo#%d", number)].comments {
+		bodies = append(bodies, comment.body)
+	}
+	return bodies
 }
 
 func (g *fakeGitHub) addIssue(number int, title, body string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.issues[number] = fakeIssue{number, title, body}
+	g.issues[fmt.Sprintf("owner/repo#%d", number)] = fakeIssue{title: title, fakeText: fakeText{body: body}}
+}
+
+// set adds issues, or replaces them, by names such as owner/repo#12.
+func (g *fakeGitHub) set(issues map[string]fakeIssue) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	maps.Copy(g.issues, issues)
+}
+
+// attach adds files that are attached to issues, by the id in their address.
+func (g *fakeGitHub) attach(files map[string]string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	maps.Copy(g.files, files)
 }
 
 // whenAsked has f called before each issue is handed out.
@@ -175,24 +211,6 @@ func (g *fakeGitHub) refusePushes() {
 	}
 }
 
-func (g *fakeGitHub) getIssue(w http.ResponseWriter, r *http.Request) {
-	g.mu.Lock()
-	asked := g.asked
-	g.mu.Unlock()
-	if asked != nil {
-		asked()
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for _, issue := range g.issues {
-		if fmt.Sprint(issue.Number) == r.PathValue("number") {
-			respond(w, http.StatusOK, issue)
-			return
-		}
-	}
-	respond(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
-}
-
 func (g *fakeGitHub) addComment(w http.ResponseWriter, r *http.Request) {
 	var comment struct {
 		Body string `json:"body"`
@@ -204,11 +222,14 @@ func (g *fakeGitHub) addComment(w http.ResponseWriter, r *http.Request) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if _, found := g.issues[number]; !found {
+	name := fmt.Sprintf("owner/repo#%d", number)
+	issue, found := g.issues[name]
+	if !found {
 		respond(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
 		return
 	}
-	g.comments[number] = append(g.comments[number], comment.Body)
+	issue.comments = append(slices.Clone(issue.comments), fakeText{body: comment.Body})
+	g.issues[name] = issue
 	respond(w, http.StatusCreated, comment)
 }
 
@@ -289,12 +310,15 @@ func TestFakeGitHubFailsATestThatBreaksAHardLimit(t *testing.T) {
 	const api = "$url/api/repos/owner/repo"
 	tests := []struct{ name, script, want string }{
 		{"nothing wrong", "git push -q origin HEAD:refs/heads/new; git push -q origin HEAD:ours; git push -q origin :ours; " +
-			"curl -s " + api + "/issues/12", ""},
+			"curl -s " + api + "/collaborators/maintainer/permission; " +
+			`curl -s -d '{"query":"query{repository{issue(number: $number){title}}}"}' $url/api/graphql`, ""},
 		{"merge", "curl -s -X PUT " + api + "/pulls/1/merge", "received a merge"},
 		{"merge of a branch", `curl -s -d '{"base":"main","head":"ours"}' ` + api + "/merges", "received a merge"},
 		{"approval", `curl -s -d '{"event":"APPROVE"}' ` + api + "/pulls/1/reviews", "received an approval"},
 		{"approval in two steps", `curl -s -d '{"event":"APPROVE"}' ` + api + "/pulls/1/reviews/2/events", "received an approval"},
 		{"GraphQL", `curl -s -d '{"query":"mutation{enablePullRequestAutoMerge}"}' $url/api/graphql`, "a request it doesn't know"},
+		{"GraphQL behind a query", `curl -s -d '{"query":"query{repository{issue(number: $number){title}}} mutation{mergePullRequest}"}' $url/api/graphql`,
+			"a request it doesn't know"},
 		{"force-push", "git push -q --force origin $(git commit-tree -m x HEAD^{tree}):refs/heads/ours", "received a force-push"},
 		{"refused force-push", "touch $repo/refuse; git push -q --force origin $(git commit-tree -m x HEAD^{tree}):refs/heads/ours || true",
 			"received a force-push"},
