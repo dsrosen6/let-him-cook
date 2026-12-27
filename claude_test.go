@@ -1,0 +1,91 @@
+package main
+
+import (
+	"encoding/json/v2"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+// fakeClaude stands in for Claude Code. $STANDIN_CLAUDE says what it does, and
+// it leaves what it was given in files of the made-up server.
+func fakeClaude(args []string) int {
+	asked, err := json.Marshal(args)
+	if err != nil {
+		panic(err)
+	}
+	write("claude.json", string(asked))
+	write("claude.env", strings.Join(os.Environ(), "\n"))
+	// The proxy refuses a request without HTTPS even to a granted host, but for
+	// another reason. So this needs no internet.
+	var hosts strings.Builder
+	for _, host := range []string{"proxy.golang.org", "example.com"} {
+		response, err := http.Get("http://" + host)
+		if err != nil {
+			panic(err)
+		}
+		response.Body.Close()
+		fmt.Fprintln(&hosts, host, response.Status)
+	}
+	write("claude.hosts", hosts.String())
+
+	commit := func() {
+		if err := os.WriteFile("built.txt", []byte("built\n"), 0o644); err != nil {
+			panic(err)
+		}
+		fakeClaudeGit("add", "built.txt")
+		fakeClaudeGit("commit", "-q", "-m", "build it")
+	}
+	const built = `{"outcome":"built","title":"Add an export"}`
+	switch does := os.Getenv("STANDIN_CLAUDE"); does {
+	case "builds":
+		commit()
+		answer(built)
+	case "builds and leaves a change":
+		commit()
+		if err := os.WriteFile("notes.txt", []byte("not finished\n"), 0o644); err != nil {
+			panic(err)
+		}
+		answer(built)
+	case "commits nothing":
+		answer(built)
+	case "rewrites history":
+		commit()
+		fakeClaudeGit("checkout", "-q", "--orphan", "other")
+		fakeClaudeGit("commit", "-q", "-m", "all of it")
+		answer(built)
+	case "asks":
+		answer(`{"outcome":"question","title":""}`)
+	case "hangs":
+		commit()
+		write("hanging", "")
+		time.Sleep(time.Hour)
+	case "crashes":
+		commit()
+		fmt.Fprintln(os.Stderr, "Segmentation fault")
+		return 139
+	case "gives no answer":
+		commit()
+	case "gives an unreadable answer":
+		commit()
+		fmt.Println(`{"type":"result","structured_output":{"outcome":"bui`)
+	default:
+		panic("the fake claude can't do this: " + does)
+	}
+	return 0
+}
+
+// answer ends a session the way Claude Code does with --output-format json.
+func answer(form string) {
+	fmt.Printf(`{"type":"result","subtype":"success","is_error":false,"structured_output":%s}`+"\n", form)
+}
+
+func fakeClaudeGit(args ...string) {
+	cmd := exec.Command("git", append([]string{"-c", "user.name=Session", "-c", "user.email=session@example.com"}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		panic(fmt.Sprintf("git %s: %v\n%s", args[0], err, out))
+	}
+}

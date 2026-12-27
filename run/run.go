@@ -1,0 +1,256 @@
+// Package run takes one issue from its text to a pull request.
+package run
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/jobunit"
+	"github.com/dsrosen6/let-him-cook/workspace"
+)
+
+// Tracker is where the issues and pull requests of one repo are. Only its
+// methods change anything there.
+type Tracker interface {
+	Issue(ctx context.Context, number int) (Issue, error)
+	// Fetch brings a branch into the clone and returns its newest commit.
+	Fetch(ctx context.Context, clone, branch string) (commit string, err error)
+	// Push makes a new branch that ends at a commit of the clone.
+	Push(ctx context.Context, clone, commit, branch string) error
+	// OpenPullRequest returns the address of the new pull request.
+	OpenPullRequest(ctx context.Context, p PullRequest) (address string, err error)
+}
+
+// Issue is what a person asks for.
+type Issue struct {
+	Number      int
+	Title, Body string
+}
+
+// PullRequest asks to merge the branch Head into the branch Base.
+type PullRequest struct {
+	Title, Body, Head, Base string
+}
+
+// Sessions has Claude Code work in a workspace.
+type Sessions interface {
+	// Build has a new session do what the message asks. The work comes back also
+	// when the session failed, beside the error.
+	Build(ctx context.Context, s Session) (Answer, workspace.Work, error)
+}
+
+// Session is what a session gets.
+type Session struct {
+	Workspace workspace.Workspace
+	Env       map[string]string
+	Model     job.Model
+	Message   string
+}
+
+// Outcome is how a session says that it ended.
+type Outcome string
+
+const (
+	// Built means that the work is committed.
+	Built Outcome = "built"
+	// Question means that nothing sensible can be built without an answer.
+	Question Outcome = "question"
+	// Blocked means that another open issue has to be built first.
+	Blocked Outcome = "blocked"
+)
+
+// Answer is what a session says about its work.
+type Answer struct {
+	Outcome Outcome `json:"outcome"`
+	Title   string  `json:"title"` // of the pull request
+}
+
+// Clock tells the time. Tests have one that they set.
+type Clock interface {
+	Now() time.Time
+	After(d time.Duration) <-chan time.Time
+}
+
+// SystemClock is the real time.
+type SystemClock struct{}
+
+// Now returns the time.
+func (SystemClock) Now() time.Time { return time.Now() }
+
+// After sends the time once the duration has passed.
+func (SystemClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+// Runner carries out runs for one repo.
+type Runner struct {
+	Home     string // the maintainer's home folder
+	Repo     string // such as owner/repo
+	Tracker  Tracker
+	Sessions Sessions
+	Clock    Clock
+	Out      io.Writer // says what is going on
+}
+
+// Build has a session build an issue, pushes the work as a new branch and opens
+// a pull request for it.
+func (r Runner) Build(ctx context.Context, number int) error {
+	repo, theJob, err := r.approved()
+	if err != nil {
+		return err
+	}
+	issue, err := r.Tracker.Issue(ctx, number)
+	if err != nil {
+		return fmt.Errorf("reading issue %d: %w", number, err)
+	}
+	fmt.Fprintf(r.Out, "Building issue %d of %s: %s\n", number, r.Repo, job.Printable(issue.Title))
+
+	// The time keeps apart the runs of one issue, and the branches that they push.
+	id := fmt.Sprintf("%d-%s", number, r.Clock.Now().UTC().Format("20060102T150405Z"))
+	space, err := r.workspace(ctx, repo, theJob.Name, id)
+	if err != nil {
+		return err
+	}
+	if err := space.Make(ctx); err != nil {
+		if ctx.Err() != nil {
+			err = errors.Join(err, space.Delete(context.WithoutCancel(ctx))) // it may be half made
+		}
+		return fmt.Errorf("making the workspace: %w", err)
+	}
+	answer, work, err := r.session(ctx, theJob.SessionTime, Session{
+		Workspace: space,
+		Env:       repo.Env,
+		Model:     theJob.Build,
+		Message:   message(issue),
+	})
+	// The work is in the runner's clone by now, whatever became of the session.
+	deleteErr := space.Delete(context.WithoutCancel(ctx))
+	if err == nil {
+		err = r.publish(ctx, space, answer, work, PullRequest{
+			Title: answer.Title,
+			Body:  fmt.Sprintf("Closes #%d\n", number),
+			Head:  "let-him-cook/" + id,
+			Base:  repo.Base,
+		})
+	}
+	if deleteErr != nil {
+		err = errors.Join(err, fmt.Errorf("deleting the workspace: %w", deleteErr))
+	}
+	if work != (workspace.Work{}) {
+		kept := filepath.Join(space.Folder, workspace.Bundle)
+		if err != nil {
+			return fmt.Errorf("%w\nwhat the session made is kept in %s", err, kept)
+		}
+		if work.Unfinished != "" {
+			fmt.Fprintf(r.Out, "The session left changes that it never committed. They aren't in the pull request, and are kept in %s\n", kept)
+		}
+	}
+	return err
+}
+
+// approved returns the approved copy of the repo's settings and its one job.
+func (r Runner) approved() (job.Repo, job.Job, error) {
+	files, err := job.Approved(r.Home, r.Repo)
+	if errors.Is(err, fs.ErrNotExist) {
+		return job.Repo{}, job.Job{}, fmt.Errorf("%s has no approved job files; commit them and run: cook apply", r.Repo)
+	}
+	if err != nil {
+		return job.Repo{}, job.Job{}, fmt.Errorf("%w; replace the approved copy with: cook apply", err)
+	}
+	repo, err := job.Read(files)
+	if err != nil {
+		return job.Repo{}, job.Job{}, fmt.Errorf("the approved copy of %s: %w", r.Repo, err)
+	}
+	if len(repo.Jobs) != 1 {
+		return job.Repo{}, job.Job{}, fmt.Errorf("the approved copy of %s has %d jobs, and cook run needs exactly one; "+
+			"correct the job files, commit them and run: cook apply", r.Repo, len(repo.Jobs))
+	}
+	return repo, repo.Jobs[0], nil
+}
+
+// workspace returns a workspace that starts from the newest commit of the base
+// branch on the tracker.
+func (r Runner) workspace(ctx context.Context, repo job.Repo, jobName, id string) (workspace.Workspace, error) {
+	owner, name, _ := strings.Cut(r.Repo, "/")
+	run, err := jobunit.RunName(owner, name, jobName, id)
+	if err != nil {
+		return workspace.Workspace{}, err
+	}
+	folder := job.StateFolder(r.Home, r.Repo)
+	clone := filepath.Join(folder, "clone.git")
+	if err := workspace.InitClone(ctx, clone); err != nil {
+		return workspace.Workspace{}, fmt.Errorf("making the runner's own clone: %w", err)
+	}
+	start, err := r.Tracker.Fetch(ctx, clone, repo.Base)
+	if err != nil {
+		return workspace.Workspace{}, fmt.Errorf("fetching the base branch %s: %w", repo.Base, err)
+	}
+	return workspace.Workspace{
+		Run:    run,
+		Clone:  clone,
+		Folder: filepath.Join(folder, "runs", id),
+		Start:  start,
+		Hosts:  repo.Hosts,
+	}, nil
+}
+
+// session has a session build for no longer than the limit.
+func (r Runner) session(ctx context.Context, limit time.Duration, s Session) (Answer, workspace.Work, error) {
+	fmt.Fprintf(r.Out, "A session is building, for %s at most.\n", limit)
+	tooLong := fmt.Errorf("it took longer than %s, the time in session_limit", limit)
+	limited, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	over := r.Clock.After(limit)
+	go func() {
+		select {
+		case <-over:
+			cancel(tooLong)
+		case <-limited.Done():
+		}
+	}()
+	answer, work, err := r.Sessions.Build(limited, s)
+	switch {
+	case err == nil:
+		return answer, work, nil
+	case ctx.Err() != nil:
+		return Answer{}, work, fmt.Errorf("the session was interrupted: %w", err)
+	case limited.Err() != nil:
+		return Answer{}, work, fmt.Errorf("the session was ended, because %w: %w", context.Cause(limited), err)
+	default:
+		return Answer{}, work, fmt.Errorf("the session failed: %w", err)
+	}
+}
+
+// publish pushes finished work and opens the pull request.
+func (r Runner) publish(ctx context.Context, space workspace.Workspace, answer Answer, work workspace.Work, p PullRequest) error {
+	if answer.Outcome != Built {
+		return fmt.Errorf("the session built nothing, and its answer is %q", answer.Outcome)
+	}
+	if work.Commit == "" {
+		return errors.New("the session says that it built the issue, but it made no commit")
+	}
+	if follows, err := space.FollowsStart(ctx, work.Commit); err != nil {
+		return err
+	} else if !follows {
+		return errors.New("the session rewrote commits that were there before it, so its work can't be published")
+	}
+	if err := r.Tracker.Push(ctx, space.Clone, work.Commit, p.Head); err != nil {
+		return fmt.Errorf("pushing the branch %s, so no pull request was opened: %w", p.Head, err)
+	}
+	address, err := r.Tracker.OpenPullRequest(ctx, p)
+	if err != nil {
+		return fmt.Errorf("opening a pull request for the branch %s, which is pushed: %w", p.Head, err)
+	}
+	fmt.Fprintf(r.Out, "Opened %s\n", job.Printable(address))
+	return nil
+}
+
+// message is what the session is asked.
+func message(issue Issue) string {
+	return fmt.Sprintf("Build issue %d, and commit your work on the current branch.\n\n# %s\n\n%s\n", issue.Number, issue.Title, issue.Body)
+}
