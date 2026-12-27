@@ -41,6 +41,9 @@ type Systemd struct {
 	Hosts []string
 	// Refused, if set, is told once in each run of each host that was refused.
 	Refused func(proxy.Refusal)
+	// HandIn puts more files into the run's folder, if it is set. They have to be
+	// readable by all, and nobody else gets to the folder.
+	HandIn func(folder string) error
 }
 
 // hosts returns what a job unit of this kind can reach.
@@ -110,6 +113,11 @@ func (s Systemd) Run(ctx context.Context, kind Kind, run string, command []strin
 		case <-ended:
 			return 0, notConnected()
 		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if s.HandIn != nil {
+		if err := s.HandIn(folder); err != nil {
+			return 0, fmt.Errorf("filling the run's folder: %w", err)
 		}
 	}
 	way, err := openSocket(folder, proxyFile)

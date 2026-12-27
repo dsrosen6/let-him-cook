@@ -12,6 +12,8 @@ Its only way to the internet is a proxy in `cook`, which lets HTTPS through to t
 
 `cook apply`, run in a clone, reads the job files in the last commit under `.claude/let-him-cook/`, shows what changed since the approved copy, and updates that copy after a printed code is typed back.
 
+Inside, the program can also give a run a workspace: a copy of the repo at one commit, in the job unit. The session's commits come back to the runner's own clone as a git bundle, and changes that were never committed come as a separate commit that is never published. The runner never runs git in a workspace, because the git settings and hooks there belong to the session. No command uses this yet.
+
 ## Working on it
 
 | Command | What it does |
