@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,6 +29,17 @@ func TestMain(m *testing.M) {
 		jobunit.State = filepath.Join(dir, "state")
 	}
 	switch {
+	case name == "cook" && len(os.Args) > 2 && os.Args[2] == "pack" && os.Getenv("STANDIN_BUNDLE") != "":
+		copyOut(os.Stdout, os.Getenv("STANDIN_BUNDLE"))
+	case name == "cook" && len(os.Args) > 2 && os.Args[1] == "helper" && os.Getenv("STANDIN_MESSAGES") != "":
+		conn, err := net.Dial("unix", filepath.Join(os.Args[2], "socket"))
+		if err != nil {
+			panic(err)
+		}
+		copyOut(conn, os.Getenv("STANDIN_MESSAGES"))
+		conn.Close()
+	case name == "runner":
+		os.Exit(runWorkspaceStep(os.Args[1:]))
 	case name == "cook" && len(os.Args) > 1 && os.Args[1] == "attack" && os.Getenv("STANDIN_UNIT") == "holds":
 		var held []jobunit.Result
 		for _, attack := range jobunit.AttackNames() {
@@ -123,6 +138,16 @@ var standIns = map[string]func(args []string) int{
 			fmt.Printf("# %s\n%s", filepath.Join(jobunit.UnitFolder, args[1]), text)
 		case "start":
 			return startWithoutRestrictions(args[len(args)-1])
+		case "stop":
+			pid, err := os.ReadFile(server(args[1] + ".pid"))
+			if err != nil {
+				return 1
+			}
+			group, err := strconv.Atoi(string(pid))
+			if err != nil {
+				panic(err)
+			}
+			syscall.Kill(-group, syscall.SIGKILL)
 		}
 		return 0
 	},
@@ -154,13 +179,34 @@ func startWithoutRestrictions(unit string) int {
 		time.Sleep(10 * time.Millisecond)
 	}
 	cmd := exec.Command(filepath.Join(folder, "cook"), "helper", folder)
-	cmd.Dir = os.Getenv("STANDIN_SERVER")
-	cmd.Env = append(os.Environ(), "XDG_CACHE_HOME="+cmd.Dir)
+	cmd.Dir = server("workspaces/" + run)
+	if err := os.MkdirAll(cmd.Dir, 0o700); err != nil {
+		panic(err)
+	}
+	cmd.Env = append(os.Environ(), "HOME="+cmd.Dir, "XDG_CACHE_HOME="+cmd.Dir)
 	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
+	// As systemd does, end everything that the unit started when it ends.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		panic(err)
+	}
+	write(unit+".pid", strconv.Itoa(cmd.Process.Pid))
+	err := cmd.Wait()
+	syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	if err != nil {
 		return 1
 	}
 	return 0
+}
+
+func copyOut(out io.Writer, path string) {
+	file, err := os.Open(path)
+	if err != nil {
+		panic(err)
+	}
+	defer file.Close()
+	// The runner may hang up before the end.
+	_, _ = io.Copy(out, file)
 }
 
 func server(name string) string { return filepath.Join(os.Getenv("STANDIN_SERVER"), name) }

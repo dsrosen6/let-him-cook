@@ -445,3 +445,22 @@ func TestSystemdApply(t *testing.T) {
 		t.Errorf("the approved copy exists inside the unit: exit code %d\n%s", exit, out)
 	}
 }
+
+// The everyday tests of the workspace, through the real unit and as the real job
+// account. The colon is what only a real unit's name can have.
+func TestSystemdWorkspace(t *testing.T) {
+	installed(t)
+	for name, test := range map[string]func(*testing.T, testRun){
+		"work comes out":             testWorkComesOut,
+		"a killed session":           testKilledSession,
+		"planted hooks and settings": testPlantedTraps,
+	} {
+		t.Run(name, func(t *testing.T) {
+			run, err := jobunit.RunName("a-b", "repo.go", "build:issues", strings.ReplaceAll(name, " ", "-"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			test(t, newRun(t, t.TempDir(), run, func(s step) stepResult { return s.do(t.Context()) }))
+		})
+	}
+}

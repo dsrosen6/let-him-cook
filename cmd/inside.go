@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/dsrosen6/let-him-cook/jobunit"
+	"github.com/dsrosen6/let-him-cook/workspace"
 	"github.com/spf13/cobra"
 )
 
@@ -47,4 +48,38 @@ func newAttackCmd() *cobra.Command {
 			return json.MarshalWrite(cmd.OutOrStdout(), jobunit.Attack(cmd.Context(), targets))
 		},
 	}
+}
+
+func newWorkspaceCmd() *cobra.Command {
+	parent := &cobra.Command{
+		Use:    "workspace",
+		Short:  "Make, pack or clean the workspace, inside the job unit",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+	}
+	parent.AddCommand(
+		&cobra.Command{
+			Use:   "make COMMIT",
+			Short: "Create the workspace at a commit",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				return workspace.Make(cmd.Context(), args[0])
+			},
+		},
+		&cobra.Command{
+			Use:   "pack COMMIT",
+			Short: "Print a git bundle with what the workspace has since a commit",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				return workspace.Pack(cmd.Context(), args[0], cmd.OutOrStdout())
+			},
+		},
+		&cobra.Command{
+			Use:   "clean",
+			Short: "Delete everything in the folder it starts in",
+			Args:  cobra.NoArgs,
+			RunE:  func(*cobra.Command, []string) error { return workspace.Clean() },
+		},
+	)
+	return parent
 }
