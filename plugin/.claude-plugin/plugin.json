@@ -1,0 +1,12 @@
+{
+  "name": "let-him-cook",
+  "version": "0.1.0",
+  "description": "Builds ready issues on a schedule, on your own Linux server.",
+  "author": {
+    "name": "Danny Rosenthal",
+    "url": "https://github.com/dsrosen6"
+  },
+  "homepage": "https://github.com/dsrosen6/let-him-cook",
+  "repository": "https://github.com/dsrosen6/let-him-cook",
+  "license": "MIT"
+}

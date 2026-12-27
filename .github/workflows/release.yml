@@ -1,0 +1,100 @@
+name: Release
+
+# A version tag publishes. Started by hand, or by a pull request that changes how
+# releases are made, the same steps run up to a dry run.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/release.sh
+      - plugin/.claude-plugin/plugin.json
+
+permissions:
+  contents: read
+
+jobs:
+  # Everything CI runs, so a test added there also holds back a release.
+  tests:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build, if the tag matches the version
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: scripts/release.sh build ${TAG:+"$TAG"}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+
+  # Each download starts on its own kind of machine and says the right version.
+  start:
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, machine: ubuntu-latest }
+          - { arch: arm64, machine: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - env:
+          PROGRAM: dist/cook-linux-${{ matrix.arch }}
+        run: |
+          chmod +x "$PROGRAM"
+          "$PROGRAM" --version | tee version
+          test "$(cat version)" = "cook version $(jq -r .version plugin/.claude-plugin/plugin.json)"
+
+  dry-run:
+    if: github.event_name != 'push'
+    needs: [tests, build, start]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env: &identity
+      GIT_AUTHOR_NAME: github-actions[bot]
+      GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+      GIT_COMMITTER_NAME: github-actions[bot]
+      GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - run: scripts/release.sh dry-run
+
+  publish:
+    if: github.event_name == 'push'
+    needs: [tests, build, start]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env: *identity
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: scripts/release.sh publish "$TAG"

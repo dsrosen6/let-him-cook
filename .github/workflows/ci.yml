@@ -1,6 +1,10 @@
 name: CI
 
-on: push
+# The release workflow calls this one for a tag.
+on:
+  push:
+    branches: ["**"]
+  workflow_call:
 
 permissions:
   contents: read
@@ -22,6 +26,15 @@ jobs:
         run: |
           CGO_ENABLED=0 GOARCH=amd64 go build -o /dev/null .
           CGO_ENABLED=0 GOARCH=arm64 go build -o /dev/null .
+
+  plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Claude Code
+        run: curl -fsSL https://claude.ai/install.sh | bash
+      - run: ~/.local/bin/claude plugin validate --strict plugin
 
   # The real job unit. GitHub deletes this machine afterwards. It has to be
   # Ubuntu 26.04, because 24.04 has a systemd that cook refuses.
