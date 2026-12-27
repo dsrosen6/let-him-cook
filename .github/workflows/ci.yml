@@ -1,0 +1,40 @@
+name: CI
+
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  everyday:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Formatting
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - run: make vet
+      - run: make test
+      - name: Build for both kinds of server
+        run: |
+          CGO_ENABLED=0 GOARCH=amd64 go build -o /dev/null .
+          CGO_ENABLED=0 GOARCH=arm64 go build -o /dev/null .
+
+  # The real job unit. GitHub deletes this machine afterwards. It has to be
+  # Ubuntu 26.04, because 24.04 has a systemd that cook refuses.
+  systemd:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Attack the job unit
+        env:
+          CGO_ENABLED: "0"
+          COOK_THROWAWAY_MACHINE: "yes"
+        run: go test -tags systemd -run '^TestSystemd' -v .
