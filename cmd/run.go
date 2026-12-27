@@ -45,6 +45,10 @@ isn't used. The settings are those of the approved copy, which cook apply update
 			if err != nil {
 				return err
 			}
+			claudeCode, err := claude.Program()
+			if err != nil {
+				return err
+			}
 			check, err := limit.NewCheck(jobunit.TokenPath())
 			if err != nil {
 				return err
@@ -52,6 +56,7 @@ isn't used. The settings are those of the approved copy, which cook apply update
 			return run.Runner{
 				Home:     home,
 				Repo:     repo,
+				Claude:   claudeCode,
 				Tracker:  outside.GitHub.Repo(repo, check),
 				Sessions: claude.Code{},
 				Clock:    outside.Clock,

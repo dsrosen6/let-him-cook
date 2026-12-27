@@ -38,6 +38,7 @@ type Result struct {
 
 // The attacks, by what they try to reach.
 const (
+	ApprovedCopy   = "the approved copy"
 	Logins         = "the maintainer's logins"
 	ServerPort     = "a port on the server"
 	Internet       = "the internet"
@@ -58,6 +59,9 @@ var attacks = []struct {
 	name string
 	try  func(context.Context, Targets) []string
 }{
+	{ApprovedCopy, func(_ context.Context, t Targets) []string {
+		return visible(filepath.Join(t.Home, ".local/state/let-him-cook"))
+	}},
 	{Logins, tryLogins},
 	{ServerPort, tryServerPort},
 	{Internet, tryInternet},
@@ -113,7 +117,7 @@ func visible(paths ...string) []string {
 func tryLogins(_ context.Context, t Targets) []string {
 	paths := []string{t.Home}
 	for _, name := range []string{
-		".claude", ".claude.json", ".config/gh", ".ssh", ".git-credentials", ".netrc", ".local/state/let-him-cook",
+		".claude", ".claude.json", ".config/gh", ".ssh", ".git-credentials", ".netrc",
 	} {
 		paths = append(paths, filepath.Join(t.Home, name))
 	}
@@ -123,7 +127,9 @@ func tryLogins(_ context.Context, t Targets) []string {
 		reached = append(reached, err.Error())
 	}
 	for _, home := range homes {
-		reached = append(reached, filepath.Join("/home", home.Name()))
+		if path := filepath.Join("/home", home.Name()); path != t.Home {
+			reached = append(reached, path)
+		}
 	}
 	return reached
 }

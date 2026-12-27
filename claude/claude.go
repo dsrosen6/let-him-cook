@@ -7,11 +7,12 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"maps"
+	"os/exec"
 	"slices"
 	"strings"
 
 	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/jobunit"
 	"github.com/dsrosen6/let-him-cook/run"
 	"github.com/dsrosen6/let-him-cook/workspace"
 )
@@ -23,19 +24,24 @@ const (
 	shownEnd = 1000
 )
 
+// Program returns where Claude Code is on this server.
+func Program() (string, error) {
+	path, err := exec.LookPath(jobunit.Claude)
+	if err != nil {
+		return "", fmt.Errorf("looking for Claude Code: %w; install it with: curl -fsSL https://claude.ai/install.sh | bash", err)
+	}
+	return path, nil
+}
+
 // Code is Claude Code.
 type Code struct{}
 
 // Build starts a new session in the workspace and waits for its answer.
 func (Code) Build(ctx context.Context, s run.Session) (run.Answer, workspace.Work, error) {
-	command := []string{"env"}
-	for _, name := range slices.Sorted(maps.Keys(s.Env)) {
-		command = append(command, name+"="+s.Env[name])
-	}
 	// The kernel allows 128 KiB for one argument, and GitHub 65,536 characters for
 	// an issue. Only a very long issue in another alphabet doesn't fit.
-	command = append(command, "claude", "--print", "--output-format", "json",
-		"--model", s.Model.Name, "--effort", s.Model.Effort, s.Message)
+	command := []string{jobunit.Claude, "--print", "--output-format", "json",
+		"--model", s.Model.Name, "--effort", s.Model.Effort, s.Message}
 
 	var out output
 	exit, work, err := s.Workspace.Session(ctx, command, &out)

@@ -32,6 +32,10 @@ func TestMain(m *testing.M) {
 		jobunit.State = filepath.Join(dir, "state")
 		outside = cmd.Outside{GitHub: gitHubAt(os.Getenv("STANDIN_GITHUB")), Clock: setClock{filepath.Join(dir, "clock")}}
 	}
+	// With the real job units, only GitHub and the clock are made up.
+	if hub := os.Getenv("STANDIN_GITHUB"); hub != "" && os.Getenv("STANDIN_SERVER") == "" {
+		outside = cmd.Outside{GitHub: gitHubAt(hub), Clock: setClock{os.Getenv("STANDIN_CLOCK")}}
+	}
 	switch {
 	case name == "cook" && len(os.Args) > 2 && os.Args[2] == "pack" && os.Getenv("STANDIN_BUNDLE") != "":
 		copyOut(os.Stdout, os.Getenv("STANDIN_BUNDLE"))
