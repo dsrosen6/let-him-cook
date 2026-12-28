@@ -77,7 +77,7 @@ func TestSystemdRun(t *testing.T) {
 			contains(t, r.mustRun("", "12"), "Opened "+r.hub.url+"/owner/repo/pull/100")
 
 			pulls := r.hub.openPulls()
-			if len(pulls) != 1 || pulls[0].Body != "Closes #12\n" {
+			if len(pulls) != 1 || !strings.HasPrefix(pulls[0].Body, "Closes #12\n") {
 				t.Fatalf("the pull requests are %+v", pulls)
 			}
 			said := r.hub.git(r.hub.repo, "show", pulls[0].Head+":built.txt")

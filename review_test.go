@@ -58,6 +58,7 @@ func fakeReviewer(args []string) int {
 
 	review := map[string]any{"asked": []any{map[string]string{"point": "CSV", "where": "state:1"}}, "decisions": []any{}, "skipped": []any{}}
 	findings, earlier := []any{}, []any{}
+	decisions, skipped := []any{}, []string{}
 	script := strings.Split(os.Getenv("STANDIN_REVIEW"), ", ")
 	if turn <= len(script) && script[turn-1] != "" {
 		for i, word := range strings.Split(script[turn-1], " and ") {
@@ -76,6 +77,12 @@ func fakeReviewer(args []string) int {
 			case "unreadable":
 				answer(`{"findings":[]}`)
 				return 0
+			case "decides":
+				decisions = append(decisions, map[string]any{"text": problem})
+			case "skips":
+				skipped = append(skipped, problem)
+			case "misses":
+				review["asked"] = []any{map[string]string{"point": "CSV", "where": "state:1"}, map[string]string{"point": problem, "where": "missing"}}
 			case "crashes":
 				return 139
 			case "hangs":
@@ -85,11 +92,16 @@ func fakeReviewer(args []string) int {
 				if number == 0 {
 					panic("the fake reviewer can't do this: " + word)
 				}
+				if result == "moves" {
+					decisions = append(decisions, map[string]any{"text": problem, "choice": number})
+					continue
+				}
 				earlier = append(earlier, map[string]any{"number": number, "result": result, "note": "says review " + fmt.Sprint(turn)})
 			}
 		}
 	}
 	review["findings"], review["earlier"] = findings, earlier
+	review["decisions"], review["skipped"] = decisions, skipped
 	form, err := json.Marshal(review)
 	if err != nil {
 		panic(err)
@@ -195,9 +207,9 @@ func TestRunHasTheWorkReviewed(t *testing.T) {
 		{"the second review can be read", 1, "leaves good", "unreadable, minor", "build 1", then(built, "review of build 1", "full on build 1"),
 			[]string{"problem 1 of review 2"}, []string{"not reviewed"}},
 		{"no review can be read", 1, "leaves good", "unreadable, crashes, must fix", "build 1", then(built, "review of build 1", "full on build 1"),
-			[]string{"This was not reviewed"}, []string{"Unresolved"}},
+			[]string{"## Needs your decision\n\nThis was not reviewed", "Reviews: none"}, []string{"Unresolved"}},
 		{"no review of the fix can be read", 2, "leaves good, better", "must fix, crashes, crashes", "build 2", then(fixed, "review of build 2", "full on build 2"),
-			[]string{"The last changes were not reviewed", "problem 1 of review 1\nThe builder's answer: fixed"}, nil},
+			[]string{"## Needs your decision\n\nThe last changes were not reviewed", "Reviews: 1", "problem 1 of review 1\nThe builder's answer: fixed"}, nil},
 		{"only the last review can be read", 1, "leaves full, good", "crashes, crashes, minor", "build 2",
 			then(built, "review of build 1", "full on build 1", "full on base is good", "session, turn 2", "fast on build 2", "full on build 2", "review of build 2"),
 			[]string{"problem 1 of review 3"}, []string{"not reviewed"}},

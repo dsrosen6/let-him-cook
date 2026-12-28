@@ -360,7 +360,7 @@ func TestRunWithoutChecksSaysSo(t *testing.T) {
 	t.Parallel()
 	r := newChecked(t, nil, nil)
 	contains(t, r.mustRun("builds", "12"), "No checks ran")
-	contains(t, r.hub.openPulls()[0].Body, "Closes #12\n\nNo checks ran")
+	contains(t, r.hub.openPulls()[0].Body, "\n---\n", "\n- No checks ran")
 
 	r.wantOrder("review of build it")
 

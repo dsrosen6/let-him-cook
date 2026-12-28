@@ -112,6 +112,41 @@ type reviews struct {
 	numbered int    // findings so far
 	seen     string // the newest commit that was reviewed
 	missing  bool   // the review of the newest work can't be read
+
+	count   int      // reviews that could be read
+	asked   []Asked  // what the last of them says
+	raised  []string // decisions that reviewers added
+	moved   []string // choices that they made decisions of
+	skipped []string // steps that only they named
+}
+
+// merged returns the builder's answer with what the reviewers added to it. The next
+// reviewer sees it too, and so doesn't ask for the same again.
+func (r *reviews) merged(a Answer) Answer {
+	more := func(list, added []string) []string {
+		return slices.Concat(list, slices.DeleteFunc(slices.Clone(added), func(s string) bool { return slices.Contains(list, s) }))
+	}
+	a.Decisions = more(a.Decisions, r.raised)
+	a.Skipped = more(a.Skipped, r.skipped)
+	a.Choices = slices.DeleteFunc(slices.Clone(a.Choices), func(s string) bool { return slices.Contains(r.moved, s) })
+	return a
+}
+
+// notBuilt returns what is missing. When the builder names something, what else a
+// reviewer misses is among the findings. A later fix that nobody could review may
+// have added it, but an issue that stays open does less harm than one closed too
+// early.
+func (r *reviews) notBuilt(a Answer) []string {
+	if len(a.Missing) > 0 {
+		return a.Missing
+	}
+	var missing []string
+	for _, asked := range r.asked {
+		if strings.HasPrefix(strings.ToLower(strings.Trim(asked.Where, " `*")), "missing") {
+			missing = append(missing, asked.Point)
+		}
+	}
+	return missing
 }
 
 // rounds has the work reviewed, and sends it back while a finding has to be fixed
@@ -224,11 +259,12 @@ func (r *reviews) review(ctx context.Context, b built, passed []string) error {
 	// One part more than any run's own name has.
 	space.Run += "-review"
 	space.Start, space.Also = b.work.Commit, r.seen
+	answer := r.merged(b.answer)
 	s := Session{
 		Workspace: space,
 		Model:     r.job.Review,
 		Prompt:    prompt.Reviewer(repo, r.job, passed),
-		Message:   r.message(jobunit.Inside(space.Run), b.answer),
+		Message:   r.message(jobunit.Inside(space.Run), answer),
 		Files:     r.request.files,
 		USD:       r.job.SessionUSD,
 	}
@@ -240,7 +276,7 @@ func (r *reviews) review(ctx context.Context, b built, passed []string) error {
 		}
 		if failed == nil {
 			r.missing, r.seen = false, b.work.Commit
-			r.settle(review)
+			r.settle(review, answer)
 			return nil
 		}
 		fmt.Fprintf(runner.Out, "Review %d of 2 can't be used: %v\n", try, failed)
@@ -290,9 +326,18 @@ func (r *reviews) message(folder string, answer Answer) string {
 	return render(unused(render(""), rand.Text))
 }
 
-// settle takes over what a review says. A finding that it doesn't mention stays
-// open.
-func (r *reviews) settle(review Review) {
+// settle takes over what a review says about the answer that it was shown. A finding
+// that it doesn't mention stays open.
+func (r *reviews) settle(review Review, shown Answer) {
+	r.count++
+	r.asked = review.Asked
+	r.skipped = append(r.skipped, review.Skipped...)
+	for _, d := range review.Decisions {
+		r.raised = append(r.raised, d.Text)
+		if d.Choice >= 1 && d.Choice <= len(shown.Choices) {
+			r.moved = append(r.moved, shown.Choices[d.Choice-1])
+		}
+	}
 	for _, reply := range review.Earlier {
 		for i := range r.open {
 			if r.open[i].number == reply.Number {
@@ -323,38 +368,6 @@ func (r *reviews) listed() string {
 		texts = append(texts, fmt.Sprintf("Finding %d, %s, %s", f.number, f.Severity, f.text()))
 	}
 	return strings.Join(texts, "\n\n")
-}
-
-// body returns what the pull request says about the reviews, or nothing.
-func (r *reviews) body() string {
-	var b strings.Builder
-	if r.missing {
-		what := "This was not reviewed"
-		if r.seen != "" {
-			what = "The last changes were not reviewed"
-		}
-		fmt.Fprintf(&b, "\n%s, because no reviewer gave an answer that can be read.\n", what)
-	}
-	if len(r.open) == 0 {
-		return b.String()
-	}
-	b.WriteString("\n## Unresolved review findings\n")
-	order := map[Severity]int{MustFix: 0, Minor: 1}
-	inOrder := slices.SortedStableFunc(slices.Values(r.open), func(a, b finding) int {
-		return cmp.Compare(order[a.Severity], order[b.Severity])
-	})
-	for _, f := range inOrder {
-		name := map[Severity]string{MustFix: "Must fix", Minor: "Minor"}[f.Severity]
-		text := f.text()
-		// In a block of code, GitHub acts on no mention and no closing word that a
-		// session wrote.
-		fence := "```"
-		for strings.Contains(text, fence) {
-			fence += "`"
-		}
-		fmt.Fprintf(&b, "\n**%s:**\n\n%stext\n%s\n%s\n", name, fence, text, fence)
-	}
-	return b.String()
 }
 
 // text returns the answer the way the reviewer gets it. The choices have the numbers

@@ -36,8 +36,10 @@ type fakeGitHub struct {
 	issues    map[string]fakeIssue // by owner/repo#1
 	access    map[string]string    // of accounts to the repo
 	files     map[string]string    // attached, by the id in their address
-	asked     func()               // called before an issue is handed out, if it is set
-	looked    func(i *fakeIssue)   // called before the state of issue 12 is, if it is set
+	asked     func()               // called before an issue is handed out for the first time, if it is set
+	again     func()               // the same for each time after that
+	handedOut map[int]bool
+	looked    func(i *fakeIssue) // called before the state of issue 12 is, if it is set
 	pulls     []fakePull
 	forbidden []string
 	lacks     []string // permissions that the GitHub token doesn't have
@@ -76,6 +78,8 @@ type fakePull struct {
 	Head    string `json:"head"`
 	Base    string `json:"base"`
 	Address string `json:"html_url"`
+	Draft   bool   `json:"draft"`
+	labels  []string
 }
 
 // gitHubAt returns the addresses of a fake GitHub.
@@ -104,7 +108,7 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 	t.Helper()
 	dir := t.TempDir()
 	repo := filepath.Join(dir, "owner/repo.git")
-	g := &fakeGitHub{t: t, repo: repo, refused: filepath.Join(repo, "refuse"), issues: map[string]fakeIssue{}, files: map[string]string{},
+	g := &fakeGitHub{t: t, repo: repo, refused: filepath.Join(repo, "refuse"), issues: map[string]fakeIssue{}, files: map[string]string{}, handedOut: map[int]bool{},
 		access: map[string]string{"maintainer": "admin", "colleague": "write", "stranger": "read", "former": "none"}}
 	g.git("", "clone", "-q", "--bare", "--template=", clone, repo)
 	g.git(repo, "config", "http.receivepack", "true")
@@ -213,7 +217,7 @@ func (g *fakeGitHub) attach(files map[string]string) {
 	maps.Copy(g.files, files)
 }
 
-// whenAsked has f called before each issue is handed out.
+// whenAsked has f called before each issue is handed out for the first time.
 func (g *fakeGitHub) whenAsked(f func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

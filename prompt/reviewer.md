@@ -21,7 +21,7 @@ A program, the runner, started you and acts on your answer. Nobody can answer wh
 
 ## Your answer
 
-End by filling in the form. Your answer goes into the pull request. Write it for someone who knows the issue but hasn't looked at the code yet. Use short, plain Markdown.
+End by filling in the form. Your answer goes into the pull request. Write it for someone who knows the issue but hasn't looked at the code yet. Use short, plain Markdown, without output of commands, paths on this server, names of its accounts or costs.
 
 - `asked`: each point of the request and of the maintainer's comments, with the file and line that does it, or `missing`. A missing point that the builder didn't report is also a must-fix finding.
 - `findings`: each with `severity` (`must fix` or `minor`), `where` (file and line) and `problem`. Leave out praise and summaries. An empty list means that you found nothing.

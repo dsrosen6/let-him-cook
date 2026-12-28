@@ -56,15 +56,27 @@ func idOf(number int) int { return 7_000_000_000 + number }
 // handleHandover adds what the fake GitHub does with the state of issues. Its
 // answers have the shape that GitHub's had on 2026-12-27.
 func (g *fakeGitHub) handleHandover(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/user", func(w http.ResponseWriter, _ *http.Request) {
+		respond(w, http.StatusOK, map[string]any{"id": 4711, "login": "maintainer", "name": "The Maintainer"})
+	})
 	const path = "/api/repos/owner/repo/issues/{number}"
 	// with calls f with an issue that exists, and stores what f changes.
 	with := func(f func(w http.ResponseWriter, r *http.Request, number int, issue *fakeIssue)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet && g.refuses(w, "Issues") {
+				return
+			}
 			g.mu.Lock()
 			defer g.mu.Unlock()
 			number, _ := strconv.Atoi(r.PathValue("number"))
 			name := fmt.Sprintf("owner/repo#%d", number)
 			issue, ok := g.issues[name]
+			if i := number - 100; !ok && i >= 0 && i < len(g.pulls) {
+				pull := fakeIssue{title: "PR ", labels: g.pulls[i].labels}
+				f(w, r, number, &pull)
+				g.pulls[i].labels = pull.labels
+				return
+			}
 			if !ok {
 				respond(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
 				return
@@ -410,12 +422,11 @@ func TestOnlyAFixIsDroppedInAFixRound(t *testing.T) {
 			contains(t, r.handedOver(r.mustFail("leaves full, "+ends)), says, addReady)
 
 			r = newReviewed(t, 1, "must fix")
-			before := r.hub.issue().labels
 			contains(t, r.mustRun("leaves good, "+ends, "12"), "The fix is dropped")
 			if got := r.hub.git(r.hub.repo, "log", "-1", "--format=%s", r.hub.openPulls()[0].Head); got != "build 1" {
 				t.Errorf("the pull request ends with %q", got)
 			}
-			if got := r.hub.issue(); !slices.Equal(got.labels, before) || len(got.blockedBy) > 0 {
+			if got := r.hub.issue(); !slices.Equal(got.labels, []string{"bug"}) || len(got.blockedBy) > 0 {
 				t.Errorf("the issue has the labels %q and is blocked by %v", got.labels, got.blockedBy)
 			}
 			if got := r.hub.commentsOn(12); len(got) > 0 {
