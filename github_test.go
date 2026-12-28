@@ -36,7 +36,9 @@ type fakeGitHub struct {
 	issues    map[string]fakeIssue // by owner/repo#1
 	access    map[string]string    // of accounts to the repo
 	files     map[string]string    // attached, by the id in their address
-	asked     func()               // called before an issue is handed out, if it is set
+	asked     func()               // called before an issue is handed out for the first time, if it is set
+	again     func()               // the same for each time after that
+	handedOut map[int]bool
 	pulls     []fakePull
 	forbidden []string
 	lacks     []string // permissions that the GitHub token doesn't have
@@ -52,6 +54,7 @@ type fakeIssue struct {
 	fakeText
 	renamedBy []string
 	parent    string // such as owner/repo#3
+	labels    []string
 	comments  []fakeText
 }
 
@@ -71,6 +74,8 @@ type fakePull struct {
 	Head    string `json:"head"`
 	Base    string `json:"base"`
 	Address string `json:"html_url"`
+	Draft   bool   `json:"draft"`
+	labels  []string
 }
 
 // gitHubAt returns the addresses of a fake GitHub.
@@ -99,7 +104,7 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 	t.Helper()
 	dir := t.TempDir()
 	repo := filepath.Join(dir, "owner/repo.git")
-	g := &fakeGitHub{t: t, repo: repo, refused: filepath.Join(repo, "refuse"), issues: map[string]fakeIssue{}, files: map[string]string{},
+	g := &fakeGitHub{t: t, repo: repo, refused: filepath.Join(repo, "refuse"), issues: map[string]fakeIssue{}, files: map[string]string{}, handedOut: map[int]bool{},
 		access: map[string]string{"maintainer": "admin", "colleague": "write", "stranger": "read", "former": "none"}}
 	g.git("", "clone", "-q", "--bare", "--template=", clone, repo)
 	g.git(repo, "config", "http.receivepack", "true")
@@ -131,6 +136,7 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 	mux.HandleFunc("POST /api/repos/owner/repo/git/refs", g.empty("Contents"))
 	mux.HandleFunc("POST /api/repos/owner/repo/issues", g.empty("Issues"))
 	mux.HandleFunc("PUT /api/repos/owner/repo/contents/.github/workflows/{name}", g.empty("Workflows"))
+	g.handleLabels(mux)
 	mux.HandleFunc("/", g.unknown)
 	server := httptest.NewServer(g.signedIn(mux))
 	g.url = server.URL
@@ -190,7 +196,7 @@ func (g *fakeGitHub) commentsOn(number int) []string {
 func (g *fakeGitHub) addIssue(number int, title, body string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.issues[fmt.Sprintf("owner/repo#%d", number)] = fakeIssue{title: title, fakeText: fakeText{body: body}}
+	g.issues[fmt.Sprintf("owner/repo#%d", number)] = fakeIssue{title: title, fakeText: fakeText{body: body}, labels: []string{"bug", "Ready-for-agent"}}
 }
 
 // set adds issues, or replaces them, by names such as owner/repo#12.
@@ -207,7 +213,7 @@ func (g *fakeGitHub) attach(files map[string]string) {
 	maps.Copy(g.files, files)
 }
 
-// whenAsked has f called before each issue is handed out.
+// whenAsked has f called before each issue is handed out for the first time.
 func (g *fakeGitHub) whenAsked(f func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

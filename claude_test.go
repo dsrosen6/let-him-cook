@@ -134,6 +134,21 @@ func fakeClaude(args []string) int {
 	case "builds":
 		commit()
 		answer(built)
+	case "says":
+		put("built.txt", "built\n", os.Getenv("STANDIN_MESSAGE"))
+		answer(readServer("answer"))
+	case "builds a merge":
+		for _, variable := range []string{"GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"} {
+			if err := os.Setenv(variable, "2026-12-01T10:00:00+02:00"); err != nil {
+				panic(err)
+			}
+		}
+		put("a.txt", "a\n", "one side")
+		fakeClaudeGit("checkout", "-q", "-b", "other", "HEAD^")
+		put("b.txt", "b\n", "the other side")
+		fakeClaudeGit("merge", "-q", "--no-edit", "work")
+		put("c.txt", "c\n", "after the merge")
+		answer(built)
 	case "builds and leaves a change":
 		commit()
 		if err := os.WriteFile("notes.txt", []byte("not finished\n"), 0o644); err != nil {

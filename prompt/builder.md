@@ -28,7 +28,7 @@ A program, the runner, started you and takes over when you stop. Nobody can answ
 
 ## Your answer
 
-End by filling in the form. Your answer goes into the pull request. Write it for someone who knows the issue but hasn't looked at the code yet. Use short, plain Markdown.
+End by filling in the form. Your answer goes into the pull request. Write it for someone who knows the issue but hasn't looked at the code yet. Use short, plain Markdown, without output of commands, paths on this server, names of its accounts or costs.
 
 - `outcome`:
   - `built`: the work is committed. When you continue a pull request, it can also mean that nothing in the code needed changing.

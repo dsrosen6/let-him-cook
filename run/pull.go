@@ -1,0 +1,225 @@
+package run
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/jobunit"
+	"github.com/dsrosen6/let-him-cook/prompt"
+)
+
+const (
+	// GitHub takes 65536 characters of text and 256 of title.
+	maxBody  = 65_000
+	maxTitle = 240
+	// leastShown is how short a session's texts are cut before the run gives up on
+	// making them fit.
+	leastShown = 100
+)
+
+// pullText is what a pull request says. The texts of sessions are as they wrote them.
+type pullText struct {
+	issue       int
+	answer      Answer
+	missing     []string
+	notReviewed string // why, if the newest work wasn't
+	open        []finding
+	notes       []string // the runner's own, below the line
+}
+
+// pullText puts together what the sessions said about the work.
+func (r *reviews) pullText(a Answer, changed bool) pullText {
+	repo, reviewed := r.checks.repo, "none that can be read"
+	if r.count > 0 {
+		reviewed = strconv.Itoa(r.count)
+	}
+	model := func(m job.Model) string { return fmt.Sprintf("%s (%s)", prompt.Code(m.Name), m.Effort) }
+	p := pullText{
+		issue: r.request.issue.Number, answer: r.merged(a), missing: r.notBuilt(a), open: r.open,
+		notes: []string{
+			fmt.Sprintf("Built with %s, reviewed with %s", model(r.job.Build), model(r.job.Review)),
+			"Reviews: " + reviewed,
+		},
+	}
+	if r.missing {
+		p.notReviewed = "This was not reviewed"
+		if r.seen != "" {
+			p.notReviewed = "The last changes were not reviewed"
+		}
+		p.notReviewed += ", because no reviewer gave an answer that can be read."
+	}
+	var passed []string
+	for _, command := range slices.Concat(repo.Checks, repo.FullChecks) {
+		first, rest, _ := strings.Cut(strings.TrimSpace(command), "\n")
+		if rest != "" {
+			first += " …"
+		}
+		passed = append(passed, prompt.Code(first))
+	}
+	if len(passed) > 0 {
+		p.notes = append(p.notes, "Checks that passed: "+strings.Join(passed, ", "))
+	} else {
+		p.notes = append(p.notes, noChecks)
+	}
+	if changed {
+		p.notes = append(p.notes, "The issue changed after the build started. This was built from the text before that.")
+	}
+	return p
+}
+
+const noChecks = "No checks ran, because the job has none."
+
+// render writes the text, with each part from a session cut to so many bytes.
+func (p pullText) render(most int) string {
+	var b strings.Builder
+	say := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
+	// The lines after the first are indented, so that they stay in the item.
+	item := func(text string) string {
+		return indented(shortened(strings.TrimSpace(text), most))
+	}
+	list := func(items []string) {
+		for _, text := range items {
+			say("- %s\n", item(text))
+		}
+	}
+
+	if p.notReviewed != "" || len(p.missing)+len(p.answer.Decisions) > 0 {
+		say("## Needs your decision\n\n")
+	}
+	if p.notReviewed != "" {
+		say("%s\n\n", p.notReviewed)
+	}
+	if len(p.missing) > 0 {
+		say("Not everything was built, so merging this leaves the issue open. Missing:\n\n")
+		list(p.missing)
+		say("\n")
+	}
+	if len(p.answer.Decisions) > 0 {
+		if len(p.missing) > 0 {
+			say("To decide:\n\n") // or the two lists would be one
+		}
+		for i, text := range p.answer.Decisions {
+			// GitHub would number a numbered list again once one is gone.
+			say("- **%d.** %s\n", i+1, item(text))
+		}
+		say("\n")
+	}
+	if len(p.answer.Choices) > 0 {
+		say("## Choices made\n\n")
+		list(p.answer.Choices)
+		say("\n")
+	}
+	if len(p.open) > 0 {
+		say("## Unresolved review findings\n\n")
+	}
+	order := map[Severity]int{MustFix: 0, Minor: 1}
+	for _, f := range slices.SortedStableFunc(slices.Values(p.open), func(a, b finding) int {
+		return cmp.Compare(order[a.Severity], order[b.Severity])
+	}) {
+		name := map[Severity]string{MustFix: "Must fix", Minor: "Minor"}[f.Severity]
+		say("**%s:**\n\n%s\n\n", name, fenced(shortened(f.text(), most)))
+	}
+	if try := strings.TrimSpace(p.answer.HowToTry); try != "" {
+		say("## How to try it\n\n%s\n\n", contained(shortened(try, most)))
+	}
+	say("---\n\n")
+	for _, note := range p.notes {
+		say("- %s\n", note)
+	}
+	if len(p.answer.Skipped) > 0 {
+		say("- Steps that the repo's docs ask for and this job skipped:\n")
+		for _, text := range p.answer.Skipped {
+			say("  - %s\n", indented(item(text)))
+		}
+	}
+	return b.String()
+}
+
+var lineBreak = regexp.MustCompile(`\n([^\n])`)
+
+// indented moves all lines but the first to the right.
+func indented(text string) string { return lineBreak.ReplaceAllString(text, "\n  $1") }
+
+// body returns the text of the pull request, and the same with nothing cut. Only
+// the runner writes the first line and the tag under it.
+func (r Runner) body(p pullText, run string) (body, whole string, err error) {
+	word := "Closes"
+	if len(p.missing) > 0 {
+		word = "Part of"
+	}
+	top := fmt.Sprintf("%s #%d\n\n%s\n\n", word, p.issue, builtForTag(p.issue))
+	whole = r.withoutPaths(p.render(math.MaxInt), run)
+	for most := maxBody; most >= leastShown; most /= 2 {
+		body := top + harmless(r.withoutPaths(p.render(most), run))
+		if len(body) <= maxBody {
+			return body, whole, nil
+		}
+	}
+	return "", whole, errors.New("the sessions said far more than fits into a pull request")
+}
+
+// withoutPaths takes out where things are on the server, as far as the runner knows
+// it. A session can quote where it worked.
+func (r Runner) withoutPaths(text, run string) string {
+	return strings.NewReplacer("/workspace/repo/", "", jobunit.Inside(run)+"/", "", r.Home+"/", "~/", r.Home, "~").Replace(text)
+}
+
+func builtForTag(issue int) string { return fmt.Sprintf("%s issue %d -->", hiddenTag, issue) }
+
+var builtFor = regexp.MustCompile(`^[^\n]*\n\s*` + hiddenTag + ` issue (\d+) -->`)
+
+// BuiltFor returns the issue that the runner opened a pull request for, or 0 when it
+// isn't one of the runner's. Anyone can write the tag, so it counts only under the
+// first line, from the maintainer's account, and with the branch in the repo itself.
+func BuiltFor(body string, author Account, headRepo, repo string) int {
+	found := builtFor.FindStringSubmatch(body)
+	if found == nil || !author.Own || !strings.EqualFold(headRepo, repo) {
+		return 0
+	}
+	number, err := strconv.Atoi(found[1])
+	if err != nil {
+		return 0
+	}
+	return number
+}
+
+var (
+	signedOff    = regexp.MustCompile(`(?mi)^signed-off-by:.*$`)
+	withClaude   = regexp.MustCompile(`(?mi)^co-authored-by:.*<noreply@anthropic\.com>\s*$`)
+	onlyTrailers = regexp.MustCompile(`^(?:[A-Za-z0-9-]+: .*(?:\n|$))+$`)
+)
+
+// commitMessage returns a session's commit message as it is published, with Claude
+// as co-author. Git signs off with the job account's automatic name, which holds
+// the server's host name, so the maintainer's takes its place.
+func (r Runner) commitMessage(message, run, maintainer string) string {
+	message = plain(r.withoutPaths(strings.TrimSpace(message), run))
+	message = signedOff.ReplaceAllLiteralString(message, "Signed-off-by: "+maintainer)
+	if withClaude.MatchString(message) {
+		return message + "\n"
+	}
+	gap := "\n\n"
+	if before, last, found := strings.CutLast(message, "\n\n"); found && before != "" && onlyTrailers.MatchString(last) {
+		gap = "\n"
+	}
+	return message + gap + "Co-Authored-By: Claude <noreply@anthropic.com>\n"
+}
+
+// changed says whether an issue has another text or other comments that count than
+// the copy that the run started with.
+func (r Runner) changed(ctx context.Context, was part) (bool, error) {
+	now, err := reader{r.Tracker, map[string]bool{}}.part(ctx, was.Ref)
+	if err != nil {
+		return false, fmt.Errorf("looking whether issue %d changed: %w", was.Number, err)
+	}
+	same := func(a, b Text) bool { return a.Body == b.Body }
+	return now.Title != was.Title || !slices.EqualFunc(now.texts(), was.texts(), same), nil
+}

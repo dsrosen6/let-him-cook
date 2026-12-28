@@ -673,7 +673,8 @@ func (r runnable) runAtOnce(claude string, issues ...int) {
 	runs.Wait()
 	var closes []string
 	for _, p := range r.hub.openPulls() {
-		closes = append(closes, strings.TrimSpace(p.Body))
+		first, _, _ := strings.Cut(p.Body, "\n")
+		closes = append(closes, first)
 	}
 	for _, issue := range issues {
 		if !slices.Contains(closes, fmt.Sprintf("Closes #%d", issue)) {

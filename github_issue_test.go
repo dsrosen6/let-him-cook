@@ -41,6 +41,10 @@ func (g *fakeGitHub) queryIssue(w http.ResponseWriter, r *http.Request) {
 	v := asked.Variables
 	g.mu.Lock()
 	before := g.asked
+	if g.handedOut[v.Number] {
+		before = g.again
+	}
+	g.handedOut[v.Number] = true
 	g.mu.Unlock()
 	if before != nil {
 		before()

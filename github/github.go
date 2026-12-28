@@ -5,6 +5,7 @@ package github
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -62,8 +63,8 @@ func (s Server) Repo(name string, check *limit.Check, tokenFile string) Repo {
 
 var client = &http.Client{Timeout: time.Minute}
 
-// OpenPullRequest opens a pull request and returns its address.
-func (r Repo) OpenPullRequest(ctx context.Context, p run.PullRequest) (string, error) {
+// OpenPullRequest opens a pull request, which isn't a draft.
+func (r Repo) OpenPullRequest(ctx context.Context, p run.PullRequest) (run.Opened, error) {
 	send := struct {
 		Title string `json:"title"`
 		Body  string `json:"body"`
@@ -71,12 +72,30 @@ func (r Repo) OpenPullRequest(ctx context.Context, p run.PullRequest) (string, e
 		Base  string `json:"base"`
 	}(p)
 	var opened struct {
+		Number  int    `json:"number"`
 		Address string `json:"html_url"`
 	}
 	if err := r.call(ctx, http.MethodPost, "/pulls", send, &opened); err != nil {
-		return "", err
+		return run.Opened{}, err
 	}
-	return opened.Address, nil
+	return run.Opened(opened), nil
+}
+
+// Maintainer returns the name of the token's account, and the address that GitHub
+// gives it for commits. That one belongs to the account and shows no real one.
+func (r Repo) Maintainer(ctx context.Context) (workspace.Author, error) {
+	var user struct {
+		ID    int64  `json:"id"`
+		Login string `json:"login"`
+		Name  string `json:"name"` // empty when the account has none
+	}
+	if err := r.request(ctx, http.MethodGet, r.server.API+"/user", nil, &user); err != nil {
+		return workspace.Author{}, err
+	}
+	return workspace.Author{
+		Name:  cmp.Or(user.Name, user.Login),
+		Email: fmt.Sprintf("%d+%s@users.noreply.github.com", user.ID, user.Login),
+	}, nil
 }
 
 // Comment adds a comment to an issue or a pull request.

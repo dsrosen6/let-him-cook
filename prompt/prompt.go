@@ -137,6 +137,9 @@ func fill(text string, namesAndValues ...string) string {
 	return strings.NewReplacer(namesAndValues...).Replace(text)
 }
 
+// Code writes a command or a name as code in Markdown.
+func Code(item string) string { return code([]string{item}) }
+
 // code writes commands or paths as a list in Markdown.
 func code(items []string) string {
 	quoted := make([]string, len(items))

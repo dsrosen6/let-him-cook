@@ -32,15 +32,26 @@ type Tracker interface {
 	Fetch(ctx context.Context, clone, branch string) (commit string, err error)
 	// Push makes a new branch that ends at a commit of the clone.
 	Push(ctx context.Context, p limit.Push) error
-	// OpenPullRequest returns the address of the new pull request.
-	OpenPullRequest(ctx context.Context, p PullRequest) (address string, err error)
+	OpenPullRequest(ctx context.Context, p PullRequest) (Opened, error)
 	// Comment adds a comment to an issue or a pull request.
 	Comment(ctx context.Context, number int, text string) error
+	AddLabel(ctx context.Context, number int, name string) error
+	// RemoveLabel does nothing when the issue doesn't have the label.
+	RemoveLabel(ctx context.Context, number int, name string) error
+	// Maintainer returns the name and address that the maintainer's commits can have
+	// in public.
+	Maintainer(ctx context.Context) (workspace.Author, error)
 }
 
 // PullRequest asks to merge the branch Head into the branch Base.
 type PullRequest struct {
 	Title, Body, Head, Base string
+}
+
+// Opened is a new pull request.
+type Opened struct {
+	Number  int
+	Address string
 }
 
 // Sessions has Claude Code work in a workspace.
@@ -148,6 +159,10 @@ func (r Runner) Build(ctx context.Context, number int) error {
 	if err != nil {
 		return err
 	}
+	maintainer, err := r.Tracker.Maintainer(ctx)
+	if err != nil {
+		return fmt.Errorf("asking whose commits the work will be: %w", err)
+	}
 	fmt.Fprintf(r.Out, "Building issue %d of %s: %s\n", number, r.Repo, job.Printable(request.issue.Title))
 
 	space, err := r.workspace(ctx, repo, theJob.Name, id)
@@ -184,19 +199,10 @@ func (r Runner) Build(ctx context.Context, number int) error {
 	// The work is in the runner's clone by now, whatever became of the session.
 	deleteErr := space.Delete(context.WithoutCancel(ctx))
 	if err == nil {
-		body := fmt.Sprintf("Closes #%d\n", number)
 		if len(repo.Checks)+len(repo.FullChecks) == 0 {
-			const none = "No checks ran, because the job has none."
-			fmt.Fprintln(r.Out, none)
-			body += "\n" + none + "\n"
+			fmt.Fprintln(r.Out, noChecks)
 		}
-		body += reviews.body()
-		err = r.publish(ctx, space, work, PullRequest{
-			Title: answer.Title,
-			Body:  body,
-			Head:  "let-him-cook/" + id,
-			Base:  repo.Base,
-		}, theJob.Lift)
+		err = r.publish(ctx, reviews, built{answer, work}, maintainer, "let-him-cook/"+id)
 	}
 	if refusal, ok := errors.AsType[limit.Refusal](err); ok {
 		if commentErr := r.Tracker.Comment(ctx, number, refusedTag+"\n"+refusal.Comment()); commentErr != nil {
@@ -337,22 +343,54 @@ func usable(ctx context.Context, space workspace.Workspace, answer Answer, work 
 	return nil
 }
 
-// publish pushes finished work and opens the pull request.
-func (r Runner) publish(ctx context.Context, space workspace.Workspace, work workspace.Work, p PullRequest, lift []string) error {
+// publish pushes finished work to a new branch and opens the pull request. After
+// that the issue waits for nobody, and the pull request for a person.
+func (r Runner) publish(ctx context.Context, reviews *reviews, b built, maintainer workspace.Author, branch string) error {
+	space, repo, issue := reviews.checks.space, reviews.checks.repo, reviews.request.issue
+	changed, err := r.changed(ctx, issue)
+	if err != nil {
+		return err
+	}
+	body, whole, err := r.body(reviews.pullText(b.answer, changed), space.Run)
+	if err != nil {
+		return err
+	}
+	commit, err := space.WriteAs(ctx, b.work.Commit, maintainer, func(message string) string {
+		return r.commitMessage(message, space.Run, fmt.Sprintf("%s <%s>", maintainer.Name, maintainer.Email))
+	})
+	if err != nil {
+		return fmt.Errorf("making the commits the maintainer's: %w", err)
+	}
+	p := PullRequest{
+		Title: shortened(plain(r.withoutPaths(b.answer.Title, space.Run)), maxTitle),
+		Body:  body,
+		Head:  branch,
+		Base:  repo.Base,
+	}
 	if err := r.Tracker.Push(ctx, limit.Push{
 		Clone:  space.Clone,
-		Commit: work.Commit,
+		Commit: commit,
 		Branch: p.Head,
 		Base:   p.Base,
-		Lift:   lift,
-		Texts:  []string{p.Title, p.Body},
+		Lift:   reviews.job.Lift,
+		// A token that was cut in half wouldn't be found in the other two.
+		Texts: []string{p.Title, p.Body, b.answer.Title, whole},
 	}); err != nil {
 		return fmt.Errorf("pushing the branch %s, so no pull request was opened: %w", p.Head, err)
 	}
-	address, err := r.Tracker.OpenPullRequest(ctx, p)
+	opened, err := r.Tracker.OpenPullRequest(ctx, p)
 	if err != nil {
 		return fmt.Errorf("opening a pull request for the branch %s, which is pushed: %w", p.Head, err)
 	}
-	fmt.Fprintf(r.Out, "Opened %s\n", job.Printable(address))
+	fmt.Fprintf(r.Out, "Opened %s\n", job.Printable(opened.Address))
+	// Ctrl-C now would leave the issue ready to be built again.
+	ctx = context.WithoutCancel(ctx)
+	if err := errors.Join(
+		r.Tracker.AddLabel(ctx, opened.Number, repo.Labels.Waiting),
+		r.Tracker.RemoveLabel(ctx, issue.Number, repo.Labels.Ready),
+		r.Tracker.RemoveLabel(ctx, issue.Number, repo.Labels.InProgress),
+	); err != nil {
+		return fmt.Errorf("the pull request is open, but its labels or those of issue %d aren't right: %w", issue.Number, err)
+	}
 	return nil
 }

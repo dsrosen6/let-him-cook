@@ -31,6 +31,21 @@ The repo's `checks` decide whether that goes on. They run on the base branch bef
 
 Once `checks` pass, a new session reviews the change, with the model and effort of `review`. It gets the same copy of the issue and the builder's answer, but not the builder's conversation, and works in a copy that is thrown away. It answers with the form in `prompt/reviewer.schema.json`, where each finding is `must fix` or `minor`. While a must-fix finding is open and `fix_rounds` has one left, the findings go back to the builder's session, which marks each as fixed, rejected or left. Then `checks` and another new reviewer follow. A fix that changes nothing ends this. One that never passes `checks` is dropped, and the last version that passed goes on. A repair for `full_checks` also gets a new reviewer, but no fix round after it. Findings that stay open are listed in the pull request. When two reviewers in a row leave no answer that can be read, the run goes on, and the pull request says that this wasn't reviewed.
 
+The pull request starts with what a person has to decide, and leaves out what is empty:
+
+| Part | What is in it |
+|---|---|
+| First line | `Closes #12`, or `Part of #12` when the builder or the last reviewer says that something is missing |
+| Needs your decision | That the work wasn't reviewed, what is missing, and the numbered decisions. "Yes" to one keeps what was built. |
+| Choices made | Small choices of the builder's. One that a reviewer calls a decision moves up. |
+| Unresolved review findings | Those that must be fixed first |
+| How to try it | From a checkout of the branch |
+| Below the line | The models, the number of reviews, the checks that passed, a note when the issue's title, text or comments changed since the run started, and steps that the repo's docs ask for and the job skipped |
+
+It gets the label `waiting`, and `ready` and `in_progress` come off the issue. The commits are made again before they are pushed: they are by the maintainer, with Claude as co-author, and hold nothing of the job account. The name is that of the GitHub token's account, and the address is the one that GitHub gives it for commits (`@users.noreply.github.com`).
+
+Mentions, closing words and HTML in a session's text do nothing on GitHub, also in the title and in commit messages. The runner takes the home folder and the workspace's path out of these texts. It can't recognize other output or names from the server there, so the prompts ask sessions to leave them out. Texts that are too long for GitHub are cut.
+
 Before anything goes to GitHub, the runner looks for the Claude token in it: in every commit with its message, and in every text. It also refuses a change to the job's own files, and one to `.github/workflows` unless the approved copy has `lift = ["ci-workflows"]`. This counts for every commit, so a change that a later commit undoes is refused too. If anything is found, nothing is published, the work stays on the server, and the issue gets a fixed comment that says why. This finds the token only as it is written, not a disguised copy, and it doesn't see what a session sends straight to an allowed host.
 
 The session is Claude Code with the model and effort of `build`. It gets the builder's text from `prompt/builder.md`, which ends with the job's `instructions.md`, and has to answer with the form in `prompt/builder.schema.json`. Inside the job unit it may use every tool without asking, because the unit is what holds it back. `cook` goes by the answer and the commits, not by the exit code. A session that crashes, leaves no readable answer, says that it built something without a commit, or reaches the time or the cost in `session_limit` fails, and a run gets one more try after its first failure. That one starts from the base branch again, and what the first try made is kept on the server. Only a session that was repairing a failed check or fixing findings goes on where it was.
@@ -39,7 +54,7 @@ When the version of Claude Code on the server isn't the one that last worked, `c
 
 The copy of the issue holds only text that somebody with write access stands behind. The issue's own title and text are always in it, because a person chose it to be built. Around it come the comments, the parent issue and the issues it mentions, as far as everyone who wrote or edited them is a person with write access to the repo and not a bot. HTML comments are removed from all of it, because GitHub doesn't show them to whoever reads the page. The session is told what was left out or removed. It gets images as files, and the tags around the copied text have names that no text can know in advance.
 
-Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake GitHub and an imitation of the Claude API, and commits still carry the job account's automatic name and address, which include the server's host name.
+Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake GitHub and an imitation of the Claude API.
 
 ## Working on it
 

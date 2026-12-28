@@ -38,9 +38,17 @@ func (t tracker) Fetch(ctx context.Context, clone, branch string) (string, error
 
 func (t tracker) Push(context.Context, limit.Push) error { return nil }
 
-func (t tracker) OpenPullRequest(_ context.Context, p run.PullRequest) (string, error) {
+func (t tracker) OpenPullRequest(_ context.Context, p run.PullRequest) (run.Opened, error) {
 	path := filepath.Join(t.folder, "pull-request.md")
-	return path, os.WriteFile(path, fmt.Appendf(nil, "# %s\n\n%s", p.Title, p.Body), 0o600)
+	return run.Opened{Address: path}, os.WriteFile(path, fmt.Appendf(nil, "# %s\n\n%s", p.Title, p.Body), 0o600)
 }
 
 func (t tracker) Comment(context.Context, int, string) error { return nil }
+
+func (t tracker) AddLabel(context.Context, int, string) error { return nil }
+
+func (t tracker) RemoveLabel(context.Context, int, string) error { return nil }
+
+func (t tracker) Maintainer(context.Context) (workspace.Author, error) {
+	return workspace.Author{Name: "Maintainer", Email: "maintainer@example.com"}, nil
+}
