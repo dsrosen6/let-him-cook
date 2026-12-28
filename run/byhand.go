@@ -112,23 +112,29 @@ func (r Runner) ByHand(ctx context.Context, number int, in io.Reader) error {
 func (s Standing) doubts(number int, repo string) string {
 	var why []string
 	if len(s.BlockedBy) > 0 {
-		var names []string
-		for _, ref := range s.BlockedBy {
-			name := ref.String()
-			if strings.EqualFold(ref.Repo, repo) {
-				name = fmt.Sprintf("#%d", ref.Number)
-			}
-			names = append(names, name)
+		verb := "is"
+		if len(s.BlockedBy) > 1 {
+			verb = "are"
 		}
-		why = append(why, fmt.Sprintf("Issue %d is blocked by %s, which is still open.", number, strings.Join(names, ", ")))
-		if len(names) > 1 {
-			why[0] = fmt.Sprintf("Issue %d is blocked by %s, which are still open.", number, strings.Join(names, ", "))
-		}
+		why = append(why, fmt.Sprintf("Issue %d is blocked by %s, which %s still open.", number, s.blockers(repo), verb))
 	}
 	if s.SubIssues > 0 {
 		why = append(why, fmt.Sprintf("Issue %d is split into sub-issues (%d), so it may be too big for one run.", number, s.SubIssues))
 	}
 	return strings.Join(why, "\n")
+}
+
+// blockers names the open issues that this one waits for, those of the repo by number.
+func (s Standing) blockers(repo string) string {
+	var names []string
+	for _, ref := range s.BlockedBy {
+		name := ref.String()
+		if strings.EqualFold(ref.Repo, repo) {
+			name = fmt.Sprintf("#%d", ref.Number)
+		}
+		names = append(names, name)
+	}
+	return strings.Join(names, ", ")
 }
 
 // confirm returns nil after a yes.

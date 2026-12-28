@@ -35,6 +35,13 @@ The run goes on in the background, and the terminal only follows it: Ctrl-C or c
 
 `cook run 12` refuses an issue that is closed, is being built, or has an open pull request that would close it or that the runner opened for it. It asks before it builds one that is blocked by an open issue or split into sub-issues.
 
+`cook run` without a number shows which issue would be picked next, and gives one reason and the smallest fix for every other ready one. It starts nothing and changes nothing on GitHub. The schedule, which doesn't exist yet, will make the same choice. An issue counts as ready when the account that last added `ready` is a person with write access. The lowest number goes first, and these are passed over:
+
+- one that a run has already, or that has an open pull request which would close it or which the runner opened for it
+- one that is blocked by an open issue, split into sub-issues, or assigned to anyone
+- one whose title or text was edited after `ready` was added, by anyone but a person with write access. `cook run` only says so. A scheduled start will take `ready` off, add `waiting` and comment with who edited it and when. Adding `ready` again accepts the new text.
+- every issue, while as many pull requests that the runner opened are open as `max_open_pull_requests` says
+
 A lock on the server keeps two runs off the same issue. The label `in_progress` only shows that, and `waiting` comes off for as long as the issue is built. When a run is killed or can't reach GitHub at its end, the next `cook run` or `cook stop` of the repo puts the labels right. It never touches an `in_progress` label that no run put on.
 
 The logs and one short record of each run are kept for each repo in `~/.local/state/let-him-cook/repos/`, where only your account can read them. Fields are only ever added to a record, and a reader ignores what it doesn't know, so an older `cook` can read those of a newer one. A log holds at most 256 MiB of what sessions and checks print. Nothing deletes logs yet.
