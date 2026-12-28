@@ -107,14 +107,8 @@ func (r Runner) Pick(ctx context.Context) (Choice, error) {
 		if _, c.building[issue.Number], err = holderOf(r.Home, r.Repo, issue.Number); err != nil {
 			return Choice{}, fmt.Errorf("looking whether issue %d is being built: %w", issue.Number, err)
 		}
-		accounts := []Account{issue.ReadyBy}
-		for _, edit := range issue.laterEdits() {
-			accounts = append(accounts, edit.By)
-		}
-		for _, account := range accounts {
-			if _, err := access.trusts(ctx, account); err != nil {
-				return Choice{}, err
-			}
+		if err := access.know(ctx, issue); err != nil {
+			return Choice{}, err
 		}
 	}
 	// Only now, because a run that just ended opened its pull request before that.
@@ -122,6 +116,20 @@ func (r Runner) Pick(ctx context.Context) (Choice, error) {
 		return Choice{}, fmt.Errorf("reading the open pull requests: %w", err)
 	}
 	return c.choose(r.Repo), nil
+}
+
+// know finds out who has write access of those that an objection to an issue asks about.
+func (r reader) know(ctx context.Context, issue Marked) error {
+	accounts := []Account{issue.ReadyBy}
+	for _, edit := range issue.laterEdits() {
+		accounts = append(accounts, edit.By)
+	}
+	for _, account := range accounts {
+		if _, err := r.trusts(ctx, account); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c candidates) choose(repo string) Choice {

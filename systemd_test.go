@@ -65,7 +65,8 @@ func realServer(t *testing.T) madeUpServer {
 			t.Fatal(err)
 		}
 	}
-	s := madeUpServer{t, dir, append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "STANDIN_CLOCK="+filepath.Join(dir, "clock"))}
+	s := madeUpServer{t, dir, append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "STANDIN_CLOCK="+filepath.Join(dir, "clock"),
+		fmt.Sprint("XDG_RUNTIME_DIR=/run/user/", os.Getuid()))}
 	s.setClock(startOfTests)
 	return s
 }
@@ -104,6 +105,12 @@ func installed(t *testing.T) {
 	if units.installed {
 		return
 	}
+	// Without it, an account that isn't logged in has no systemd of its own.
+	sudo(t, "", "loginctl", "enable-linger", fmt.Sprint(os.Getuid()))
+	eventually(t, "the account's own systemd is there", func() bool {
+		_, err := os.Stat(fmt.Sprintf("/run/user/%d/systemd/private", os.Getuid()))
+		return err == nil
+	})
 	if out, err := cookInstall(t); err != nil {
 		t.Fatalf("cook install: %v\n%s", err, out)
 	}

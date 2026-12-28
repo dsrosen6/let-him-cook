@@ -15,7 +15,10 @@ func newApplyCmd() *cobra.Command {
 
 It compares the job files in the last commit with the approved copy on this
 server. Scheduled work follows only the approved copy, so a change to the files
-does nothing until it is applied.`,
+does nothing until it is applied.
+
+It also writes the start times of the schedule as timers of your own systemd. A
+schedule that is off stays off.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			home, err := os.UserHomeDir()

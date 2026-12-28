@@ -1,12 +1,10 @@
 package main
 
 import (
-	"context"
 	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -15,49 +13,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/dsrosen6/let-him-cook/claude"
-	"github.com/dsrosen6/let-him-cook/jobunit"
-	"github.com/dsrosen6/let-him-cook/limit"
-	"github.com/dsrosen6/let-him-cook/run"
-	"github.com/dsrosen6/let-him-cook/token"
 )
-
-// scheduledRun is cook run 12 the way that a start time will set it off, and without
-// the number what a start does before any run. No command does so yet.
-func scheduledRun() int {
-	program, err := claude.Program()
-	if err != nil {
-		panic(err)
-	}
-	check, err := limit.NewCheck(jobunit.TokenPath())
-	if err != nil {
-		panic(err)
-	}
-	r := run.Runner{
-		Home:      os.Getenv("HOME"),
-		Repo:      "owner/repo",
-		Claude:    program,
-		Tracker:   outside.GitHub.Repo("owner/repo", check, token.GitHubPath(os.Getenv("HOME"), "owner/repo")),
-		Sessions:  claude.Code{},
-		Clock:     outside.Clock,
-		Out:       os.Stdout,
-		Scheduled: true,
-	}
-	if len(os.Args) > 2 {
-		err = r.Build(context.Background(), 12)
-	} else {
-		var choice run.Choice
-		if choice, err = r.Pick(context.Background()); err == nil {
-			err = r.HandBack(context.Background(), choice)
-		}
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "cook:", err)
-		return 1
-	}
-	return 0
-}
 
 // idOf is the id of an issue in GitHub's database, which isn't its number.
 func idOf(number int) int { return 7_000_000_000 + number }
@@ -379,15 +335,18 @@ func TestRunIsCancelled(t *testing.T) {
 				reviews = "must fix"
 			}
 			r := newReviewed(t, 1, reviews)
-			if tt.scheduled {
-				r.env = append(r.env, "STANDIN_SCHEDULED=yes")
-			}
 			r.hub.whenLooked(func(look int, issue *fakeIssue) {
 				if look == tt.look {
 					tt.change(issue)
 				}
 			})
-			out, err := r.run(tt.claude, "12")
+			var out string
+			var err error
+			if tt.scheduled {
+				out = r.shift(tt.claude)
+			} else {
+				out, err = r.run(tt.claude, "12")
+			}
 			if tt.order != nil {
 				r.wantOrder(tt.order...)
 			}
@@ -397,7 +356,7 @@ func TestRunIsCancelled(t *testing.T) {
 				}
 				return
 			}
-			if err == nil {
+			if err == nil && !tt.scheduled {
 				t.Error("cook run succeeded")
 			}
 			contains(t, out, "the run was cancelled, because", tt.says)

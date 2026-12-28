@@ -1,6 +1,8 @@
 package claude
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -103,5 +105,25 @@ func TestReview(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: got %+v, %v", tt.name, got, err)
 		}
+	}
+}
+
+// The PATH of a start time is systemd's own.
+func TestProgramIsFoundWhereClaudeCodeInstallsItself(t *testing.T) {
+	home := t.TempDir()
+	want := filepath.Join(home, ".local/bin/claude")
+	if err := os.MkdirAll(filepath.Dir(want), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+	if got, err := Program(); err == nil {
+		t.Errorf("without Claude Code, it is at %s", got)
+	}
+	if err := os.WriteFile(want, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Program(); err != nil || got != want {
+		t.Errorf("Claude Code is at %q (%v), want %q", got, err, want)
 	}
 }

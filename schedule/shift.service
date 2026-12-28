@@ -1,0 +1,14 @@
+# The one shift of a job of let-him-cook. Written by `cook apply`, which replaces it.
+
+[Unit]
+Description=Shift of the job {{job}} of {{repo}}
+# Several start times can come at once, and none of them may be refused.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart={{cook}} shift {{repo}} {{job}}
+# When it is stopped, cook ends the run itself: its job unit, its workspace and the
+# labels of its issue.
+KillMode=mixed
+TimeoutStopSec=5min

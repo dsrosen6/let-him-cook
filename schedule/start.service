@@ -1,0 +1,10 @@
+# What a start time of let-him-cook does. Written by `cook apply`, which replaces it.
+
+[Unit]
+Description=Start time %i of the job {{job}} of {{repo}}
+
+[Service]
+Type=oneshot
+ExecStart={{cook}} note-start {{repo}} {{job}} %i
+# Does nothing while a shift is going, which reads the note before its next run.
+ExecStart=systemctl --user start --no-block {{shift}}

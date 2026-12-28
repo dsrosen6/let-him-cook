@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // queryMarked answers the query for the open issues with a label. The answer has the
@@ -18,6 +19,7 @@ import (
 func (g *fakeGitHub) queryMarked(w http.ResponseWriter, label string, after *string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.marked++
 	found := []any{}
 	for _, name := range slices.Sorted(maps.Keys(g.issues)) {
 		issue := g.issues[name]
@@ -60,6 +62,19 @@ func (g *fakeGitHub) queryMarked(w http.ResponseWriter, label string, after *str
 		"viewer":     map[string]any{"login": "maintainer"},
 		"repository": map[string]any{"issues": onePage(found, after)},
 	}})
+}
+
+func (g *fakeGitHub) setPulls(pulls ...fakePull) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.pulls = pulls
+}
+
+// looks counts how often cook asked for the ready issues.
+func (g *fakeGitHub) looks() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.marked
 }
 
 // ready is an issue with the ready label, but for the change.
@@ -106,11 +121,11 @@ func TestRunWithoutANumberShowsWhatIsNext(t *testing.T) {
 		"owner/repo#14": ready("Accepted again", func(i *fakeIssue) { i.editedBy, i.markedAt = []string{"stranger"}, "2026-12-27T12:00:00Z" }),
 		"owner/repo#15": ready("Edited by a colleague", func(i *fakeIssue) { i.editedBy, i.renamedBy = []string{"colleague"}, []string{"maintainer"} }),
 	})
-	r.hub.pulls = []fakePull{
-		{Address: "https://example.com/pull/0", Body: "Closes #99\n", by: "colleague"},
-		{Address: "https://example.com/pull/1", Body: "Text"},
-		{Address: "https://example.com/pull/2", Body: "Part of #12\n\n<!-- let-him-cook: issue 12 -->\n"},
-	}
+	r.hub.setPulls(
+		fakePull{Address: "https://example.com/pull/0", Body: "Closes #99\n", by: "colleague"},
+		fakePull{Address: "https://example.com/pull/1", Body: "Text"},
+		fakePull{Address: "https://example.com/pull/2", Body: "Part of #12\n\n<!-- let-him-cook: issue 12 -->\n"},
+	)
 	before := filesUnder(t, r.home())
 	out := r.must("run")
 	const outsider = ", who has no write access, so "
@@ -173,7 +188,7 @@ func TestRunWithoutANumberKeepsToTheLimitOnPullRequests(t *testing.T) {
 	}
 	fork, strangers, closed := own(20), own(21), own(22)
 	fork.fork, strangers.by, closed.closed = true, "stranger", true
-	r.hub.pulls = []fakePull{own(23), {Body: "Closes #24\n"}, fork, strangers, closed}
+	r.hub.setPulls(own(23), fakePull{Body: "Closes #24\n"}, fork, strangers, closed)
 	limit("2")
 	contains(t, r.must("run"), "Next in owner/repo is issue 12")
 
@@ -198,28 +213,33 @@ func TestRunWithoutANumberSkipsWhatIsBeingBuilt(t *testing.T) {
 
 func TestScheduleHandsAnEditedIssueBack(t *testing.T) {
 	t.Parallel()
-	r := newRunnable(t)
+	r := newScheduled(t)
 	r.hub.set(map[string]fakeIssue{
 		"owner/repo#12": ready("Export the list", func(i *fakeIssue) { i.editedBy = []string{"stranger"} }),
 		"owner/repo#13": ready("Another", func(i *fakeIssue) { i.renamedBy = []string{"colleague"} }),
 		"owner/repo#14": ready("Marked by a stranger", func(i *fakeIssue) { i.markedBy = "stranger" }),
 	})
-	r.env = append(r.env, "STANDIN_SCHEDULED=yes")
-	out := r.must("run")
-	contains(t, r.handedOver(out), "<!-- let-him-cook: edited -->\n", "by `stranger` on 2026-12-27 at 11:00 UTC",
+	r.hub.addIssue(11, "Built", "") // the shift goes on with the others
+	out := r.shift("builds")
+	r.wantBuilt(11, 13)
+	contains(t, r.onlyComment(out), "<!-- let-him-cook: edited -->\n", "by `stranger` on 2026-12-27 at 11:00 UTC",
 		"To accept it, add the `ready-for-agent` label.")
-	if want := []string{"-ready-for-agent", "+needs-maintainer", "comment"}; !slices.Equal(r.hub.changes, want) {
-		t.Errorf("cook changed %q, want %q", r.hub.changes, want)
+	if want := []string{"-ready-for-agent", "+needs-maintainer", "comment"}; !slices.Equal(r.hub.changes[:3], want) {
+		t.Errorf("cook first changed %q, want %q", r.hub.changes[:3], want)
+	}
+	if want := []string{"bug", "needs-maintainer"}; !slices.Equal(r.hub.issue().labels, want) {
+		t.Errorf("the issue has the labels %q, want %q", r.hub.issue().labels, want)
 	}
 	// Once it isn't ready any more, the next start says nothing again.
-	r.must("run")
+	r.setClock(startOfTests.Add(15 * time.Minute))
+	r.shift("builds")
 	r.onlyComment(out)
 
 	issue := r.hub.issue()
 	issue.labels, issue.markedAt = append(slices.Clone(issue.labels), "ready-for-agent"), "2026-12-27T12:00:00Z"
 	r.hub.set(map[string]fakeIssue{"owner/repo#12": issue})
-	r.must("run")
+	r.setClock(startOfTests.Add(30 * time.Minute))
+	r.shift("builds")
 	r.onlyComment(out)
-	r.env = append(r.env, "STANDIN_SCHEDULED=")
-	contains(t, r.must("run"), "Next in owner/repo is issue 12")
+	r.wantBuilt(11, 13, 12)
 }

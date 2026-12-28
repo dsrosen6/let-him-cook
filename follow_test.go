@@ -384,7 +384,7 @@ func TestRunGoesOnWithoutTheInProgressLabel(t *testing.T) {
 	r.hub.lacks = []string{"Issues"}
 	r.hub.mu.Unlock()
 	out, _ := r.run("builds", "12")
-	contains(t, out, "Issue 12 doesn't show that it is being built", "Opened ", "The next cook run or cook stop corrects that")
+	contains(t, out, "Issue 12 doesn't show that it is being built", "Opened ", "The next run or cook stop corrects that")
 }
 
 func TestStatusShowsHowEachRunEnded(t *testing.T) {

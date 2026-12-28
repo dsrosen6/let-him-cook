@@ -133,6 +133,7 @@ func (r runnable) kept(out string) string {
 	if !found {
 		r.t.Fatalf("cook run doesn't say where the work is:\n%s", out)
 	}
+	bundle, _, _ = strings.Cut(bundle, "\n") // a shift says more after it
 	dir := filepath.Join(r.t.TempDir(), "kept")
 	r.hub.git("", "clone", "-q", "--bare", r.hub.repo, dir)
 	r.hub.git(dir, "fetch", "-q", strings.TrimSpace(bundle), "refs/let-him-cook/work:refs/heads/kept")

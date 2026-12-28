@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -41,9 +43,15 @@ const (
 	versionTime = 30 * time.Second
 )
 
-// Program returns where Claude Code is on this server.
+// Program returns where Claude Code is on this server. A start time has the PATH of
+// systemd, which lacks the folder that Claude Code is installed in.
 func Program() (string, error) {
 	path, err := exec.LookPath(jobunit.Claude)
+	if home, homeErr := os.UserHomeDir(); err != nil && homeErr == nil {
+		if native, nativeErr := exec.LookPath(filepath.Join(home, ".local/bin", jobunit.Claude)); nativeErr == nil {
+			return native, nil
+		}
+	}
 	if err != nil {
 		return "", fmt.Errorf("looking for Claude Code: %w; install it with: curl -fsSL https://claude.ai/install.sh | bash", err)
 	}
