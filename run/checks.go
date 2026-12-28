@@ -121,7 +121,7 @@ func (c checks) on(ctx context.Context, what, commit string, commands []string) 
 	space.Start = commit
 	c.runner.step("Checking %s, for %s at most.", what, c.limit)
 	defer func() {
-		if deleteErr := space.Delete(context.WithoutCancel(ctx)); deleteErr != nil {
+		if deleteErr := c.runner.deleteSpace(ctx, space); deleteErr != nil {
 			err = errors.Join(err, fmt.Errorf("deleting the workspace of the checks: %w", deleteErr))
 		}
 	}()

@@ -173,6 +173,13 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 	if err := r.lookAtSetup(ctx, jobName); err != nil {
 		return last, true, err
 	}
+	switch over, err := r.sendFinished(ctx, 0); {
+	case err != nil:
+		return last, true, err
+	case len(over) > 0:
+		r.worked(ctx, jobName)
+		last = Work{} // after a push of a person it can be picked again
+	}
 	choice, err := r.Pick(ctx)
 	if err != nil {
 		return last, true, err

@@ -33,43 +33,48 @@ type pullText struct {
 	decisions   []decision // the answer's too
 	last        int        // the highest number that a decision ever had, if a tag has to say it
 	missing     []string
-	notReviewed string // why, if the newest work wasn't
-	open        []finding
-	notes       []string // the runner's own, below the line
+	notReviewed string    // why, if the newest work wasn't
+	open        []Finding // each problem is all that was said about it
+	notes       []string  // the runner's own, below the line
 }
 
-// pullText puts together what the sessions said about the work, and what stays of the
-// text that the pull request has already.
-func (r *reviews) pullText(a Answer, was written, changed bool) pullText {
+// summary is what a pull request is to say about finished work, whatever else its text
+// has already.
+type summary struct {
+	Issue       int       `json:"issue"`
+	Answer      Answer    `json:"answer"` // with what the reviewers added
+	Missing     []string  `json:"missing"`
+	NotReviewed string    `json:"not_reviewed"`
+	Open        []Finding `json:"open"` // each with all that was said about it as its problem
+	Notes       []string  `json:"notes"`
+	// Unread says that no session was shown the text that the pull request has.
+	Unread bool `json:"unread"`
+}
+
+// summary puts together what the sessions said about the work.
+func (r *reviews) summary(a Answer) summary {
 	repo, reviewed := r.checks.repo, "none that can be read"
 	if r.count > 0 {
 		reviewed = strconv.Itoa(r.count)
 	}
 	model := func(m job.Model) string { return fmt.Sprintf("%s (%s)", prompt.Code(m.Name), m.Effort) }
-	p := pullText{
-		issue: r.request.issue.Number, answer: r.merged(a), missing: r.notBuilt(a), open: slices.Concat(r.unread, r.open),
-		notes: []string{
+	s := summary{
+		Issue: r.request.issue.Number, Answer: r.merged(a), Missing: r.notBuilt(a),
+		Notes: []string{
 			fmt.Sprintf("Built with %s, reviewed with %s", model(r.job.Build), model(r.job.Review)),
 			"Reviews: " + reviewed,
 		},
+		Unread: r.request.pull != nil && r.request.pull.textLeftOut,
 	}
-	if pull := r.request.pull; pull != nil && pull.textLeftOut { // no session read those
-		p.missing = slices.Concat(was.missing, p.missing)
-		p.answer.Choices = slices.Concat(was.choices, p.answer.Choices)
-	}
-	p.decisions, p.last = was.left(a.Settled), was.last
-	for i, text := range p.answer.Decisions {
-		p.decisions = append(p.decisions, decision{number: was.last + i + 1, text: text})
-		if p.last > 0 {
-			p.last++
-		}
+	for _, f := range slices.Concat(r.unread, r.open) {
+		s.Open = append(s.Open, Finding{Severity: f.Severity, Problem: f.text()})
 	}
 	if r.missing {
-		p.notReviewed = "This was not reviewed"
+		s.NotReviewed = "This was not reviewed"
 		if r.seen != "" {
-			p.notReviewed = "The last changes were not reviewed"
+			s.NotReviewed = "The last changes were not reviewed"
 		}
-		p.notReviewed += ", because no reviewer gave an answer that can be read."
+		s.NotReviewed += ", because no reviewer gave an answer that can be read."
 	}
 	var passed []string
 	for _, command := range slices.Concat(repo.Checks, repo.FullChecks) {
@@ -80,12 +85,30 @@ func (r *reviews) pullText(a Answer, was written, changed bool) pullText {
 		passed = append(passed, prompt.Code(first))
 	}
 	if len(passed) > 0 {
-		p.notes = append(p.notes, "Checks that passed: "+strings.Join(passed, ", "))
+		s.Notes = append(s.Notes, "Checks that passed: "+strings.Join(passed, ", "))
 	} else {
-		p.notes = append(p.notes, noChecks)
+		s.Notes = append(s.Notes, noChecks)
+	}
+	return s
+}
+
+// with adds what stays of the text that the pull request has now, and whether the issue
+// changed.
+func (s summary) with(was written, changed bool) pullText {
+	p := pullText{issue: s.Issue, answer: s.Answer, missing: s.Missing, notReviewed: s.NotReviewed, open: s.Open, notes: s.Notes}
+	if s.Unread {
+		p.missing = slices.Concat(was.missing, p.missing)
+		p.answer.Choices = slices.Concat(was.choices, p.answer.Choices)
+	}
+	p.decisions, p.last = was.left(s.Answer.Settled), was.last
+	for i, text := range p.answer.Decisions {
+		p.decisions = append(p.decisions, decision{number: was.last + i + 1, text: text})
+		if p.last > 0 {
+			p.last++
+		}
 	}
 	if changed {
-		p.notes = append(p.notes, "The issue changed after the build started. This was built from the text before that.")
+		p.notes = append(slices.Clone(p.notes), "The issue changed after the build started. This was built from the text before that.")
 	}
 	return p
 }
@@ -136,11 +159,11 @@ func (p pullText) render(most int) string {
 		say(unresolved + "\n\n")
 	}
 	order := map[Severity]int{MustFix: 0, Minor: 1}
-	for _, f := range slices.SortedStableFunc(slices.Values(p.open), func(a, b finding) int {
+	for _, f := range slices.SortedStableFunc(slices.Values(p.open), func(a, b Finding) int {
 		return cmp.Compare(order[a.Severity], order[b.Severity])
 	}) {
 		name := map[Severity]string{MustFix: "Must fix", Minor: "Minor"}[f.Severity]
-		say("**%s:**\n\n%s\n\n", name, fenced(shortened(f.text(), most)))
+		say("**%s:**\n\n%s\n\n", name, fenced(shortened(f.Problem, most)))
 	}
 	if try := strings.TrimSpace(p.answer.HowToTry); try != "" {
 		say(howToTry+"\n\n%s\n\n", contained(shortened(try, most)))
@@ -256,11 +279,10 @@ func (r Runner) commitMessage(message, run string, authors Authors) string {
 
 // changed says whether an issue has another text or other comments that count than
 // the copy that the run started with.
-func (r Runner) changed(ctx context.Context, was part) (bool, error) {
-	now, err := reader{r.Tracker, map[string]bool{}}.part(ctx, was.Ref)
+func (r Runner) changed(ctx context.Context, was []string) (bool, error) {
+	now, err := reader{r.Tracker, map[string]bool{}}.part(ctx, Ref{r.Repo, r.kept.Number})
 	if err != nil {
-		return false, fmt.Errorf("looking whether issue %d changed: %w", was.Number, err)
+		return false, fmt.Errorf("looking whether issue %d changed: %w", r.kept.Number, err)
 	}
-	same := func(a, b Text) bool { return a.Body == b.Body }
-	return now.Title != was.Title || !slices.EqualFunc(now.texts(), was.texts(), same), nil
+	return !slices.Equal(now.words(), was), nil
 }

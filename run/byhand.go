@@ -52,6 +52,15 @@ func (r Runner) ByHand(ctx context.Context, number int, in io.Reader) error {
 	if err != nil {
 		return err
 	}
+	over, err := r.sendFinished(ctx, number)
+	if err != nil {
+		return err
+	}
+	if err, tried := over[number]; tried {
+		if _, cancelled := errors.AsType[cancelledError](err); !cancelled && !errors.Is(err, errMoved) {
+			return err
+		}
+	}
 	claim, err := takeClaim(r.Home, r.Repo, number)
 	if errors.Is(err, errClaimed) {
 		is := fmt.Sprintf("issue %d is being built", number)
@@ -95,12 +104,15 @@ func (r Runner) ByHand(ctx context.Context, number int, in io.Reader) error {
 	}
 	if record.End == "" {
 		record.killed()
-		return fmt.Errorf("%s\nIts log may say more: cook logs %d", record.Said, number)
+		record.Said += fmt.Sprintf("\nIts log may say more: cook logs %d", number)
 	}
-	if record.Said != "" {
-		return errors.New(record.Said)
+	switch {
+	case record.Said == "":
+		return nil
+	case slices.Contains([]End{EndInterrupted, EndFailed, EndKilled, EndWaits}, record.End):
+		return fmt.Errorf("%s\n%s", record.Said, record.Next)
 	}
-	return nil
+	return errors.New(record.Said)
 }
 
 // wanted returns the record of the run that a person wants, or why there can be none.
@@ -236,6 +248,22 @@ func (r Runner) follow(ctx context.Context, run string, ended <-chan struct{}) e
 
 // CarryOut carries out a run that ByHand started. How it ended is in its record.
 func (r Runner) CarryOut(ctx context.Context, run string, claim *Claim) error {
+	return r.carried(ctx, run, claim, func(ctx context.Context, r Runner, repo job.Repo, theJob job.Job) error {
+		if !r.Scheduled { // the shift did so already
+			if err := r.endInterrupted(ctx); err != nil {
+				fmt.Fprintf(r.Out, "Cleaning up: %v\n", err)
+			}
+		}
+		if err := r.mark(ctx, repo.Labels); err != nil {
+			return err
+		}
+		return r.build(ctx, repo, theJob)
+	})
+}
+
+// carried does a part of a run in this process, with its claim and its log, and writes
+// down how the run ended.
+func (r Runner) carried(ctx context.Context, run string, claim *Claim, do func(context.Context, Runner, job.Repo, job.Job) error) error {
 	defer claim.Close()
 	kept, err := r.keep(run)
 	if err != nil {
@@ -265,11 +293,7 @@ func (r Runner) CarryOut(ctx context.Context, run string, claim *Claim) error {
 	if err != nil {
 		return r.finish(context.WithoutCancel(ctx), repo.Labels, err) // without labels it can't be handed over
 	}
-	err = r.mark(ctx, repo.Labels)
-	if err == nil {
-		err = r.build(ctx, repo, theJob)
-	}
-	return r.finish(ctx, repo.Labels, err)
+	return r.finish(ctx, repo.Labels, do(ctx, r, repo, theJob))
 }
 
 // mark shows on the issue or pull request that a run has it. It no longer waits for a
@@ -363,25 +387,30 @@ func (r Runner) finish(ctx context.Context, labels job.Labels, err error) error 
 	k := r.kept
 	open := context.WithoutCancel(ctx)
 	_, cancelled := errors.AsType[cancelledError](err)
-	stopped := context.Cause(ctx) == errStopped && k.Link == "" && !k.handed && !k.pushed && !cancelled
+	stopped := context.Cause(ctx) == errStopped && k.Link == "" && !k.handed && !cancelled
 	if stopped {
 		fmt.Fprintf(k.log, "The run was stopped at: %v\n", err)
 		err = r.stopped(open, labels)
 		_, cancelled = errors.AsType[cancelledError](err)
 	}
+	moved := errors.Is(err, errMoved) && !k.handed
+	if err == nil || cancelled || stopped || moved || k.handed {
+		r.dropFinished(open)
+	}
+	waits := isFinished(r.Home, r.Repo, k.Run)
 	again := fmt.Sprintf("start it again with: cook run %d", k.Number)
 	asItWas, goOn := "The issue is as it was. ", "To have it built, "
 	if k.FollowUp {
 		asItWas, goOn = "The pull request is as it was. ", "To have its comments answered, "
-	}
-	if k.pushed {
-		asItWas = fmt.Sprintf("The new commits are on the pull request, but its new text or the reply isn't. To add them yourself, read the end of: cook logs %d. ", k.Number)
 	}
 	switch {
 	case k.Link != "" && k.FollowUp:
 		k.End, k.Next = EndAnswered, "Read the reply, then merge or close the pull request, or comment again."
 	case k.Link != "":
 		k.End, k.Next = EndOpened, "Read the pull request, then merge or close it."
+	case waits:
+		k.End, k.Next = EndWaits, fmt.Sprintf("Each start tries that again, and no new session begins until it works. "+
+			"To drop the work, run: cook stop %d\nTo try now, run: cook run %d", k.Number, k.Number)
 	case cancelled && k.FollowUp:
 		k.End, k.Next = EndCancelled, fmt.Sprintf("To have its comments answered after all, reopen or unassign it, then run: cook run %d", k.Number)
 	case cancelled:
@@ -396,6 +425,8 @@ func (r Runner) finish(ctx context.Context, labels job.Labels, err error) error 
 		}
 	case k.handed:
 		k.End = EndHandedOver
+	case moved:
+		k.End, k.Next = EndCancelled, fmt.Sprintf("To have its comments answered from there, run: cook run %d", k.Number)
 	case ctx.Err() != nil:
 		k.End, k.Next = EndInterrupted, asItWas+goOn+again
 	default:

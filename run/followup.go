@@ -403,37 +403,47 @@ func (r *reviews) goOn() {
 }
 
 // update puts the result of a follow-up on its pull request: the commits on top, if
-// there are any, the text, and one reply to all comments that it was about.
-func (r Runner) update(ctx context.Context, reviews *reviews, b built, authors Authors) error {
+// there are any, the text, and one reply to all comments that it was about. Every step
+// can be made again.
+func (r Runner) update(ctx context.Context, theJob job.Job, f finished) error {
+	r.kept.pushed = f.Pushed
+	if f.Pushed {
+		r.kept.head = "" // whoever pushed after that built on it
+	}
 	// The newest text, because a person may have edited it since.
 	pull, err := r.openPull(ctx)
+	if errors.Is(err, errMoved) && f.Commit != "" && pull.Commit == f.Commit {
+		f.Pushed, err = true, nil // and only the answer to the push got lost
+	}
 	if err != nil {
 		return err
 	}
-	space := reviews.checks.space
 	was := readText(pull.Body.Body)
-	push := limit.Push{Clone: space.Clone, Branch: pull.Branch, Base: reviews.checks.repo.Base, From: space.Start, Lift: reviews.job.Lift}
-	title, body := pull.Title, was.without(b.answer.Settled)
-	if b.work.Commit != "" {
+	title, body := pull.Title, was.without(f.Summary.Answer.Settled)
+	push := limit.Push{Clone: r.clone(), Commit: f.Commit, Branch: f.Branch, Base: f.Base, From: f.From, Lift: theJob.Lift}
+	switch {
+	case f.Rewritten || f.Text != "" && sameText(f.Text, pull.Body.Body):
+		body = pull.Body.Body // again would list the new decisions twice
+	case f.Commit != "":
 		var whole string
-		if body, whole, err = r.body(reviews.pullText(b.answer, was, false), space.Run); err != nil {
+		if body, whole, err = r.body(f.Summary.with(was, false), f.Space); err != nil {
 			return err
 		}
-		if strings.TrimSpace(b.answer.Title) != "" {
-			title = r.title(b.answer, space.Run)
+		if strings.TrimSpace(f.Summary.Answer.Title) != "" {
+			title = r.title(f.Summary.Answer, f.Space)
 		}
-		push.Texts = append(push.Texts, b.answer.Title, whole)
-		if push.Commit, err = r.writeAs(ctx, space, b.work.Commit, authors); err != nil {
-			return err
-		}
+		push.Texts = append(push.Texts, f.Summary.Answer.Title, whole)
 	}
-	tag := repliedTag(r.kept.ids)
-	said := cmp.Or(strings.TrimSpace(r.withoutPaths(b.answer.Reply, space.Run)), "The new commits answer the comments.")
+	tag := repliedTag(f.IDs)
+	said := cmp.Or(strings.TrimSpace(r.withoutPaths(f.Summary.Answer.Reply, f.Space)), "The new commits answer the comments.")
 	reply, ok := fitted(func(most int) string { return harmless(contained(shortened(said, most))) }, maxBody-len(tag))
 	if !ok {
 		return tooLong()
 	}
 	push.Texts = append(push.Texts, title, body, reply, said)
+	if f.Pushed {
+		push.Commit = "" // only the texts are looked at again
+	}
 	err = r.Tracker.Push(ctx, push)
 	// Once the commits are there, the text and the reply have to follow.
 	ctx = context.WithoutCancel(ctx)
@@ -444,13 +454,19 @@ func (r Runner) update(ctx context.Context, reviews *reviews, b built, authors A
 			return errors.Join(lookErr, fmt.Errorf("publishing the work: %w", err))
 		}
 	}
-	r.kept.pushed = push.Commit != ""
-	made, markErr := bundles(space.Folder)
-	// cook unfinished lists what was dropped or never committed.
-	if len(made) > 0 && !b.dropped && (r.kept.pushed || b.work.Unfinished == "") {
-		markErr = errors.Join(markErr, os.WriteFile(filepath.Join(space.Folder, published), nil, 0o600))
+	f.Pushed = f.Commit != ""
+	r.kept.pushed = f.Pushed
+	f.Text = body
+	if err := r.saveFinished(f); err != nil {
+		fmt.Fprintln(r.Out, err) // what is left takes a moment
 	}
-	if err := r.say(ctx, pull, title, body, tag, reply); err != nil {
+	folder := runFolder(r.Home, r.Repo, r.kept.Run)
+	made, markErr := bundles(folder)
+	// cook unfinished lists what was dropped or never committed.
+	if len(made) > 0 && f.Whole {
+		markErr = errors.Join(markErr, os.WriteFile(filepath.Join(folder, published), nil, 0o600))
+	}
+	if err := r.say(ctx, pull, title, body, tag, reply, f); err != nil {
 		fmt.Fprintf(r.kept, "The pull request should have this title and text:\n%s\n\n%s\n\nAnd this reply:\n%s\n", title, body, reply)
 		return errors.Join(err, markErr)
 	}
@@ -460,30 +476,44 @@ func (r Runner) update(ctx context.Context, reviews *reviews, b built, authors A
 	return markErr
 }
 
-// say changes the title and text of a pull request and replies on it. It tries each
-// again, because the next follow-up couldn't make up for what is missing there.
-func (r Runner) say(ctx context.Context, pull Pull, title, body, tag, reply string) error {
-	insist := func(do func(again bool) error) error {
-		err := do(false)
-		for try := 0; err != nil && try < 2; try++ {
-			time.Sleep(time.Second)
-			err = do(true)
-		}
-		return err
+// sameText leaves out what GitHub may change about the ends of lines.
+func sameText(a, b string) bool {
+	plain := func(s string) string { return strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n")) }
+	return plain(a) == plain(b)
+}
+
+// insist tries something up to three times.
+func insist(do func(again bool) error) error {
+	err := do(false)
+	for try := 0; err != nil && try < 2; try++ {
+		time.Sleep(time.Second)
+		err = do(true)
 	}
+	return err
+}
+
+// say changes the title and text of a pull request and replies on it.
+func (r Runner) say(ctx context.Context, pull Pull, title, body, tag, reply string, f finished) error {
 	if title != pull.Title || body != pull.Body.Body {
 		if err := insist(func(bool) error { return r.Tracker.Rewrite(ctx, pull.Number, title, body) }); err != nil {
 			return fmt.Errorf("changing the text of pull request %d: %w", pull.Number, err)
 		}
 	}
+	f.Rewritten = true
+	if err := r.saveFinished(f); err != nil {
+		fmt.Fprintln(r.Out, err)
+	}
+	replied := func(p Pull) bool {
+		return slices.ContainsFunc(p.Comments, func(c Comment) bool { return c.byRunner() && strings.HasPrefix(c.Body, tag) })
+	}
+	if replied(pull) {
+		return nil
+	}
 	err := insist(func(again bool) error {
 		if again { // it can be there, with only the answer lost
 			now, err := r.Tracker.Pull(ctx, pull.Number)
-			if err != nil {
+			if err != nil || replied(now) {
 				return err
-			}
-			if slices.ContainsFunc(now.Comments, func(c Comment) bool { return c.byRunner() && strings.HasPrefix(c.Body, tag) }) {
-				return nil
 			}
 		}
 		return r.comment(ctx, pull.Number, tag+"\n"+reply)
@@ -522,7 +552,10 @@ func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) erro
 		e.why = fmt.Sprintf("a session says that #%d has to be done first.", e.blockedBy)
 	}
 	why := e.why
-	if !e.refused {
+	switch {
+	case r.kept.pushed:
+		why = "The new commits are here, but the comments got no answer, because " + why
+	case !e.refused:
 		why = "Nothing was pushed, because " + why
 	}
 	if kept {

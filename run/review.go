@@ -304,7 +304,7 @@ func (r *reviews) review(ctx context.Context, b built, passed []string) error {
 // answer is in failed, and any other one in err.
 func (r *reviews) ask(ctx context.Context, s Session) (review Review, failed, err error) {
 	defer func() {
-		if deleteErr := s.Workspace.Delete(context.WithoutCancel(ctx)); deleteErr != nil {
+		if deleteErr := r.checks.runner.deleteSpace(ctx, s.Workspace); deleteErr != nil {
 			err = errors.Join(err, fmt.Errorf("deleting the reviewer's workspace: %w", deleteErr))
 		}
 	}()

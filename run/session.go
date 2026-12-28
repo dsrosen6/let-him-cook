@@ -69,7 +69,7 @@ func (b *builder) build(ctx context.Context, t task) (built, error) {
 			}
 			fmt.Fprintf(r.Out, "What it made is kept in %s\n", kept)
 		}
-		if err := remake(ctx, space); err != nil {
+		if err := r.remake(ctx, space); err != nil {
 			return built{}, err
 		}
 	}
@@ -153,18 +153,19 @@ func (r Runner) standIn(ctx context.Context, s Session) error {
 		}
 		return BrokenError{Cause: ClaudeCode, Err: err}
 	}
-	if err := remake(ctx, s.Workspace); err != nil {
+	if err := r.remake(ctx, s.Workspace); err != nil {
 		return err
 	}
 	return os.WriteFile(record, []byte(version), 0o600)
 }
 
 // remake puts the workspace back to the commit that the run starts from.
-func remake(ctx context.Context, space workspace.Workspace) error {
-	if err := space.Delete(ctx); err != nil {
+func (r Runner) remake(ctx context.Context, space workspace.Workspace) error {
+	if err := r.deleteSpace(ctx, space); err != nil {
 		return fmt.Errorf("deleting the workspace: %w", err)
 	}
 	if err := space.Make(ctx); err != nil {
+		r.kept.leftover = true
 		return fmt.Errorf("making the workspace: %w", err)
 	}
 	return nil

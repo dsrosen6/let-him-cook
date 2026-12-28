@@ -593,13 +593,14 @@ func TestShiftEndsWhenARunChangedNothing(t *testing.T) {
 	t.Parallel()
 	r := newScheduled(t)
 	r.hub.addIssue(13, "Another", "")
-	r.hub.refusePushes()
-	contains(t, r.shift("builds"), "issue 12 is still to be done after its run, so the shift ends and the next start tries again")
+	r.hub.fail("label", 100)
+	contains(t, r.shift("asks"), "issue 12 is still to be done after its run, so the shift ends and the next start tries again")
 	if got := r.sessions(); got != 1 {
 		t.Errorf("%d sessions built something, want 1", got)
 	}
-	if err := os.Remove(r.hub.refused); err != nil {
-		t.Fatal(err)
+	r.hub.fail("label", 0)
+	if comments := r.hub.commentsOn(12); len(comments) > 0 {
+		t.Errorf("the issue is still ready, and has the comments %q", comments)
 	}
 	r.setClock(startOfTests.Add(15 * time.Minute))
 	r.shift("builds")

@@ -43,13 +43,13 @@ Inside, the program can also give a run a workspace: a copy of the repo at one c
 
 `cook run 12`, run in a clone, builds issue 12 and opens a pull request for it. It takes a copy of the issue and the newest commit of the base branch from GitHub, has a session build it in a workspace of its own, pushes the work as a new branch, and opens a pull request that starts with `Closes #12`. Your clone isn't used, the settings are those of the approved copy, and the issue needs no `ready` and may be assigned to anyone. The session and all else that touches its workspace run in the job unit.
 
-The run goes on in the background, and the terminal only follows it: Ctrl-C or closing the terminal doesn't end the run. It is an ordinary process of your account, so a reboot does end it, and so does whatever ends all processes of the terminal's service.
+The run goes on in the background, and the terminal only follows it: Ctrl-C or closing the terminal doesn't end the run. It is an ordinary process of your account, so a reboot does end it, and so does whatever ends all processes of the terminal's service. The issue is then as it was, and `cook status 12` says how to start the run again.
 
 | Command, in a clone | What it does |
 |---|---|
 | `cook status 12` | Shows the runs of issue or pull request 12: the step that one is at, or how it ended and what to do. It asks GitHub nothing. |
 | `cook logs 12` | Prints their full logs: what the run said, what its sessions were asked, each message of theirs as a line of JSON, and what the checks printed |
-| `cook stop 12` | Ends the run, keeps its work, and hands the issue or pull request to a person |
+| `cook stop 12` | Ends the run, keeps its work, and hands the issue or pull request to a person. Also drops finished work that waits to be pushed. |
 
 `cook run 12` refuses an issue that is closed, is being built, or has an open pull request that would close it or that the runner opened for it. It asks before it builds one that is blocked by an open issue or split into sub-issues.
 
@@ -76,7 +76,7 @@ A start time sets off a shift, which takes one run after another:
 - There is never more than one shift of a job. An entry that starts during one puts its own `stop` in force from the next run on. Of two in the same minute, the later one in the file wins. A run started by hand can go beside a shift.
 - With nothing to do, it ends without a Claude session. A start that was missed, such as while the server was off, isn't made up for.
 - Once the text of an issue is copied, a scheduled run checks again that it can be picked. So an edit by an outsider in the last moment is noticed too. The same goes for a pull request and its comments.
-- When a run ends and its work is still the next, such as after a refused push, the shift ends. It also ends as soon as the job is broken, as below. The next start tries again. A pull request that got another comment during its run is new work, so the shift goes on with that.
+- When a run ends and its work is still the next, such as when GitHub can't be told how it ended, the shift ends. It also ends as soon as the job is broken, as below. The next start tries again. A pull request that got another comment during its run is new work, so the shift goes on with that.
 
 `max_5h` and `max_week` have no effect yet. What the shifts and the crash reporter did is in `journalctl --user -u 'let-him-cook-*'`, and `cook status 12` shows the runs.
 
@@ -84,14 +84,22 @@ A job is broken when it can't work until a person fixes something other than an 
 
 | Cause | When the issue opens |
 |---|---|
-| `checks` or `full_checks` fail on the base branch, the job unit fails its test or doesn't start, the Claude token is refused, the GitHub App can't be used or lacks a permission, a label or the base branch is gone, or a new Claude Code fails the stand-in session | At once |
+| `checks` or `full_checks` fail on the base branch, the job unit fails its test or doesn't start, the Claude token is refused, the GitHub App can't be used or lacks a permission, a label or the base branch is gone, a new Claude Code fails the stand-in session, or GitHub refuses the push of finished work | At once |
 | The runner crashes, is killed or runs out of time | The second time without a start in between that worked |
-| Anything else, such as the network | When no start has worked for a full day |
+| Anything else, such as the network or a fault of the Claude API | When no start has worked for a full day |
 
 - The issue says what kind of thing happened and the smallest fix, and names the job, a label or the base branch. Output, paths, hosts and accounts stay on the server, in the journal.
 - Each start time tries again what failed. Until that works, no session starts and no issue changes its labels. The runner then comments on its issue, closes it, and goes on with the shift. If a person closes it while the job is still broken, the next start opens it again.
 - No issue opens while the job is paused, when the approved copy can't be read, or when GitHub Issues is off. A GitHub App that can't write issues can't report itself either: its key is refused, it isn't installed on the repo or is suspended, or it lacks that permission. All of these are only in the journal.
 - A run by hand reports nothing, because `cook run` says it in the terminal.
+
+Work that passed its checks and reviews isn't built twice. The server keeps it until all of it is on GitHub, also through a reboot or a lost network. When GitHub refuses the push, such as because of a rule of the repo, or can't be reached:
+
+- Each start tries only that again, before anything else. No new session begins until it works, also not for another issue or by hand. `cook run 12` tries it at once.
+- `cook stop 12` drops the work. The issue goes to a person, and a branch that is on GitHub without a pull request is deleted. `cook unfinished` still lists the work.
+- Before a later push, the runner looks again at what it looks at before every push: the hard limits as they are approved now, and the Claude token. It also drops the work if the issue was closed or, for a scheduled run, lost `ready`. If the issue's text changed, the pull request says so.
+- A later push to a pull request is dropped if somebody closed or assigned it. If somebody pushed to it, a new run starts from there.
+- The runner first looks at what GitHub has already. So a connection that ends halfway makes no second branch, pull request or comment.
 
 When the runner can't say itself what happened, systemd starts a crash reporter, which is one more unit of the job. On a server that had a schedule before there was one, run `cook apply` once more to get it.
 
@@ -99,13 +107,14 @@ Each start time cleans up first, also when nothing is left to build. That uses n
 
 | What | When it is deleted |
 |---|---|
+| What a run left that was killed, such as by a reboot: its job units, workspaces and programs, and old lock files of git in the runner's own clone | At once, also when a run is started by hand. What its session made is kept as unfinished work. |
 | The branch of a pull request that the runner opened | Once the pull request is merged or closed. The branch stays when it doesn't end where the pull request did, such as after a later push, and for as long as another open pull request comes from it or goes into it. |
 | The logs of a run | `keep_logs_days` after the run ended, but not while its pull request is open |
-| Unfinished work | 30 days after the run ended, whatever `keep_logs_days` says, but not while the pull request that it continued is open |
+| Unfinished work | 30 days after the run ended, whatever `keep_logs_days` says, but not while the pull request that it continued is open or it still waits to be pushed |
 
 An issue that is still open once its pull request is closed gets the label `waiting`, unless it is marked `ready` again or has another open pull request. All of this happens once for each pull request, so a branch that you restore or a label that you take off stays that way. Only branches that a record on this server names are deleted, and no record ever is. Without a schedule that is on, nothing is cleaned up.
 
-A lock on the server keeps two runs off the same issue. The label `in_progress` only shows that, and `waiting` comes off for as long as the issue is built. When a run is killed or can't reach GitHub at its end, the next run or `cook stop` of the repo puts the labels right. It never touches an `in_progress` label that no run put on.
+A lock on the server keeps two runs off the same issue. The label `in_progress` only shows that, and `waiting` comes off for as long as the issue is built. When a run is killed or can't reach GitHub at its end, the next start, run or `cook stop` of the repo puts the labels right. It never touches an `in_progress` label that no run put on.
 
 The logs and one short record of each run are kept for each repo in `~/.local/state/let-him-cook/repos/`, where only your account can read them. Fields are only ever added to a record, and a reader ignores what it doesn't know, so an older `cook` can read those of a newer one. A log holds at most 256 MiB of what sessions and checks print.
 
@@ -124,7 +133,7 @@ When a run ends without a pull request for a reason that lies in the issue or th
 | The session has a question | `ready` comes off, `waiting` goes on | Answer in a new comment, then add `ready` |
 | The session names another open issue of the repo that has to be done first | `ready` stays | Finish that issue. The runner has filled it in under "blocked by". |
 
-A blocker that is closed or doesn't exist isn't accepted, and the issue goes to a person instead. After anything else, such as a lost network, a broken job or a shutdown, the issue stays as it is. The comments hold no output, and the runner takes the home folder and the workspace's path out of them. What a session writes in its question can still name something else on the server.
+A blocker that is closed or doesn't exist isn't accepted, and the issue goes to a person instead. After anything else, such as a lost network, a sign-in that ended, `cook pause --now`, a broken job or a shutdown, the issue stays as it is. That isn't a try, so a later start builds it like any other. The comments hold no output, and the runner takes the home folder and the workspace's path out of them. What a session writes in its question can still name something else on the server.
 
 Closing the issue cancels a run. `cook` looks before each review, so a cancelled run spends nothing on one, and again before it publishes or comments. For a scheduled run, taking `ready` off does the same. A cancelled run changes nothing on the issue.
 
