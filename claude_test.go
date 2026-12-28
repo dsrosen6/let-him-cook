@@ -208,6 +208,19 @@ func fakeClaude(args []string) int {
 		answer(built)
 	case "asks":
 		answer(`{"outcome":"question","title":"","question":"Which list?",` + rest)
+	case "asks with the token":
+		answer(`{"outcome":"question","title":"","question":"Is it ` + token() + `?",` + rest)
+	case "asks too much":
+		answer(`{"outcome":"question","title":"","question":"` + strings.Repeat("x", 4001) + `",` + rest)
+	case "asks and names much":
+		if err := os.WriteFile("notes.txt", []byte("not finished\n"), 0o644); err != nil {
+			panic(err)
+		}
+		form, err := json.Marshal("Which of @alice's lists in /workspace/repo/docs/a.md\nand " + server("home") + "/x?\n\n```\n<!-- never closed")
+		if err != nil {
+			panic(err)
+		}
+		answer(`{"outcome":"question","title":"","question":` + string(form) + `,` + rest)
 	case "asks nothing":
 		commit()
 		answer(`{"outcome":"question","title":"",` + rest)
@@ -237,9 +250,17 @@ func fakeClaude(args []string) int {
 		commit()
 		fmt.Println(`{"type":"result","structured_output":{"outcome":"bui`)
 	default:
+		if number, ok := strings.CutPrefix(does, "waits for "); ok {
+			answer(`{"outcome":"blocked","title":"","blocked_by":` + number + `,` + rest)
+			return 0
+		}
 		if states, ok := strings.CutPrefix(does, "leaves "); ok {
-			if leaveStates(args, strings.Split(states, ", ")) == "asks" {
+			switch leaveStates(args, strings.Split(states, ", ")) {
+			case "asks":
 				answer(`{"outcome":"question","title":"","question":"Which list?",` + rest)
+				return 0
+			case "blocked":
+				answer(`{"outcome":"blocked","title":"","blocked_by":5,` + rest)
 				return 0
 			}
 			answer(`{"outcome":"built","title":"Add an export","decisions":[],"choices":["Named it so"],"how_to_try":"","missing":[],"skipped":[],"findings":` +

@@ -27,8 +27,8 @@ case "$(cat state 2> /dev/null)" in *full*) echo "full is broken"; exit 4 ;; esa
 
 // leaveStates is a fake session that leaves the first state when it is new, and the
 // next one each time it goes on. A state in brackets is never committed. It
-// crashes after it left the state crash, and commits nothing when it asks. It returns
-// the state that it committed.
+// crashes after it left the state crash, and commits nothing when it asks or is
+// blocked. It returns the state that it committed.
 func leaveStates(args, states []string) string {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -66,8 +66,11 @@ func leaveStates(args, states []string) string {
 			panic(err)
 		}
 	}
-	if committed == "asks" {
+	if committed == "asks" || committed == "blocked" {
 		return committed
+	}
+	if committed == "rewrites" {
+		fakeClaudeGit("checkout", "-q", "--orphan", "other")
 	}
 	leave(committed)
 	fakeClaudeGit("add", "state")

@@ -466,6 +466,11 @@ func TestRunEndsASessionThatHangs(t *testing.T) {
 			contains(t, said.String(), tt.want)
 			contains(t, r.kept(said.String()), "build it")
 			r.nothingPublished()
+			if tt.name == "at its time limit" {
+				contains(t, r.handedOver(said.String()), "reached the time in `session_limit`")
+			} else if comments := r.hub.commentsOn(12); len(comments) > 0 {
+				t.Errorf("the issue has the comments %q", comments)
+			}
 		})
 	}
 }

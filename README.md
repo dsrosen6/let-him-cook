@@ -29,7 +29,21 @@ Before every session, `cook` attacks both job units from inside, as `cook instal
 
 The repo's `checks` decide whether that goes on. They run on the base branch before any session starts, and a check that fails there twice ends the run, because then the job is broken. A pass is remembered for that commit. After the build they run on what the session committed, and the session gets two tries to repair a failure. `full_checks` run once after the review, with two tries of their own, after which `checks` run again too. If the work never passes, no pull request opens, and `cook run` names the check. Each command runs with `sh -c` in a fresh copy of the repo, so the list has to install what it needs, and `checks_limit` covers the whole list. Which checks run comes from the approved copy, so a session can't change that.
 
-Once `checks` pass, a new session reviews the change, with the model and effort of `review`. It gets the same copy of the issue and the builder's answer, but not the builder's conversation, and works in a copy that is thrown away. It answers with the form in `prompt/reviewer.schema.json`, where each finding is `must fix` or `minor`. While a must-fix finding is open and `fix_rounds` has one left, the findings go back to the builder's session, which marks each as fixed, rejected or left. Then `checks` and another new reviewer follow. A fix that changes nothing ends this. One that never passes `checks` is dropped, and the last version that passed goes on. A repair for `full_checks` also gets a new reviewer, but no fix round after it. Findings that stay open are listed in the pull request. When two reviewers in a row leave no answer that can be read, the run goes on, and the pull request says that this wasn't reviewed.
+Once `checks` pass, a new session reviews the change, with the model and effort of `review`. It gets the same copy of the issue and the builder's answer, but not the builder's conversation, and works in a copy that is thrown away. It answers with the form in `prompt/reviewer.schema.json`, where each finding is `must fix` or `minor`. While a must-fix finding is open and `fix_rounds` has one left, the findings go back to the builder's session, which marks each as fixed, rejected or left. Then `checks` and another new reviewer follow. A fix that changes nothing ends this. One that never passes `checks`, or ends with a question, a blocker or rewritten commits, is dropped. The last version that passed goes on, and the issue hears nothing of it. A repair for `full_checks` also gets a new reviewer, but no fix round after it. Findings that stay open are listed in the pull request. When two reviewers in a row leave no answer that can be read, the run goes on, and the pull request says that this wasn't reviewed.
+
+When a run ends without a pull request for a reason that lies in the issue or the work, the issue says why in a comment that also names the next step:
+
+| What happened | Labels | Next step in the comment |
+|---|---|---|
+| A check never passes, a session fails twice, or the work breaks a hard limit | `ready` comes off, `waiting` goes on | Add `ready` to have it built again |
+| The session has a question | `ready` comes off, `waiting` goes on | Answer in a new comment, then add `ready` |
+| The session names another open issue of the repo that has to be done first | `ready` stays | Finish that issue. The runner has filled it in under "blocked by". |
+
+A blocker that is closed or doesn't exist isn't accepted, and the issue goes to a person instead. After anything else, such as a lost network, a broken job or Ctrl-C, the issue stays as it is. The comments hold no output, and the runner takes the home folder and the workspace's path out of them. What a session writes in its question can still name something else on the server.
+
+Closing the issue cancels a run. `cook` looks before each review, so a cancelled run spends nothing on one, and again before it publishes or comments. For a scheduled run, taking `ready` off does the same. A cancelled run changes nothing on the issue.
+
+`cook unfinished`, run in a clone, lists the work of runs that never got a pull request, with commands that bring it into the clone as branches. A first try that failed, a fix that was dropped and changes that were never committed have branches of their own.
 
 The pull request starts with what a person has to decide, and leaves out what is empty:
 

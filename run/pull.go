@@ -163,7 +163,12 @@ func (r Runner) body(p pullText, run string) (body, whole string, err error) {
 			return body, whole, nil
 		}
 	}
-	return "", whole, errors.New("the sessions said far more than fits into a pull request")
+	return "", whole, ending{
+		err:  errors.New("the sessions said far more than fits into a pull request"),
+		tag:  gaveUpTag,
+		why:  "No pull request was opened, because the sessions said far more about the work than fits into one.",
+		next: buildAgain,
+	}
 }
 
 // withoutPaths takes out where things are on the server, as far as the runner knows

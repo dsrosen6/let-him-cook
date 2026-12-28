@@ -3,70 +3,15 @@ package main
 import (
 	"encoding/json/v2"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
 
 // The maintainer, as the fake GitHub knows them.
 const maintainer = "The Maintainer <4711+maintainer@users.noreply.github.com>"
-
-// handleLabels adds what the fake GitHub does with labels and with the token's own
-// account.
-func (g *fakeGitHub) handleLabels(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/user", func(w http.ResponseWriter, _ *http.Request) {
-		respond(w, http.StatusOK, map[string]any{"id": 4711, "login": "maintainer", "name": "The Maintainer"})
-	})
-	// change calls f with the labels of an issue or a pull request.
-	change := func(f func(labels []string) []string) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			if g.refuses(w, "Issues") {
-				return
-			}
-			g.mu.Lock()
-			defer g.mu.Unlock()
-			number, _ := strconv.Atoi(r.PathValue("number"))
-			name := fmt.Sprintf("owner/repo#%d", number)
-			issue, isIssue := g.issues[name]
-			var after []string
-			if isIssue {
-				after = f(issue.labels)
-				issue.labels = after
-				g.issues[name] = issue
-			} else if i := number - 100; i >= 0 && i < len(g.pulls) {
-				after = f(g.pulls[i].labels)
-				g.pulls[i].labels = after
-			} else {
-				notFound(w)
-				return
-			}
-			if after == nil {
-				notFound(w)
-				return
-			}
-			respond(w, http.StatusOK, []any{})
-		}
-	}
-	const path = "/api/repos/owner/repo/issues/{number}/labels"
-	mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
-		var send struct {
-			Labels []string `json:"labels"`
-		}
-		if err := json.UnmarshalRead(r.Body, &send); err != nil {
-			panic(err)
-		}
-		change(func(labels []string) []string { return slices.Concat(labels, send.Labels) })(w, r)
-	})
-	mux.HandleFunc("DELETE "+path+"/{name}", func(w http.ResponseWriter, r *http.Request) {
-		change(func(labels []string) []string {
-			return slices.DeleteFunc(slices.Clone(labels), func(l string) bool { return strings.EqualFold(l, r.PathValue("name")) })
-		})(w, r)
-	})
-}
 
 // labelsOf returns the labels of an issue.
 func (g *fakeGitHub) labelsOf(number int) []string {
@@ -344,5 +289,19 @@ func TestLabelsThatCannotBeSet(t *testing.T) {
 	if err == nil {
 		t.Error("cook run succeeded")
 	}
-	contains(t, out, "Opened ", "the pull request is open, but its labels or those of issue 12 aren't right", "needs-maintainer", "ready-for-agent")
+	if out := r.unfinished(); !strings.Contains(out, "no unfinished work") {
+		t.Errorf("cook unfinished lists what has a pull request:\n%s", out)
+	}
+	contains(t, out, "Opened ", "the pull request is open, but not everything after that worked", "needs-maintainer", "ready-for-agent")
+}
+
+func TestTooMuchTextGoesToAPerson(t *testing.T) {
+	t.Parallel()
+	r := newRunnable(t)
+	r.says("build it", map[string]any{"choices": slices.Repeat([]string{strings.Repeat("long ", 30)}, 1000)})
+	out, err := r.run("says", "12")
+	if err == nil {
+		t.Error("cook run succeeded")
+	}
+	contains(t, r.handedOver(out), "far more about the work than fits")
 }

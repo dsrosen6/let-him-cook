@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dsrosen6/let-him-cook/job"
 	"github.com/dsrosen6/let-him-cook/jobunit"
@@ -31,6 +32,10 @@ const (
 	maxLine = 4 << 20
 	// shownEnd is how much of the output goes into an error.
 	shownEnd = 1000
+
+	// maxQuestion is how many characters of a question fit into a comment that a
+	// person reads. The prompt asks for a few sentences.
+	maxQuestion = 4000
 
 	versionTime = 30 * time.Second
 )
@@ -195,7 +200,7 @@ func (o *output) form(exit int, read func(jsontext.Value) error) error {
 	unreadable := o.last != nil && json.Unmarshal(o.last, &r) != nil
 	switch {
 	case r.Subtype == overBudget:
-		return errors.New("it used up its budget, the usd in session_limit")
+		return run.ErrBudget
 	case !unreadable && r.Type == "result" && r.IsError:
 		return problem(fmt.Sprintf("it ended with an error (%s)", job.Printable(r.Subtype)))
 	case !unreadable && r.Type == "result" && r.Answer != nil:
@@ -217,11 +222,7 @@ func read(form jsontext.Value) (run.Answer, error) {
 	if err := prompt.BuilderForm.Check(form); err != nil {
 		return run.Answer{}, err
 	}
-	var a struct {
-		run.Answer
-		Question  string `json:"question"`
-		BlockedBy int    `json:"blocked_by"`
-	}
+	var a run.Answer
 	if err := json.Unmarshal(form, &a); err != nil {
 		return run.Answer{}, err
 	}
@@ -230,10 +231,12 @@ func read(form jsontext.Value) (run.Answer, error) {
 		return run.Answer{}, errors.New("the title isn't one line of text")
 	case a.Outcome == run.Question && strings.TrimSpace(a.Question) == "":
 		return run.Answer{}, errors.New("the question is missing")
+	case a.Outcome == run.Question && utf8.RuneCountInString(a.Question) > maxQuestion:
+		return run.Answer{}, fmt.Errorf("the question is longer than %d characters", maxQuestion)
 	case a.Outcome == run.Blocked && a.BlockedBy < 1:
 		return run.Answer{}, errors.New("the issue that blocks this one is missing")
 	}
-	return a.Answer, nil
+	return a, nil
 }
 
 // readReview returns a review that fits the form and says something.

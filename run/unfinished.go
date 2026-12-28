@@ -1,0 +1,95 @@
+package run
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/workspace"
+	"golang.org/x/sys/unix"
+)
+
+const (
+	// runTime is how the name of a run's folder writes the time of its start.
+	runTime = "20060102T150405Z"
+	// published is an empty file in the folder of a run that opened its pull
+	// request.
+	published = "published"
+)
+
+// Unfinished is the work of one run that never reached a pull request.
+type Unfinished struct {
+	Issue   int
+	Started time.Time
+	Bundles []string // where it is
+}
+
+func runsFolder(home, repo string) string { return filepath.Join(job.StateFolder(home, repo), "runs") }
+
+// ListUnfinished returns the unfinished work of a repo, by the name of the run. A
+// run that is still going isn't in it, and one that was killed is.
+func ListUnfinished(home, repo string) ([]Unfinished, error) {
+	runs := runsFolder(home, repo)
+	entries, err := os.ReadDir(runs)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var all []Unfinished
+	for _, entry := range entries {
+		number, started, _ := strings.Cut(entry.Name(), "-")
+		issue, numberErr := strconv.Atoi(number)
+		at, timeErr := time.Parse(runTime, started)
+		if numberErr != nil || timeErr != nil {
+			continue
+		}
+		folder := filepath.Join(runs, entry.Name())
+		unlock, err := lockRun(folder)
+		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, fs.ErrNotExist) {
+			continue // it is going, or just ended without work
+		}
+		if err != nil {
+			return nil, err
+		}
+		unlock()
+		if _, err := os.Stat(filepath.Join(folder, published)); err == nil {
+			continue
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		found := Unfinished{Issue: issue, Started: at}
+		for _, name := range []string{firstTry, droppedFix, workspace.Bundle} {
+			bundle := filepath.Join(folder, name)
+			if _, err := os.Stat(bundle); err == nil {
+				found.Bundles = append(found.Bundles, bundle)
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+		}
+		if len(found.Bundles) > 0 {
+			all = append(all, found)
+		}
+	}
+	return all, nil
+}
+
+// lockRun marks a run as going, until unlock or the end of this process. The error
+// is EWOULDBLOCK when it is marked already.
+func lockRun(folder string) (unlock func(), err error) {
+	file, err := os.Open(folder)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return func() { file.Close() }, nil
+}

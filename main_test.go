@@ -59,6 +59,8 @@ func TestMain(m *testing.M) {
 		if err := json.MarshalWrite(os.Stdout, held); err != nil {
 			panic(err)
 		}
+	case name == "cook" && len(os.Args) > 1 && os.Args[1] == "run" && os.Getenv("STANDIN_SCHEDULED") != "":
+		os.Exit(scheduledRun())
 	case name == "cook":
 		os.Exit(cook())
 	case name == "prompt-test":
