@@ -33,10 +33,7 @@ func newRunnable(t *testing.T) runnable {
 	c.mustApply()
 	r := runnable{c, newGitHub(t, c.dir)}
 	r.env = append(r.env, "STANDIN_GITHUB="+r.hub.url)
-	if err := os.MkdirAll(filepath.Join(r.madeUpServer.dir, "state"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	r.putToken(madeUpToken + "\n")
+	r.putGitHubToken()
 	r.hub.addIssue(12, "Export the list", "As CSV, please.")
 	return r
 }
@@ -45,6 +42,30 @@ func newRunnable(t *testing.T) runnable {
 func (r runnable) putToken(text string) {
 	r.t.Helper()
 	if err := os.WriteFile(filepath.Join(r.madeUpServer.dir, "state/claude-token"), []byte(text), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// gitHubTokenFile is where the GitHub token of owner/repo is.
+func (c clone) gitHubTokenFile() string {
+	return filepath.Join(c.home(), ".local/state/let-him-cook/repos/owner/repo/github-token")
+}
+
+// home is the home folder that cook gets.
+func (c clone) home() string {
+	c.t.Helper()
+	for _, variable := range slices.Backward(c.env) {
+		if home, found := strings.CutPrefix(variable, "HOME="); found {
+			return home
+		}
+	}
+	c.t.Fatal("there is no home folder")
+	return ""
+}
+
+func (r runnable) putGitHubToken() {
+	r.t.Helper()
+	if err := os.WriteFile(r.gitHubTokenFile(), []byte(gitHubToken+"\n"), 0o600); err != nil {
 		r.t.Fatal(err)
 	}
 }

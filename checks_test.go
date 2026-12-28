@@ -78,6 +78,9 @@ func leaveStates(args, states []string) string {
 	fakeClaudeGit(commit...)
 	if uncommitted != "" {
 		leave(strings.TrimSuffix(uncommitted, ")"))
+		if err := os.WriteFile("new.txt", nil, 0o600); err != nil {
+			panic(err)
+		}
 	}
 	if committed == "crash" {
 		os.Exit(139)

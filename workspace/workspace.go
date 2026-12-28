@@ -299,7 +299,12 @@ var ownSettings = []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1
 // Git runs git in the runner's clone, without the maintainer's own settings and
 // hooks, and returns what it printed.
 func Git(ctx context.Context, clone string, args ...string) (string, error) {
-	return git{dir: clone, env: ownSettings}.run(ctx, append([]string{"-c", "core.hooksPath=/dev/null"}, args...)...)
+	return GitWith(ctx, clone, nil, args...)
+}
+
+// GitWith is Git with more in its environment.
+func GitWith(ctx context.Context, clone string, env []string, args ...string) (string, error) {
+	return git{dir: clone, env: slices.Concat(ownSettings, env)}.run(ctx, append([]string{"-c", "core.hooksPath=/dev/null"}, args...)...)
 }
 
 // GitStream is Git with an input, and with an output of any length.

@@ -48,12 +48,35 @@ func cookCommand(t *testing.T, args ...string) *exec.Cmd {
 	return exec.CommandContext(t.Context(), link, args...)
 }
 
+// realServer has the machine's own system commands, and a fake claude and GitHub.
+func realServer(t *testing.T) madeUpServer {
+	t.Helper()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cook", "claude"} {
+		if err := os.Symlink(program, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := madeUpServer{t, dir, append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "STANDIN_CLOCK="+filepath.Join(dir, "clock"))}
+	s.setClock(startOfTests)
+	return s
+}
+
+// cookInstall types a yes, and each token that isn't there yet.
 func cookInstall(t *testing.T) (string, error) {
 	t.Helper()
-	cmd := cookCommand(t, "install")
-	cmd.Stdin = strings.NewReader("y\n")
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	c := cloneOn(realServer(t))
+	i := installation{c, newGitHub(t, c.dir)}
+	i.env = append(i.env, "STANDIN_GITHUB="+i.hub.url)
+	return i.install("y\n")
 }
 
 func sudo(t *testing.T, input string, args ...string) {
@@ -65,17 +88,10 @@ func sudo(t *testing.T, input string, args ...string) {
 	}
 }
 
-var installOnce = sync.OnceValues(func() (string, error) {
-	program, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	cmd := exec.Command(program, "install")
-	cmd.Args[0] = "cook"
-	cmd.Stdin = strings.NewReader("y\n")
-	out, err := cmd.CombinedOutput()
-	return string(out), err
-})
+var units struct {
+	sync.Mutex
+	installed bool
+}
 
 // installed makes sure that the machine is one to throw away and has the units.
 func installed(t *testing.T) {
@@ -83,9 +99,15 @@ func installed(t *testing.T) {
 	if os.Getenv("COOK_THROWAWAY_MACHINE") != "yes" {
 		t.Fatal("these tests change the machine they run on; use scripts/systemd-tests.sh, which makes one to throw away")
 	}
-	if out, err := installOnce(); err != nil {
+	units.Lock()
+	defer units.Unlock()
+	if units.installed {
+		return
+	}
+	if out, err := cookInstall(t); err != nil {
 		t.Fatalf("cook install: %v\n%s", err, out)
 	}
+	units.installed = true
 }
 
 // override changes the unit for a session, for one run only, so the tests can go side by side.

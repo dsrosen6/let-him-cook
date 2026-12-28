@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,6 +69,9 @@ func Help(ctx context.Context, folder string) error {
 	if own, ok := todo.Env["PATH"]; ok {
 		cmd.Env = append(cmd.Env, "PATH="+folder+":"+own)
 	}
+	if cmd.Env, err = signIn(cmd.Env); err != nil {
+		return err
+	}
 	cmd.Stdout, cmd.Stderr = out, out
 	if input, err := os.Open(filepath.Join(folder, Input)); err == nil {
 		defer input.Close()
@@ -86,6 +90,29 @@ func Help(ctx context.Context, folder string) error {
 		exit = 127
 	}
 	return send(conn, message{Exit: &exit})
+}
+
+// signIn adds the Claude token to the environment, if systemd handed this unit one.
+// It takes out what Claude Code would use in its place, such as an API key, which
+// is billed separately from the subscription.
+func signIn(env []string) ([]string, error) {
+	const token = "CLAUDE_CODE_OAUTH_TOKEN"
+	env = slices.DeleteFunc(env, func(variable string) bool {
+		name, _, _ := strings.Cut(variable, "=")
+		return slices.Contains([]string{token, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}, name)
+	})
+	folder := os.Getenv("CREDENTIALS_DIRECTORY")
+	if folder == "" {
+		return env, nil
+	}
+	text, err := os.ReadFile(filepath.Join(folder, credential))
+	if errors.Is(err, fs.ErrNotExist) {
+		return env, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading the Claude token: %w", err)
+	}
+	return append(env, token+"="+strings.TrimSpace(string(text))), nil
 }
 
 // useProxy tells programs about the proxy. Some read only the names in lower case,

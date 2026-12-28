@@ -10,6 +10,15 @@ The job unit also mounts `/etc`, read-only, because installed tools need it. So 
 
 Its only way to the internet is a proxy in `cook`, which lets HTTPS through to the hosts that were granted by exact name, and to `api.anthropic.com` for sessions. It refuses any name that leads to the server or its local network. One thing it can't see is which site a session asks for inside an encrypted connection. Some companies serve many sites from the same machines, so a granted host can open more than its name says: through `proxy.golang.org`, a session can also get pages of `www.google.com`. [ADR 0005](docs/adr/0005-the-proxy-checks-the-name-in-the-tls-greeting.md) has the details.
 
+`cook install` then asks for two tokens, which can only be typed in a terminal and are never shown. Each is checked before it is saved, in a file that only your account can read. Run it in a clone of the repo.
+
+| Token | How to get it | How it is checked | Who gets it |
+|---|---|---|---|
+| GitHub, one per repo | A link that `cook install` prints, with everything filled in except the repo | Empty requests, which GitHub refuses either way. The answer shows whether contents, issues and pull requests may be written, and Workflows if that limit is lifted. | Only the runner, which fetches and pushes over HTTPS with it, whatever remote or login you use |
+| Claude, one per server | `claude setup-token` | Claude Code asks the smallest model for one word | Each session, from systemd. The checks that the runner starts don't get it. |
+
+`cook token github` and `cook token claude` replace one later. The Claude token lasts a year, and Claude Code doesn't say when one ends, so `cook` counts from the day that you enter it and shows that date. A session can read the Claude token and could send it to any host that you grant.
+
 `cook apply`, run in a clone, reads the job files in the last commit under `.claude/let-him-cook/`, shows what changed since the approved copy, and updates that copy after a printed code is typed back.
 
 Inside, the program can also give a run a workspace: a copy of the repo at one commit, in the job unit. The session's commits come back to the runner's own clone as a git bundle, and changes that were never committed come as a separate commit that is never published. The runner never runs git in a workspace, because the git settings and hooks there belong to the session.
@@ -26,11 +35,11 @@ Before anything goes to GitHub, the runner looks for the Claude token in it: in 
 
 The session is Claude Code with the model and effort of `build`. It gets the builder's text from `prompt/builder.md`, which ends with the job's `instructions.md`, and has to answer with the form in `prompt/builder.schema.json`. Inside the job unit it may use every tool without asking, because the unit is what holds it back. `cook` goes by the answer and the commits, not by the exit code. A session that crashes, leaves no readable answer, says that it built something without a commit, or reaches the time or the cost in `session_limit` fails, and a run gets one more try after its first failure. That one starts from the base branch again, and what the first try made is kept on the server. Only a session that was repairing a failed check goes on where it was.
 
-When the version of Claude Code on the server isn't the one that last worked, `cook run` first makes a stand-in session: the real Claude Code in the job unit, against an imitation of the Claude API that `cook` carries. It spends no usage. If it fails, no real session starts, and the issue stays as it is.
+When the version of Claude Code on the server isn't the one that last worked, `cook run` first makes a stand-in session: the real Claude Code in the job unit, against an imitation of the Claude API that `cook` carries, and signed in with a made-up token. It spends no usage. If it fails, no real session starts, and the issue stays as it is.
 
 The copy of the issue holds only text that somebody with write access stands behind. The issue's own title and text are always in it, because a person chose it to be built. Around it come the comments, the parent issue and the issues it mentions, as far as everyone who wrote or edited them is a person with write access to the repo and not a bot. HTML comments are removed from all of it, because GitHub doesn't show them to whoever reads the page. The session is told what was left out or removed. It gets images as files, and the tags around the copied text have names that no text can know in advance.
 
-`cook run` isn't usable on a real repo yet: there is no GitHub token, and Claude Code isn't signed in. The Claude token has to be put in `/var/lib/let-him-cook/claude-token` by hand, and so far only the check before publishing reads it.
+Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake GitHub and an imitation of the Claude API, and commits still carry the job account's automatic name and address, which include the server's host name.
 
 ## Working on it
 

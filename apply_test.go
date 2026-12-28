@@ -139,6 +139,22 @@ var codePrompt = regexp.MustCompile(`type ([A-Z2-7]{6}): `)
 // inTerminal runs cook apply with a new terminal as its own.
 func inTerminal(t *testing.T, cmd *exec.Cmd, answer func(code string) string) (string, error) {
 	t.Helper()
+	return converse(t, cmd, func(said string) string {
+		if match := codePrompt.FindStringSubmatch(said); match != nil {
+			return answer(match[1])
+		}
+		return ""
+	})
+}
+
+// pause in what is typed is a moment in which nothing is.
+const pause = "\x00"
+
+// converse runs a command with a new terminal as its own. Each time it prints
+// something, next gets all that came since the last answer, and returns what to
+// type, if anything.
+func converse(t *testing.T, cmd *exec.Cmd, next func(said string) string) (string, error) {
+	t.Helper()
 	// Without blocking, a read can be ended by a deadline.
 	keyboard, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -170,26 +186,29 @@ func inTerminal(t *testing.T, cmd *exec.Cmd, answer func(code string) string) (s
 	}
 	screen.Close()
 
-	if err := keyboard.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
 	var said strings.Builder
-	typed := false
+	answered := 0
 	buffer := make([]byte, 4096)
 	for {
+		if err := keyboard.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
 		n, err := keyboard.Read(buffer)
 		said.Write(buffer[:n])
-		if match := codePrompt.FindStringSubmatch(said.String()); match != nil && !typed {
-			typed = true
-			if _, err := keyboard.WriteString(answer(match[1])); err != nil {
-				t.Fatal(err)
+		if answer := next(said.String()[answered:]); answer != "" {
+			answered = said.Len()
+			for part := range strings.SplitSeq(answer, pause) {
+				if _, err := keyboard.WriteString(part); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(50 * time.Millisecond)
 			}
 		}
 		if err != nil {
 			if os.IsTimeout(err) {
 				_ = cmd.Process.Kill()
 				_ = cmd.Wait()
-				t.Fatalf("cook apply didn't end:\n%s", said.String())
+				t.Fatalf("%s went quiet and didn't end:\n%s", cmd, said.String())
 			}
 			break // the terminal closes when cook ends
 		}

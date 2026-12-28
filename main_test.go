@@ -210,6 +210,22 @@ func startWithoutRestrictions(unit string) int {
 		panic(err)
 	}
 	cmd.Env = append(os.Environ(), "HOME="+cmd.Dir, "XDG_CACHE_HOME="+cmd.Dir)
+	if text, err := os.ReadFile(server(name + "@.service")); err != nil {
+		panic(err)
+	} else if bytes.Contains(text, []byte("\nLoadCredential=claude-token:")) {
+		token, err := os.ReadFile(jobunit.TokenPath())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		credentials := server("credentials/" + unit)
+		if err := os.MkdirAll(credentials, 0o700); err != nil {
+			panic(err)
+		}
+		write("credentials/"+unit+"/claude-token", string(token))
+		defer os.RemoveAll(credentials)
+		cmd.Env = append(cmd.Env, "CREDENTIALS_DIRECTORY="+credentials)
+	}
 	cmd.Stderr = os.Stderr
 	// As systemd does, end everything that the unit started when it ends.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -302,11 +318,17 @@ func (s madeUpServer) link(names ...string) {
 }
 
 // installUnits is short for cook install. The stand-in for systemd starts only
-// what was installed.
+// what was installed. The Claude token is entered as well.
 func (s madeUpServer) installUnits() {
 	s.t.Helper()
-	for _, kind := range jobunit.Kinds() {
-		if err := os.WriteFile(filepath.Join(s.dir, "let-him-cook-"+string(kind)+"@.service"), nil, 0o600); err != nil {
+	if err := os.MkdirAll(filepath.Join(s.dir, "state"), 0o755); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.dir, "state/claude-token"), []byte(madeUpToken+"\n"), 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+	for _, unit := range jobunit.UnitFiles(os.Getuid()) {
+		if err := os.WriteFile(filepath.Join(s.dir, unit.Name), []byte(unit.Text), 0o600); err != nil {
 			s.t.Fatal(err)
 		}
 	}
@@ -342,8 +364,8 @@ func contains(t *testing.T, text string, parts ...string) {
 
 func TestInstallShowsEveryRootCommandBeforeItRuns(t *testing.T) {
 	t.Parallel()
-	s := newServer(t, "259", "holds")
-	out, err := s.cook("y\n", "install")
+	s := newInstall(t, "259", "holds")
+	out, err := s.install("y\n")
 	if err != nil {
 		t.Fatalf("cook install: %v\n%s", err, out)
 	}
@@ -373,9 +395,9 @@ func TestInstallShowsEveryRootCommandBeforeItRuns(t *testing.T) {
 
 func TestInstallChangesNothingWithoutAYes(t *testing.T) {
 	t.Parallel()
-	for _, answer := range []string{"", "\n", "n\n"} {
-		s := newServer(t, "259", "holds")
-		out, err := s.cook(answer, "install")
+	for _, answer := range []string{"\x04", "\n", "n\n"} {
+		s := newInstall(t, "259", "holds")
+		out, err := s.install(answer)
 		if err == nil {
 			t.Errorf("cook install succeeded with the answer %q", answer)
 		}
@@ -388,16 +410,16 @@ func TestInstallChangesNothingWithoutAYes(t *testing.T) {
 
 func TestInstallAgainOnlyChecks(t *testing.T) {
 	t.Parallel()
-	s := newServer(t, "259", "holds")
-	if out, err := s.cook("y\n", "install"); err != nil {
+	s := newInstall(t, "259", "holds")
+	if out, err := s.install("y\n"); err != nil {
 		t.Fatalf("cook install: %v\n%s", err, out)
 	}
 	first := s.asRoot()
-	if out, err := s.cook("y\n", "install"); err != nil {
+	if out, err := s.install("y\n"); err != nil {
 		t.Fatalf("cook install again: %v\n%s", err, out)
 	}
 	again := strings.TrimPrefix(s.asRoot(), first)
-	state := filepath.Join(s.dir, "state")
+	state := filepath.Join(s.madeUpServer.dir, "state")
 	want := "install -d -m 0755 " + state + " " + state + "/root " + state + "/handover\n" +
 		"systemctl daemon-reload\n" +
 		"rm -f " + jobunit.RulePath + "\n" +
@@ -410,11 +432,11 @@ func TestInstallAgainOnlyChecks(t *testing.T) {
 
 func TestInstallReplacesAChangedUnit(t *testing.T) {
 	t.Parallel()
-	s := newServer(t, "259", "holds")
-	if out, err := s.cook("y\n", "install"); err != nil {
+	s := newInstall(t, "259", "holds")
+	if out, err := s.install("y\n"); err != nil {
 		t.Fatalf("cook install: %v\n%s", err, out)
 	}
-	unit := filepath.Join(s.dir, "let-him-cook-check@.service")
+	unit := filepath.Join(s.madeUpServer.dir, "let-him-cook-check@.service")
 	want, err := os.ReadFile(unit)
 	if err != nil {
 		t.Fatal(err)
@@ -422,7 +444,7 @@ func TestInstallReplacesAChangedUnit(t *testing.T) {
 	if err := os.WriteFile(unit, bytes.ReplaceAll(want, []byte("PrivatePIDs=yes"), []byte("PrivatePIDs=no")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := s.cook("y\n", "install"); err != nil {
+	if out, err := s.install("y\n"); err != nil {
 		t.Fatalf("cook install again: %v\n%s", err, out)
 	}
 	if got, err := os.ReadFile(unit); err != nil || !bytes.Equal(got, want) {
@@ -433,8 +455,8 @@ func TestInstallReplacesAChangedUnit(t *testing.T) {
 func TestInstallRefusesOldSystemd(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"255", "256"} {
-		s := newServer(t, version, "holds")
-		out, err := s.cook("y\n", "install")
+		s := newInstall(t, version, "holds")
+		out, err := s.install("y\n")
 		if err == nil {
 			t.Errorf("cook install accepted systemd %s", version)
 		}
@@ -443,17 +465,17 @@ func TestInstallRefusesOldSystemd(t *testing.T) {
 			t.Errorf("root commands ran on systemd %s:\n%s", version, ran)
 		}
 	}
-	s := newServer(t, "257", "holds")
-	if out, err := s.cook("y\n", "install"); err != nil {
+	s := newInstall(t, "257", "holds")
+	if out, err := s.install("y\n"); err != nil {
 		t.Errorf("cook install refused systemd 257: %v\n%s", err, out)
 	}
 }
 
 func TestInstallNeedsPolkit(t *testing.T) {
 	t.Parallel()
-	s := newServer(t, "259", "holds")
+	s := newInstall(t, "259", "holds")
 	s.env = append(s.env, "STANDIN_POLKIT=missing")
-	out, err := s.cook("y\n", "install")
+	out, err := s.install("y\n")
 	if err == nil {
 		t.Error("cook install went on without polkit")
 	}
@@ -465,15 +487,15 @@ func TestInstallNeedsPolkit(t *testing.T) {
 
 func TestInstallKeepsTheToken(t *testing.T) {
 	t.Parallel()
-	s := newServer(t, "259", "holds")
-	if out, err := s.cook("y\n", "install"); err != nil {
+	s := newInstall(t, "259", "holds")
+	if out, err := s.install("y\n"); err != nil {
 		t.Fatalf("cook install: %v\n%s", err, out)
 	}
-	token := filepath.Join(s.dir, "state", "claude-token")
+	token := filepath.Join(s.madeUpServer.dir, "state", "claude-token")
 	if err := os.WriteFile(token, []byte("made-up-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := s.cook("y\n", "install"); err != nil {
+	if out, err := s.install("y\n"); err != nil {
 		t.Fatalf("cook install again: %v\n%s", err, out)
 	}
 	if got, err := os.ReadFile(token); err != nil || string(got) != "made-up-token" {
@@ -483,12 +505,12 @@ func TestInstallKeepsTheToken(t *testing.T) {
 
 func TestInstallRefusesSomeoneElsesAccount(t *testing.T) {
 	t.Parallel()
-	s := newServer(t, "259", "holds")
+	s := newInstall(t, "259", "holds")
 	line := "let-him-cook:x:1001:1001:A person:/home/let-him-cook:/bin/bash\n"
-	if err := os.WriteFile(filepath.Join(s.dir, "account"), []byte(line), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(s.madeUpServer.dir, "account"), []byte(line), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := s.cook("y\n", "install")
+	out, err := s.install("y\n")
 	if err == nil {
 		t.Error("cook install took over an account it didn't make")
 	}
@@ -502,8 +524,8 @@ func TestInstallRefusesSomeoneElsesAccount(t *testing.T) {
 // the end of cook install has to say so.
 func TestInstallFailsWhenTheUnitDoesNotHold(t *testing.T) {
 	t.Parallel()
-	s := newServer(t, "259", "plain process")
-	out, err := s.cook("y\n", "install")
+	s := newInstall(t, "259", "plain process")
+	out, err := s.install("y\n")
 	if err == nil {
 		t.Error("cook install accepted a unit without restrictions")
 	}

@@ -72,11 +72,7 @@ func fakeReviewer(args []string) int {
 			case "mentions":
 				findings = append(findings, map[string]string{"severity": "minor", "where": "state:1", "problem": "Closes #13, says @person\n```\n@other\n```"})
 			case "leaks the token":
-				token, err := os.ReadFile(server("state/claude-token"))
-				if err != nil {
-					panic(err)
-				}
-				findings = append(findings, map[string]string{"severity": "minor", "where": "state:1", "problem": string(token)})
+				findings = append(findings, map[string]string{"severity": "minor", "where": "state:1", "problem": os.Getenv("CLAUDE_CODE_OAUTH_TOKEN")})
 			case "unreadable":
 				answer(`{"findings":[]}`)
 				return 0
@@ -315,7 +311,7 @@ func TestBuilderIsToldThatItsFixWasDropped(t *testing.T) {
 func TestDroppedFixLeavesTheWorkspace(t *testing.T) {
 	t.Parallel()
 	r := newReviewed(t, 1, "must fix")
-	r.mustRun("leaves full, fast, fast, fast (left over), best", "12")
+	lacks(t, r.mustRun("leaves full, fast, fast, fast (left over), best", "12"), "never committed")
 	if got := r.hub.git(r.hub.repo, "log", "--format=%s", "main.."+r.hub.openPulls()[0].Head); got != "build 5\nbuild 1" {
 		t.Errorf("the branch adds the commits %q", got)
 	}
