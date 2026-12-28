@@ -196,7 +196,8 @@ func TestAppIsCreatedWithAFilledInLink(t *testing.T) {
 		"description": {"Builds ready issues with cook: pushes branches, opens pull requests and writes on issues."},
 		"contents":    {"write"}, "issues": {"write"}, "pull_requests": {"write"}, "metadata": {"read"},
 	}
-	if got := link("none", "write access to: Contents, Issues, Pull requests\n", `"Only select repositories", and choose owner/repo.`); got.Encode() != want.Encode() {
+	if got := link("none", "write access to: Contents, Issues, Pull requests\n", `choose "Credentials", then "Key pairs", then "New key"`,
+		`"Only select repositories", and choose owner/repo.`); got.Encode() != want.Encode() {
 		t.Errorf("the link fills in %v, want %v", got, want)
 	}
 	i.write("jobs/build-issues/job.toml", strings.Replace(jobToml, "lift = []", `lift = ["ci-workflows"]`, 1))

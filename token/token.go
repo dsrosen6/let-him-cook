@@ -78,9 +78,11 @@ for all your repos on this server, so skip the first step if you have one.
 
    For a repo, it gets write access to: %s
    GitHub adds read access to Metadata. It needs nothing else, and no webhook.
-2. On the page that follows, note the Client ID. Under "Private keys", choose
-   "Generate a private key", which downloads a file. Delete that file once it is saved here.
-3. Under "Install App", install it for "Only select repositories", and choose %s.
+2. On the App's settings page, which opens then, note the Client ID. In the menu on the
+   left, choose "Credentials", then "Key pairs", then "New key". A file with the private key
+   downloads by itself. Delete that file once the key is saved here.
+3. In the same menu, choose "Install App", and install it for
+   "Only select repositories", and choose %s.
    If %s is an organization, make the App public first, under "Advanced". Then one of
    the organization's owners has to install it, or accept that you ask for it.`,
 			server.NewAppLink(repo, workflows), github.Needs(workflows), repo, owner) + replaced,
