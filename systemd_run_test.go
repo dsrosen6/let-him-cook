@@ -35,13 +35,11 @@ func newRealRunnable(t *testing.T, claude string, env map[string]string) runnabl
 		t.Fatal(err)
 	}
 	c.mustApply()
-	if err := os.WriteFile(c.gitHubTokenFile(), []byte(gitHubToken+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	c.putApp()
 	if err := os.WriteFile(jobunit.TokenPath(), []byte(madeUpToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r := runnable{clone: c, hub: newGitHub(t, c.dir)}
+	r := runnable{clone: c, hub: newHub(c)}
 	r.env = append(r.env, "STANDIN_GITHUB="+r.hub.url)
 	t.Cleanup(r.endAll)
 	return r

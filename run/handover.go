@@ -29,9 +29,10 @@ type ending struct {
 	err error // for whoever started the run; it can hold output and paths
 	// The rest is for the comment on the issue or pull request, which anyone may be
 	// able to read.
-	tag   string
-	why   string // goes on after "because"
-	raise bool   // a higher session_limit would help
+	why      string // goes on after "because"
+	question bool   // why is a session's question
+	refused  bool   // why is that of a limit.Refusal, and whole sentences
+	raise    bool   // a higher session_limit would help
 	// blockedBy is the open issue that has to be built first, if that is the reason.
 	blockedBy int
 }
@@ -52,14 +53,13 @@ func neverPassed(f failure) error {
 	}
 	return ending{
 		err: neverPassedError{f},
-		tag: gaveUpTag,
 		why: fmt.Sprintf("the check %s never passed. The last time, it %s.", prompt.Code(command), f.how),
 	}
 }
 
 // failedTwice is the ending of a run whose one more try is used up.
 func failedTwice(err error) error {
-	e := ending{err: err, tag: gaveUpTag, why: "it failed twice. The last session crashed or left no usable answer."}
+	e := ending{err: err, why: "it failed twice. The last session crashed or left no usable answer."}
 	switch {
 	case errors.Is(err, errTime):
 		e.raise, e.why = true, "it failed twice. The last session reached the time in `session_limit`."
@@ -77,7 +77,7 @@ func notBuilt(a Answer) error {
 		e.blockedBy = a.BlockedBy
 		return e
 	}
-	e.tag, e.why = questionTag, "a session has a question first:\n\n"+quote(a.Question)
+	e.question, e.why = true, "a session has a question first:\n\n"+quote(a.Question)
 	return e
 }
 
@@ -130,7 +130,7 @@ func (r Runner) handOver(ctx context.Context, labels job.Labels, kept bool, err 
 	e, ok := errors.AsType[ending](err)
 	if refusal, refused := errors.AsType[limit.Refusal](err); refused {
 		// Its comment says itself that the work is kept.
-		e, ok, kept = ending{tag: refusedTag, why: refusal.Comment()}, true, false
+		e, ok, kept = ending{refused: true, why: refusal.Comment()}, true, false
 	}
 	if !ok {
 		return err
@@ -147,7 +147,7 @@ func (r Runner) handOver(ctx context.Context, labels job.Labels, kept bool, err 
 	const buildAgain = "To have it built again,"
 	before := buildAgain // adding the ready label
 	switch {
-	case e.tag == questionTag:
+	case e.question:
 		before = "Answer in a new comment, then"
 	case e.raise:
 		before = "Split this issue into smaller ones, or " + raiseLimit + ". Then"
@@ -161,7 +161,7 @@ func (r Runner) handOver(ctx context.Context, labels job.Labels, kept bool, err 
 			return errors.Join(err, fmt.Errorf("marking issue %d as blocked by %d: %w", number, e.blockedBy, blockErr))
 		default:
 			err = fmt.Errorf("%w by issue %d, and %w", err, e.blockedBy, blockErr)
-			e.tag, before = gaveUpTag, "Say in a new comment how to go on without it, then"
+			before = "Say in a new comment how to go on without it, then"
 			e.why = fmt.Sprintf("a session says that #%d has to be done first. "+
 				"But that isn't another open issue of this repo that this one can wait for.", e.blockedBy)
 		}
@@ -169,18 +169,21 @@ func (r Runner) handOver(ctx context.Context, labels job.Labels, kept bool, err 
 
 	r.settled(fmt.Sprintf("%s add the %s label, or run: cook run %d", before, labels.Ready, number))
 	text := e.why
-	if e.tag != refusedTag {
+	if !e.refused {
 		text = "No pull request was opened, because " + text
 	}
 	if kept {
 		text += keptOnServer
 	}
+	if e.question {
+		text = questionTag + "\n" + text
+	}
 	next := fmt.Sprintf("\n\n%s add the %s label.", before, prompt.Code(labels.Ready))
 	labelErr := errors.Join(r.Tracker.RemoveLabel(ctx, number, labels.Ready), r.Tracker.AddLabel(ctx, number, labels.Waiting))
-	commentErr := r.comment(ctx, number, e.tag, text+next)
+	commentErr := r.comment(ctx, number, text+next)
 	if refusal, refused := errors.AsType[limit.Refusal](commentErr); refused {
 		err = errors.Join(err, commentErr)
-		commentErr = r.comment(ctx, number, refusedTag, refusal.Comment()+fmt.Sprintf("\n\n%s add the %s label.", buildAgain, prompt.Code(labels.Ready)))
+		commentErr = r.comment(ctx, number, refusal.Comment()+fmt.Sprintf("\n\n%s add the %s label.", buildAgain, prompt.Code(labels.Ready)))
 	}
 	if failed := errors.Join(labelErr, commentErr); failed != nil {
 		return errors.Join(err, fmt.Errorf("handing issue %d to a person: %w", number, failed))
@@ -194,7 +197,7 @@ func (r Runner) handOver(ctx context.Context, labels job.Labels, kept bool, err 
 func (r Runner) saidBlocked(ctx context.Context, number, blocker int, labels job.Labels) error {
 	err := errors.Join(
 		r.Tracker.RemoveLabel(ctx, number, labels.Waiting),
-		r.comment(ctx, number, blockedTag, fmt.Sprintf("Nothing was built, because a session found that #%d has to be done first. "+
+		r.comment(ctx, number, fmt.Sprintf("Nothing was built, because a session found that #%d has to be done first. "+
 			"This issue is now marked as blocked by it.\n\n"+
 			"Finish and close #%d. After that this one can be built, as long as it has the %s label.",
 			blocker, blocker, prompt.Code(labels.Ready))),
@@ -208,7 +211,7 @@ func (r Runner) saidBlocked(ctx context.Context, number, blocker int, labels job
 
 // comment posts a comment of the runner's. A session can quote where it worked, and
 // a check can name a place on the server.
-func (r Runner) comment(ctx context.Context, number int, tag, text string) error {
+func (r Runner) comment(ctx context.Context, number int, text string) error {
 	text = strings.NewReplacer("/workspace/repo/", "", r.Home+"/", "~/", r.Home, "~").Replace(text)
-	return r.Tracker.Comment(ctx, number, tag+"\n"+text)
+	return r.Tracker.Comment(ctx, number, text)
 }

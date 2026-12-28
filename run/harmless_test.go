@@ -47,7 +47,7 @@ func TestContained(t *testing.T) {
 
 func TestBuiltFor(t *testing.T) {
 	t.Parallel()
-	own := Account{Name: "maintainer", Person: true, Own: true}
+	own := Account{Name: "cook[bot]", Own: true}
 	body := "Closes #12\n\n" + builtForTag(12) + "\n\n## Choices made\n"
 	tests := []struct {
 		name, body string
@@ -57,12 +57,13 @@ func TestBuiltFor(t *testing.T) {
 	}{
 		{"the runner's", body, own, "Owner/repo", 12},
 		{"edited on the page", strings.ReplaceAll(body, "\n", "\r\n"), own, "owner/repo", 12},
-		{"by somebody else", body, Account{Name: "colleague", Person: true}, "owner/repo", 0},
-		{"from a fork", body, own, "maintainer/repo", 0},
+		{"by a person", body, Account{Name: "colleague", Person: true}, "owner/repo", 0},
+		{"by another bot", body, Account{Name: "other[bot]"}, "owner/repo", 0},
+		{"from a fork", body, own, "fork/repo", 0},
 		{"from a fork that is gone", body, own, "", 0},
 		{"without the tag", "Closes #12\n", own, "owner/repo", 0},
 		{"a quote of the tag", "Closes #12\n\nThe runner writes " + builtForTag(12), own, "owner/repo", 0},
-		{"another tag of the runner's", "x\n\n" + refusedTag, own, "owner/repo", 0},
+		{"another tag of the runner's", "x\n\n" + questionTag, own, "owner/repo", 0},
 	}
 	for _, tt := range tests {
 		if got := BuiltFor(tt.body, tt.author, tt.headRepo, "owner/repo"); got != tt.want {

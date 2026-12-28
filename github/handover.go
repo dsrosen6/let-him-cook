@@ -39,7 +39,7 @@ func answered(err error, statuses ...int) bool {
 
 // State returns the state of an issue as it is now.
 func (r Repo) State(ctx context.Context, number int) (run.State, error) {
-	issue, err := r.find(ctx, number)
+	issue, err := r.reporting().find(ctx, number)
 	state := run.State{Open: issue.State == "open"}
 	for _, label := range issue.Labels {
 		state.Labels = append(state.Labels, label.Name)

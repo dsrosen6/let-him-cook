@@ -26,7 +26,7 @@ const (
 	ChecksFail     Cause = "checks"      // on the base branch
 	FullChecksFail Cause = "full_checks" // the same
 	UnitFails      Cause = "job unit"    // its test, or its start
-	GitHubToken    Cause = "GitHub token"
+	GitHubApp      Cause = "GitHub App"  // its key, its place on the repo, or a permission
 	ClaudeToken    Cause = "Claude token"
 	ClaudeCode     Cause = "Claude Code" // a new version that a stand-in session failed with
 	LabelGone      Cause = "label"
@@ -129,7 +129,11 @@ func (r Runner) lookAtSetup(ctx context.Context, jobName string) error {
 	if err != nil {
 		return err
 	}
-	setup, err := r.setup(ctx, repo)
+	// What the App lacks can make GitHub say that something is gone.
+	if err := r.Tracker.CheckApp(ctx, slices.Contains(theJob.Lift, job.CIWorkflows)); err != nil {
+		return err
+	}
+	setup, err := r.setup(ctx, repo, repo.Base)
 	if err != nil {
 		return err
 	}
@@ -156,8 +160,8 @@ func (r Runner) lookAtSetup(ctx context.Context, jobName string) error {
 	return nil
 }
 
-func (r Runner) setup(ctx context.Context, repo job.Repo) (Setup, error) {
-	setup, err := r.Tracker.Setup(ctx, repo.Base, repo.Labels.Ready, repo.Labels.InProgress, repo.Labels.Waiting)
+func (r Runner) setup(ctx context.Context, repo job.Repo, base string) (Setup, error) {
+	setup, err := r.Tracker.Setup(ctx, base, repo.Labels.Ready, repo.Labels.InProgress, repo.Labels.Waiting)
 	if err != nil {
 		err = fmt.Errorf("looking for the labels and the base branch: %w", err)
 	}
@@ -168,8 +172,8 @@ func (r Runner) setup(ctx context.Context, repo job.Repo) (Setup, error) {
 // pull request and has no record.
 func (r Runner) tryAgain(ctx context.Context, repo job.Repo, theJob job.Job, cause Cause) error {
 	switch cause {
-	case GitHubToken:
-		return r.Tracker.CheckToken(ctx, slices.Contains(theJob.Lift, job.CIWorkflows))
+	case GitHubApp:
+		return r.Tracker.CheckApp(ctx, slices.Contains(theJob.Lift, job.CIWorkflows))
 	case ClaudeToken:
 		return r.Sessions.CheckToken(ctx, r.Claude)
 	case ChecksFail, FullChecksFail, UnitFails, ClaudeCode:
@@ -239,7 +243,7 @@ func (r Runner) closeReport(ctx context.Context, jobName string) error {
 			}
 			fmt.Fprintf(r.Out, "The job works again, so issue %d is closed.\n", t.Issue)
 			// After it, because another try would comment again.
-			if err := r.comment(ctx, t.Issue, worksTag, "The job works again."); err != nil {
+			if err := r.comment(ctx, t.Issue, "The job works again."); err != nil {
 				fmt.Fprintf(r.Out, "Issue %d has no comment that says so: %v\n", t.Issue, err)
 			}
 		}
@@ -313,7 +317,7 @@ func (r Runner) report(ctx context.Context, jobName, path string, t *trouble) er
 	if err != nil {
 		return err
 	}
-	setup, err := r.setup(ctx, repo)
+	setup, err := r.setup(ctx, repo, "") // the App may be unable to read any branch
 	if err != nil {
 		return err
 	}
@@ -384,9 +388,10 @@ func (t trouble) text(repo job.Repo, jobName string) string {
 	case UnitFails:
 		what = "The job unit, which closes sessions off from the server, failed its test."
 		fix = "Run `cook install` on the server. It puts the unit back and tests it again."
-	case GitHubToken:
-		what = "GitHub refuses the runner's token, or the token lacks a permission."
-		fix = "Run `cook token github` in a clone on the server."
+	case GitHubApp:
+		what = "GitHub refuses the key of the runner's GitHub App, the App isn't installed on this repo, " +
+			"or it lacks a permission that a person has to give it or accept."
+		fix = "Run `cook install` in a clone on the server. It says which of these it is, and what to do."
 	case ClaudeToken:
 		what = "Claude doesn't accept the token that sessions sign in with."
 		fix = "Run `cook token claude` on the server."

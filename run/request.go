@@ -18,21 +18,11 @@ import (
 var ErrNoAccess = errors.New("it doesn't exist, or the runner has no access to it")
 
 const (
-	// hiddenTag starts every comment that the runner posts, and says so only in a
-	// comment from the maintainer's account.
+	// hiddenTag starts what the runner notes for itself in a text on GitHub. Anyone can
+	// write one, so it counts only in a text from the runner's own account.
 	hiddenTag = "<!-- let-him-cook:"
 	// questionTag starts a comment in which the runner asks a session's question.
 	questionTag = hiddenTag + " question -->"
-	// refusedTag starts the one that says why nothing was published.
-	refusedTag = hiddenTag + " refused -->"
-	// gaveUpTag starts the one that hands an issue to a person.
-	gaveUpTag = hiddenTag + " gave up -->"
-	// blockedTag starts the one that names an issue to be built first.
-	blockedTag = hiddenTag + " blocked -->"
-	// editedTag starts the one that says who edited an issue after it was marked ready.
-	editedTag = hiddenTag + " edited -->"
-	// worksTag starts the one that says that a broken job works again.
-	worksTag = hiddenTag + " works -->"
 )
 
 // Ref names an issue.
@@ -73,7 +63,7 @@ type Text struct {
 type Account struct {
 	Name   string
 	Person bool // and not a bot
-	Own    bool // the one that the runner uses, which is the maintainer's
+	Own    bool // the runner's, which is a bot
 }
 
 // Image is an image in a text.
@@ -211,7 +201,7 @@ func (r reader) part(ctx context.Context, ref Ref) (part, error) {
 }
 
 // counts says whether everyone who wrote or edited a text is a person with write
-// access to the job's repo, also when the text is in another repo.
+// access to the job's repo, or the runner, also when the text is in another repo.
 func (r reader) counts(ctx context.Context, t Text) (bool, error) {
 	if trusted, err := r.trusts(ctx, t.Author); err != nil || !trusted {
 		return false, err
@@ -224,8 +214,12 @@ func (r reader) counts(ctx context.Context, t Text) (bool, error) {
 	return true, nil
 }
 
-// trusts says whether an account is a person with write access to the job's repo.
+// trusts says whether an account is a person with write access to the job's repo, or
+// the runner's own.
 func (r reader) trusts(ctx context.Context, account Account) (bool, error) {
+	if account.Own {
+		return true, nil
+	}
 	if !account.Person {
 		return false, nil
 	}
@@ -240,7 +234,7 @@ func (r reader) trusts(ctx context.Context, account Account) (bool, error) {
 	return can, nil
 }
 
-func (t Text) byRunner() bool   { return t.Author.Own && strings.HasPrefix(t.Body, hiddenTag) }
+func (t Text) byRunner() bool   { return t.Author.Own }
 func (t Text) isQuestion() bool { return t.byRunner() && strings.HasPrefix(t.Body, questionTag) }
 
 // visible returns the text without the HTML comments that GitHub hides on the page,
@@ -392,11 +386,8 @@ func (p part) render(b *strings.Builder, mark string) {
 	for _, comment := range p.Comments {
 		by := comment.Author.Name
 		body, _ := comment.visible()
-		switch {
-		case comment.isQuestion():
+		if comment.isQuestion() {
 			by, body = "the runner, with a question from an earlier session", strings.TrimSpace(body)
-		case comment.Author.Own:
-			by = "the maintainer"
 		}
 		fmt.Fprintf(b, "\n<comment-%s by=\"%s\">\n%s\n</comment-%s>\n", mark, by, body, mark)
 	}

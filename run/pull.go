@@ -14,6 +14,7 @@ import (
 	"github.com/dsrosen6/let-him-cook/job"
 	"github.com/dsrosen6/let-him-cook/jobunit"
 	"github.com/dsrosen6/let-him-cook/prompt"
+	"github.com/dsrosen6/let-him-cook/workspace"
 )
 
 const (
@@ -192,7 +193,6 @@ func fitted(render func(most int) string, size int) (text string, ok bool) {
 func tooLong() error {
 	return ending{
 		err: errors.New("the sessions said far more than fits into a pull request"),
-		tag: gaveUpTag,
 		why: "the sessions said far more about the work than fits into a pull request.",
 	}
 }
@@ -213,7 +213,7 @@ var builtFor = regexp.MustCompile(`^[^\n]*\n\s*` + hiddenTag + ` issue (\d+) -->
 
 // BuiltFor returns the issue that the runner opened a pull request for, or 0 when it
 // isn't one of the runner's. Anyone can write the tag, so it counts only under the
-// first line, from the maintainer's account, and with the branch in the repo itself.
+// first line, from the runner's account, and with the branch in the repo itself.
 func BuiltFor(body string, author Account, headRepo, repo string) int {
 	found := builtFor.FindStringSubmatch(body)
 	if found == nil || !author.Own || !strings.EqualFold(headRepo, repo) {
@@ -232,20 +232,26 @@ var (
 	onlyTrailers = regexp.MustCompile(`^(?:[A-Za-z0-9-]+: .*(?:\n|$))+$`)
 )
 
-// commitMessage returns a session's commit message as it is published, with Claude
-// as co-author. Git signs off with the job account's automatic name, which holds
-// the server's host name, so the maintainer's takes its place.
-func (r Runner) commitMessage(message, run, maintainer string) string {
+// commitMessage returns a session's commit message as it is published, with the
+// maintainer and Claude as co-authors. Git signs off with the job account's automatic
+// name, which holds the server's host name, so the bot's takes its place. It isn't the
+// maintainer's, because that would be a promise that they never made.
+func (r Runner) commitMessage(message, run string, authors Authors) string {
 	message = plain(r.withoutPaths(strings.TrimSpace(message), run))
-	message = signedOff.ReplaceAllLiteralString(message, "Signed-off-by: "+maintainer)
-	if withClaude.MatchString(message) {
-		return message + "\n"
+	message = signedOff.ReplaceAllLiteralString(message, fmt.Sprintf("Signed-off-by: %s <%s>", authors.Bot.Name, authors.Bot.Email))
+	var more []string
+	if m := authors.Maintainer; m != (workspace.Author{}) {
+		more = append(more, fmt.Sprintf("Co-Authored-By: %s <%s>\n", m.Name, m.Email))
+	}
+	if !withClaude.MatchString(message) {
+		more = append(more, "Co-Authored-By: Claude <noreply@anthropic.com>\n")
 	}
 	gap := "\n\n"
-	if before, last, found := strings.CutLast(message, "\n\n"); found && before != "" && onlyTrailers.MatchString(last) {
+	if before, last, found := strings.CutLast(message, "\n\n"); len(more) == 0 ||
+		found && before != "" && onlyTrailers.MatchString(last) {
 		gap = "\n"
 	}
-	return message + gap + "Co-Authored-By: Claude <noreply@anthropic.com>\n"
+	return message + gap + strings.Join(more, "")
 }
 
 // changed says whether an issue has another text or other comments that count than

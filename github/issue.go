@@ -41,7 +41,6 @@ fragment edits on UserContentEditConnection { totalCount nodes { at: editedAt by
 // issueQuery reads an issue and one page of its comments.
 const issueQuery = textFields + `
 query($owner: String!, $name: String!, $number: Int!, $after: String) {
-	viewer { login }
 	repository(owner: $owner, name: $name) {
 		issue(number: $number) {
 			title
@@ -98,12 +97,15 @@ type issue struct {
 // Issue returns an issue as it is now, also one of another repo, with all its
 // comments.
 func (r Repo) Issue(ctx context.Context, ref run.Ref) (run.Issue, error) {
+	bot, err := r.bot(ctx)
+	if err != nil {
+		return run.Issue{}, err
+	}
 	owner, name, _ := strings.Cut(ref.Repo, "/")
 	variables := map[string]any{"owner": owner, "name": name, "number": ref.Number, "after": nil}
 	var got run.Issue
 	for first := true; ; first = false {
 		var page struct {
-			Viewer     account `json:"viewer"`
 			Repository struct {
 				Issue *issue `json:"issue"`
 			} `json:"repository"`
@@ -116,14 +118,14 @@ func (r Repo) Issue(ctx context.Context, ref run.Ref) (run.Issue, error) {
 			return run.Issue{}, errors.New("GitHub's answer holds no issue")
 		}
 		if first {
-			got = run.Issue{Ref: ref, Title: found.Title, Body: r.text(found.text, ref.Repo, page.Viewer.Login)}
-			got.Body.Edits = append(got.Body.Edits, found.Renames.read(page.Viewer.Login)...)
+			got = run.Issue{Ref: ref, Title: found.Title, Body: r.text(found.text, ref.Repo, bot)}
+			got.Body.Edits = append(got.Body.Edits, found.Renames.read(bot)...)
 			if p := found.Parent; p != nil {
 				got.Parent = &run.Ref{Repo: p.Repository.Name, Number: p.Number}
 			}
 		}
 		for _, comment := range found.Comments.Nodes {
-			got.Comments = append(got.Comments, r.text(comment, ref.Repo, page.Viewer.Login))
+			got.Comments = append(got.Comments, r.text(comment, ref.Repo, bot))
 		}
 		if !found.Comments.Page.More {
 			return got, nil
@@ -134,20 +136,20 @@ func (r Repo) Issue(ctx context.Context, ref run.Ref) (run.Issue, error) {
 
 // text returns a text of an issue in repo. An editor that GitHub doesn't name is
 // an account that nothing is known of.
-func (r Repo) text(t text, repo, viewer string) run.Text {
-	got := run.Text{Body: t.Body, Author: person(t.Author, viewer), At: t.CreatedAt, Edits: t.Edits.read(viewer)}
+func (r Repo) text(t text, repo, bot string) run.Text {
+	got := run.Text{Body: t.Body, Author: person(t.Author, bot), At: t.CreatedAt, Edits: t.Edits.read(bot)}
 	if t.LastEditedAt != nil {
-		got.Edits = append(got.Edits, run.Edit{By: person(t.Editor, viewer), At: *t.LastEditedAt})
+		got.Edits = append(got.Edits, run.Edit{By: person(t.Editor, bot), At: *t.LastEditedAt})
 	}
 	got.Mentions, got.Images = r.links(t.HTML, repo)
 	return got
 }
 
-func person(a *account, viewer string) run.Account {
+func person(a *account, bot string) run.Account {
 	if a == nil {
 		return run.Account{}
 	}
-	return run.Account{Name: a.Login, Person: a.Type == "User", Own: a.Type == "User" && a.Login == viewer}
+	return run.Account{Name: a.Login, Person: a.Type == "User", Own: a.Type == "Bot" && strings.EqualFold(botName(a.Login), bot)}
 }
 
 // links returns the issues that a rendered text mentions, and the images in it
@@ -249,19 +251,27 @@ func (r Repo) Image(ctx context.Context, image run.Image) ([]byte, error) {
 	if err := r.check.Texts(image.Address); err != nil {
 		return nil, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, image.Address, nil)
+	// Only the API gets the token: the other addresses are signed or public.
+	if !strings.HasPrefix(image.Address, r.server.API+"/") {
+		return download(ctx, image.Address, "")
+	}
+	var content []byte
+	err := r.signedIn(ctx, false, func(token string) (err error) {
+		content, err = download(ctx, image.Address, "Bearer "+token)
+		return err
+	})
+	return content, err
+}
+
+func download(ctx context.Context, address, login string) ([]byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, err
 	}
-	// GitHub's API sends the file itself only when it is asked for. Only the API
-	// gets the token: the other addresses are signed or public.
-	if strings.HasPrefix(image.Address, r.server.API+"/") {
-		token, err := r.token()
-		if err != nil {
-			return nil, err
-		}
-		request.Header.Set("Authorization", "Bearer "+token)
+	if login != "" {
+		request.Header.Set("Authorization", login)
 	}
+	// GitHub's API sends the file itself only when it is asked for.
 	request.Header.Set("Accept", "application/vnd.github.raw+json")
 	request.Header.Set("User-Agent", "let-him-cook")
 	response, err := client.Do(request)
@@ -270,7 +280,7 @@ func (r Repo) Image(ctx context.Context, image run.Image) ([]byte, error) {
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub answered %s", response.Status)
+		return nil, &refusal{response.StatusCode, response.Status, "it doesn't hand out the image"}
 	}
 	content, err := io.ReadAll(io.LimitReader(response.Body, maxImage+1))
 	if err != nil {

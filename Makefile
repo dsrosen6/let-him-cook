@@ -3,7 +3,7 @@
 build:
 	CGO_ENABLED=0 go build -o cook .
 
-# The everyday tests: no root, no GitHub token, no Claude usage.
+# The everyday tests: no root, no GitHub App, no Claude usage.
 test:
 	go test -race ./...
 

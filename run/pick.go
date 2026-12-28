@@ -267,7 +267,7 @@ func (r Runner) handBack(ctx context.Context, number int, edit Edit, labels job.
 	ctx = context.WithoutCancel(ctx)
 	return errors.Join(
 		r.Tracker.AddLabel(ctx, number, labels.Waiting),
-		r.comment(ctx, number, editedTag, fmt.Sprintf("The title or text of this issue was edited after it was marked ready, "+
+		r.comment(ctx, number, fmt.Sprintf("The title or text of this issue was edited after it was marked ready, "+
 			"by %s on %s. That account isn't a person with write access to this repo, so the issue isn't built.\n\n"+
 			"Read the issue as it is now. To accept it, add the %s label.",
 			by, edit.At.UTC().Format("2006-01-02 at 15:04 UTC"), prompt.Code(labels.Ready))),

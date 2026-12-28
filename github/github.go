@@ -50,15 +50,14 @@ type Repo struct {
 	server Server
 	name   string // such as owner/repo
 	check  *limit.Check
-	// tokenFile is read for each request, so a token that a person replaces counts
-	// at once.
-	tokenFile string
+	*signIns
+	reports bool // see reporting
 }
 
-// Repo returns the repo with a name such as owner/repo. The runner signs in with
-// the token in the file.
-func (s Server) Repo(name string, check *limit.Check, tokenFile string) Repo {
-	return Repo{s, name, check, tokenFile}
+// Repo returns the repo with a name such as owner/repo. The runner signs in as the App
+// in the file.
+func (s Server) Repo(name string, check *limit.Check, appFile string, now func() time.Time) Repo {
+	return Repo{s, name, check, &signIns{appFile: appFile, now: now, have: map[bool]signIn{}}, false}
 }
 
 var client = &http.Client{Timeout: time.Minute}
@@ -79,23 +78,6 @@ func (r Repo) OpenPullRequest(ctx context.Context, p run.PullRequest) (run.Opene
 		return run.Opened{}, err
 	}
 	return run.Opened(opened), nil
-}
-
-// Maintainer returns the name of the token's account, and the address that GitHub
-// gives it for commits. That one belongs to the account and shows no real one.
-func (r Repo) Maintainer(ctx context.Context) (workspace.Author, error) {
-	var user struct {
-		ID    int64  `json:"id"`
-		Login string `json:"login"`
-		Name  string `json:"name"` // empty when the account has none
-	}
-	if err := r.request(ctx, http.MethodGet, r.server.API+"/user", nil, &user); err != nil {
-		return workspace.Author{}, err
-	}
-	return workspace.Author{
-		Name:  cmp.Or(user.Name, user.Login),
-		Email: fmt.Sprintf("%d+%s@users.noreply.github.com", user.ID, user.Login),
-	}, nil
 }
 
 // Comment adds a comment to an issue or a pull request.
@@ -119,7 +101,7 @@ type refusal struct {
 
 func (r *refusal) Error() string { return fmt.Sprintf("GitHub answered %s: %s", r.text, r.reason) }
 
-// lacksPermission tells a permission that the token doesn't have from other refusals with
+// lacksPermission tells a permission that the App doesn't have from other refusals with
 // the same status, such as too many requests.
 func (r *refusal) lacksPermission() bool {
 	return strings.HasPrefix(r.reason, "Resource not accessible")
@@ -138,17 +120,17 @@ func (r Repo) request(ctx context.Context, method, address string, send, got any
 	if err := r.check.Texts(address, string(body)); err != nil {
 		return err
 	}
-	token, err := r.token()
-	if err != nil {
+	var answer []byte
+	err := r.signedIn(ctx, false, func(token string) (err error) {
+		answer, err = ask(ctx, token, method, address, body)
 		return err
-	}
-	answer, err := ask(ctx, token, method, address, body)
+	})
 	if no, ok := errors.AsType[*refusal](err); ok {
 		switch {
 		case no.status == http.StatusUnauthorized:
-			return refused(fmt.Errorf("%w; the GitHub token of %s ended or was revoked, so replace it with: cook token github", err, r.name))
+			return refused(fmt.Errorf("%w; GitHub doesn't accept a new token of the App either", err))
 		case no.lacksPermission():
-			return refused(fmt.Errorf("%w; the GitHub token of %s lacks a permission, so replace it with: cook token github", err, r.name))
+			return refused(fmt.Errorf("%w; the GitHub App lacks a permission for %s, and cook install says which", err, r.name))
 		}
 	}
 	if err != nil {
@@ -192,7 +174,7 @@ func ask(ctx context.Context, token, method, address string, body []byte) ([]byt
 // Fetch brings a branch into the runner's clone and returns its newest commit.
 func (r Repo) Fetch(ctx context.Context, clone, branch string) (string, error) {
 	kept := fetched(branch)
-	if _, err := r.git(ctx, clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+	if _, err := r.git(ctx, clone, false, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
 		r.remote(), "+refs/heads/"+branch+":"+kept); err != nil {
 		return "", err
 	}
@@ -212,12 +194,13 @@ func (r Repo) Push(ctx context.Context, p limit.Push) error {
 	if err != nil {
 		return err
 	}
-	if err := r.check.Push(ctx, p, base); err != nil {
+	workflows, err := r.check.Push(ctx, p, base)
+	if err != nil {
 		return err
 	}
 	if p.From != "" {
 		// Git would make the branch again after a merge that deleted it.
-		at, err := r.git(ctx, p.Clone, "ls-remote", r.remote(), "refs/heads/"+p.Branch)
+		at, err := r.git(ctx, p.Clone, false, "ls-remote", r.remote(), "refs/heads/"+p.Branch)
 		if err != nil {
 			return err
 		}
@@ -225,7 +208,7 @@ func (r Repo) Push(ctx context.Context, p limit.Push) error {
 			return fmt.Errorf("the branch %s changed or is gone", p.Branch)
 		}
 	}
-	_, err = r.git(ctx, p.Clone, "push", "--quiet", r.remote(), p.Commit+":refs/heads/"+p.Branch)
+	_, err = r.git(ctx, p.Clone, workflows, "push", "--quiet", r.remote(), p.Commit+":refs/heads/"+p.Branch)
 	return err
 }
 

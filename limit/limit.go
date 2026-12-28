@@ -105,40 +105,38 @@ type Push struct {
 	Texts []string
 }
 
-// Push refuses a push that breaks a hard limit. The base is a commit that the work
-// starts from, and what it holds is on GitHub already.
-func (c *Check) Push(ctx context.Context, p Push, base string) error {
+// Push refuses a push that breaks a hard limit, and otherwise says whether it changes CI
+// workflow files. The base is a commit that the work starts from, and what it holds is
+// on GitHub already.
+func (c *Check) Push(ctx context.Context, p Push, base string) (workflowsToo bool, err error) {
 	if p.Branch == p.Base {
-		return fmt.Errorf("%s is the base branch, and a job never pushes to it", p.Branch)
+		return false, fmt.Errorf("%s is the base branch, and a job never pushes to it", p.Branch)
 	}
 	if err := c.Texts(append([]string{p.Branch}, p.Texts...)...); err != nil {
-		return err
+		return false, err
 	}
 	// The token comes first, because the other refusals name files.
 	if err := c.objects(ctx, p, base); err != nil {
-		return err
+		return false, err
 	}
 	own, err := changed(ctx, p, base, job.Folder)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(own) > 0 {
-		return Refusal{
+		return false, Refusal{
 			fmt.Sprintf("the work changes the job's own files, which a job may never do: %s", names(own)),
 			"The work wasn't published, because it changes the job's own files in `" + job.Folder + "`, " +
 				"which a job may never do. It is kept on the server.",
 		}
 	}
-	if slices.Contains(p.Lift, job.CIWorkflows) {
-		return nil
-	}
 	ci, err := changed(ctx, p, base, workflows)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if len(ci) > 0 {
+	if len(ci) > 0 && !slices.Contains(p.Lift, job.CIWorkflows) {
 		const fix = "lift = [\"" + job.CIWorkflows + "\"]"
-		return Refusal{
+		return false, Refusal{
 			fmt.Sprintf("the work changes CI workflow files, which this job may not do: %s; "+
 				"to allow it, set %s in job.toml, commit it and run: cook apply", names(ci), fix),
 			"The work wasn't published, because it changes CI workflow files in `" + workflows + "`, " +
@@ -146,7 +144,7 @@ func (c *Check) Push(ctx context.Context, p Push, base string) error {
 				"To allow such changes, set `" + fix + "` in the job's `job.toml`, commit it and run `cook apply`.",
 		}
 	}
-	return nil
+	return len(ci) > 0, nil
 }
 
 // objects looks for the token in every git object of the push: files, the names of

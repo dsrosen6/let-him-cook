@@ -110,8 +110,8 @@ func (r Runner) cleanUp(ctx context.Context, jobName string) {
 }
 
 // settle deals once with the branch and the issue of a pull request that was closed.
-// The record is what shows that the runner made the branch, because the maintainer's own
-// pull requests come from the same account and can hold a copy of the hidden tag.
+// The record is what shows that this server made the branch. The runner's account can have
+// pull requests from another server too.
 func (r Runner) settle(ctx context.Context, record Record, open openPulls, repo job.Repo) error {
 	number := record.pull()
 	if number == 0 || number == record.Number { // the branch is that of the run before

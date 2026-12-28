@@ -10,14 +10,32 @@ The job unit also mounts `/etc`, read-only, because installed tools need it. So 
 
 Its only way to the internet is a proxy in `cook`, which lets HTTPS through to the hosts that were granted by exact name, and to `api.anthropic.com` for sessions. It refuses any name that leads to the server or its local network. One thing it can't see is which site a session asks for inside an encrypted connection. Some companies serve many sites from the same machines, so a granted host can open more than its name says: through `proxy.golang.org`, a session can also get pages of `www.google.com`. [ADR 0005](docs/adr/0005-the-proxy-checks-the-name-in-the-tls-greeting.md) has the details.
 
-`cook install` then asks for two tokens, which can only be typed in a terminal and are never shown. Each is checked before it is saved, in a file that only your account can read. Run it in a clone of the repo.
+`cook install` then asks for two secrets, which can only be typed in a terminal. The key and the token are never shown. Each is checked before it is saved, in a file that only your account can read. Run it in a clone of the repo.
 
-| Token | How to get it | How it is checked | Who gets it |
+| Secret, one per server | How to get it | How it is checked | Who gets it |
 |---|---|---|---|
-| GitHub, one per repo | A link that `cook install` prints, with everything filled in except the repo | Empty requests, which GitHub refuses either way. The answer shows whether contents, issues and pull requests may be written, and Workflows if that limit is lifted. | Only the runner, which fetches and pushes over HTTPS with it, whatever remote or login you use |
-| Claude, one per server | `claude setup-token` | Claude Code asks the smallest model for one word | Each session, from systemd. The checks that the runner starts don't get it. |
+| The Client ID and private key of a GitHub App | A link that `cook install` prints opens GitHub's page for a new App with everything filled in | GitHub has to accept the key. Then the App has to be installed on the repo with the permissions below. | Only the runner |
+| The Claude token | `claude setup-token` | Claude Code asks the smallest model for one word | Each session, from systemd. The checks that the runner starts don't get it. |
 
-`cook token github` and `cook token claude` replace one later. The Claude token lasts a year, and Claude Code doesn't say when one ends, so `cook` counts from the day that you enter it and shows that date. A session can read the Claude token and could send it to any host that you grant.
+`cook app` and `cook token claude` replace one later. The Claude token lasts a year, and Claude Code doesn't say when one ends, so `cook` counts from the day that you enter it and shows that date. A session can read the Claude token and could send it to any host that you grant.
+
+Everything that the runner does on GitHub comes from the App's bot, such as `let-him-cook-you[bot]`: branches, pull requests, comments, labels and issues. You create the App once and install it on each repo that has a job. It needs no webhook, and these permissions for the repo:
+
+| Permission | What for |
+|---|---|
+| Contents, read and write | Fetching, pushing branches and deleting them |
+| Issues, read and write | Reading issues, comments, labels, "blocked by", and the issue about a broken job |
+| Pull requests, read and write | Opening pull requests, reading what is said on them, and changing their text |
+| Metadata, read | GitHub adds it to every App |
+| Workflows, read and write | Only once a job has `lift = ["ci-workflows"]` |
+
+- **The key** lets whoever has it work as the bot on every repo that the App is installed on, and it doesn't end by itself. So the runner only makes tokens with it. Each is good for one repo and for the permissions above, ends after an hour, and is never saved. A run that takes longer gets new ones. Workflows is in a token only for a push that changes such a file. Whatever remote or login you use for git, the runner fetches and pushes over HTTPS with its own.
+- **Another repo on the same server:** install the App on it too, on GitHub, and run `cook install` in a clone of it. That checks the installation and asks for nothing again.
+- **A repo of an organization:** an owner of the organization has to install the App. As a member, you can ask for that on the App's installation page. An App that belongs to you has to be public for that ("Advanced" in its settings), which only means that others can install it too. An App that belongs to the organization can stay private, but then works only on the organization's repos. To create one there, put `/organizations/NAME` before `/settings` in the printed link.
+- **One App per server:** `cook app` replaces it for every repo there. So when the repos belong to several owners, the App has to be public.
+- **A permission that is added later** counts once whoever installed the App accepts it on GitHub.
+
+[ADR 0006](docs/adr/0006-the-runner-works-on-github-as-an-app.md) has the reasons.
 
 `cook apply`, run in a clone, reads the job files in the last commit under `.claude/let-him-cook/`, shows what changed since the approved copy, and updates that copy after a printed code is typed back. It also writes the job's start times as timers of your own systemd, which doesn't turn them on: `cook resume` does.
 
@@ -66,13 +84,13 @@ A job is broken when it can't work until a person fixes something other than an 
 
 | Cause | When the issue opens |
 |---|---|
-| `checks` or `full_checks` fail on the base branch, the job unit fails its test or doesn't start, the Claude token is refused, the GitHub token lacks a permission, a label or the base branch is gone, or a new Claude Code fails the stand-in session | At once |
+| `checks` or `full_checks` fail on the base branch, the job unit fails its test or doesn't start, the Claude token is refused, the GitHub App can't be used or lacks a permission, a label or the base branch is gone, or a new Claude Code fails the stand-in session | At once |
 | The runner crashes, is killed or runs out of time | The second time without a start in between that worked |
 | Anything else, such as the network | When no start has worked for a full day |
 
 - The issue says what kind of thing happened and the smallest fix, and names the job, a label or the base branch. Output, paths, hosts and accounts stay on the server, in the journal.
 - Each start time tries again what failed. Until that works, no session starts and no issue changes its labels. The runner then comments on its issue, closes it, and goes on with the shift. If a person closes it while the job is still broken, the next start opens it again.
-- No issue opens while the job is paused, when the approved copy can't be read, or when GitHub Issues is off. A GitHub token that is refused altogether, or that can't write issues, can't report itself either. All of these are only in the journal.
+- No issue opens while the job is paused, when the approved copy can't be read, or when GitHub Issues is off. A GitHub App that can't write issues can't report itself either: its key is refused, it isn't installed on the repo or is suspended, or it lacks that permission. All of these are only in the journal.
 - A run by hand reports nothing, because `cook run` says it in the terminal.
 
 When the runner can't say itself what happened, systemd starts a crash reporter, which is one more unit of the job. On a server that had a schedule before there was one, run `cook apply` once more to get it.
@@ -121,7 +139,7 @@ A comment on a pull request that the runner opened continues it. The next start 
 | Answers a numbered decision | The decision leaves the pull request's text. The code changes only when the answer asks for that. The others keep their numbers, and no number is used twice. |
 | Could mean either | A reply that asks |
 
-- **What counts:** a comment or submitted review by a person with write access, when everyone who edited it is one too. The runner uses the maintainer's own account, so its comments start with a hidden tag, and any other from that account is the maintainer's. A bare approval says nothing, so nothing answers it.
+- **What counts:** a comment or submitted review by a person with write access, when everyone who edited it is one too. The runner knows its own comments by the bot's account, and those of other bots don't count. A bare approval says nothing, so nothing answers it.
 - **What is new:** one reply answers all comments, and its hidden tag names them. A comment that no such tag names is new, so the server has nothing to remember. Editing a comment that was answered doesn't make it new.
 - **What is left out:** a pull request's title and text once somebody without write access or a bot edited them, and the issue's if that happened after the build began. Comments on the issue don't count once the pull request is open. The session is told of each.
 - **Keeping the runner away:** assign the pull request to anyone. `cook run 105` still works then, and asks first. Assigning or closing it while a run has it cancels the run, and nothing is pushed.
@@ -129,7 +147,7 @@ A comment on a pull request that the runner opened continues it. The next start 
 - **Your own changes to the text:** a change to the code has the text written again, and only the open decisions and findings stay word for word. So put a note that has to stay in a comment, and link another issue in the sidebar, under "Development".
 - **When it can't go on:** nothing is pushed, the unfinished work is kept, and a comment says why. Only a new comment or `cook run 105` starts it again.
 
-Only pull requests that the runner opened are continued: they have its hidden tag with the issue's number, are by the maintainer's account, and have their branch in the repo itself. The checks run on the base branch first here too, so a broken base branch also holds back replies. A conflict with the base branch isn't resolved yet, by a shift or by hand.
+Only pull requests that the runner opened are continued: they are by its bot, have its hidden tag with the issue's number, and have their branch in the repo itself. The checks run on the base branch first here too, so a broken base branch also holds back replies. A conflict with the base branch isn't resolved yet, by a shift or by hand.
 
 A pull request starts with what a person has to decide, and leaves out what is empty:
 
@@ -142,7 +160,7 @@ A pull request starts with what a person has to decide, and leaves out what is e
 | How to try it | From a checkout of the branch |
 | Below the line | The models, the number of reviews, the checks that passed, a note when the issue's title, text or comments changed since the run started, and steps that the repo's docs ask for and the job skipped |
 
-It gets the label `waiting`, and `ready` and `in_progress` come off the issue. The commits are made again before they are pushed: they are by the maintainer, with Claude as co-author, and hold nothing of the job account. The name is that of the GitHub token's account, and the address is the one that GitHub gives it for commits (`@users.noreply.github.com`).
+It gets the label `waiting`, and `ready` and `in_progress` come off the issue. The commits are made again before they are pushed: they are by the bot, with the App's owner and Claude as co-authors, and hold nothing of the job account. An App of an organization has no person to name. The addresses are the ones that GitHub gives accounts for commits (`@users.noreply.github.com`). A `Signed-off-by` line gets the bot's name too, so if your repo asks for a person's sign-off, that has to come from whoever merges.
 
 Mentions, closing words and HTML in a session's text do nothing on GitHub, also in the title and in commit messages. The runner takes the home folder and the workspace's path out of these texts. It can't recognize other output or names from the server there, so the prompts ask sessions to leave them out. Texts that are too long for GitHub are cut.
 
@@ -161,7 +179,7 @@ Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake 
 | Command | What it does |
 |---|---|
 | `make build` | Builds `cook`, which is one file |
-| `make test` | The everyday tests. They need no root, no GitHub token and no Claude usage. |
+| `make test` | The everyday tests. They need no root, no GitHub App and no Claude usage. |
 | `make systemd-test` | Installs the real job unit and real timers in an LXD container, attacks the unit and has stand-in sessions in it, then deletes the container. It copies your Claude Code there without a login, and never touches your own systemd. |
 | `make prompt-test` | A trial of the prompts with real sessions, which spend Claude usage. It asks before it starts. |
 | `make vet` | `go vet` and `shellcheck` |
@@ -177,7 +195,7 @@ CI runs all of them on every push, the systemd tests on GitHub's own Ubuntu 26.0
 
 Run `make prompt-test` when the wording of a prompt in `prompt/` or the default model setting changes, and only then. It needs a server on which `cook install` has run, and Go outside your home folder, because the job unit can't see in there. A builder builds an issue of a made-up repo, and a reviewer then reads another change to it, with planted faults. The builder fixes what it finds, and a second reviewer reads the fix. It keeps each session's message, answer and change in a new folder under `~/.local/state/let-him-cook/prompt-tests/`, where `report.md` lists the planted faults and what the reviewers found. It doesn't say whether that is good enough: a person or an agent reads it and decides. CI never runs it. The made-up repo and its default models are in `prompttest/`.
 
-Most tests run `cook` as a person would, with stand-ins for what is outside it: a fake `claude` (`claude_test.go`), a fake GitHub with a local git repo (`github_test.go`), a plain process for the job unit, an imitation of your own systemd that never starts anything by itself (`shift_test.go`), and a clock that the test sets. The fake GitHub fails any test in which it receives a merge, an approval, a force-push, a push to the base branch, or a request that it doesn't know.
+Most tests run `cook` as a person would, with stand-ins for what is outside it: a fake `claude` (`claude_test.go`), a fake GitHub with a local git repo and an App of its own (`github_test.go`, `app_github_test.go`), a plain process for the job unit, an imitation of your own systemd that never starts anything by itself (`shift_test.go`), and a clock that the test sets. The fake GitHub fails any test in which it receives a merge, an approval, a force-push, a push to the base branch, a request for a token that is good for more than the runner needs, or a request that it doesn't know.
 
 A setting in the job unit comes with an attack in `jobunit/attacks.go` that fails without it, and a line in `TestSystemdRunInAWeakenedUnit` that shows so.
 

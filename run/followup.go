@@ -231,7 +231,7 @@ func (r Runner) openPull(ctx context.Context) (Pull, error) {
 	case !pull.Open:
 		return pull, cancelledError{fmt.Errorf("the run was cancelled, because pull request %d was closed or merged", number)}
 	case pull.Issue == 0:
-		return pull, cancelledError{fmt.Errorf("the run was cancelled, because pull request %d no longer has the runner's tag", number)}
+		return pull, cancelledError{fmt.Errorf("the run was cancelled, because pull request %d no longer names the issue that the runner built it for", number)}
 	case len(newly) > 0:
 		return pull, cancelledError{fmt.Errorf("the run was cancelled, because pull request %d was assigned to %s", number, strings.Join(newly, ", "))}
 	case r.kept.head != "" && pull.Commit != r.kept.head:
@@ -352,11 +352,8 @@ func (c Comment) render(b *strings.Builder, mark, advice string) {
 }
 
 func (c Comment) by() string {
-	switch {
-	case c.byRunner():
+	if c.byRunner() {
 		return "the runner"
-	case c.Author.Own:
-		return "the maintainer"
 	}
 	return c.Author.Name
 }
@@ -407,7 +404,7 @@ func (r *reviews) goOn() {
 
 // update puts the result of a follow-up on its pull request: the commits on top, if
 // there are any, the text, and one reply to all comments that it was about.
-func (r Runner) update(ctx context.Context, reviews *reviews, b built, maintainer workspace.Author) error {
+func (r Runner) update(ctx context.Context, reviews *reviews, b built, authors Authors) error {
 	// The newest text, because a person may have edited it since.
 	pull, err := r.openPull(ctx)
 	if err != nil {
@@ -426,7 +423,7 @@ func (r Runner) update(ctx context.Context, reviews *reviews, b built, maintaine
 			title = r.title(b.answer, space.Run)
 		}
 		push.Texts = append(push.Texts, b.answer.Title, whole)
-		if push.Commit, err = r.writeAs(ctx, space, b.work.Commit, maintainer); err != nil {
+		if push.Commit, err = r.writeAs(ctx, space, b.work.Commit, authors); err != nil {
 			return err
 		}
 	}
@@ -489,7 +486,7 @@ func (r Runner) say(ctx context.Context, pull Pull, title, body, tag, reply stri
 				return nil
 			}
 		}
-		return r.comment(ctx, pull.Number, tag, reply)
+		return r.comment(ctx, pull.Number, tag+"\n"+reply)
 	})
 	if err != nil {
 		return fmt.Errorf("replying on pull request %d: %w", pull.Number, err)
@@ -516,7 +513,7 @@ func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) erro
 	ctx = context.WithoutCancel(ctx)
 	next := "To have it tried again, comment on this pull request"
 	switch {
-	case e.tag == questionTag:
+	case e.question:
 		next = "Answer in a new comment"
 	case e.raise:
 		next = "Ask for less at a time, or " + raiseLimit + ". Then comment on this pull request"
@@ -525,17 +522,17 @@ func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) erro
 		e.why = fmt.Sprintf("a session says that #%d has to be done first.", e.blockedBy)
 	}
 	why := e.why
-	if e.tag != refusedTag {
+	if !e.refused {
 		why = "Nothing was pushed, because " + why
 	}
 	if kept {
 		why += keptOnServer
 	}
 	tag := gaveUpOnTag(r.kept.ids)
-	commentErr := r.comment(ctx, number, tag, why+"\n\n"+next+".")
+	commentErr := r.comment(ctx, number, tag+"\n"+why+"\n\n"+next+".")
 	if refusal, refused := errors.AsType[limit.Refusal](commentErr); refused {
 		err = errors.Join(err, commentErr)
-		commentErr = r.comment(ctx, number, tag, refusal.Comment()+"\n\n"+next+".")
+		commentErr = r.comment(ctx, number, tag+"\n"+refusal.Comment()+"\n\n"+next+".")
 	}
 	if commentErr != nil {
 		return errors.Join(err, fmt.Errorf("saying on pull request %d why the run ended: %w", number, commentErr))

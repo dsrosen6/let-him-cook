@@ -29,7 +29,6 @@ query($owner: String!, $name: String!, $number: Int!) {
 // only a part of an issue wouldn't close it, so the issue itself doesn't name it.
 const pullsQuery = `
 query($owner: String!, $name: String!, $after: String) {
-	viewer { login }
 	repository(owner: $owner, name: $name) {
 		pullRequests(states: OPEN, first: 100, after: $after) {
 			pageInfo { hasNextPage endCursor }
@@ -113,12 +112,15 @@ func (r Repo) Standing(ctx context.Context, number int) (run.Standing, error) {
 
 // OwnPulls returns the open pull requests that the runner opened.
 func (r Repo) OwnPulls(ctx context.Context) ([]run.OwnPull, error) {
+	bot, err := r.bot(ctx)
+	if err != nil {
+		return nil, err
+	}
 	owner, name, _ := strings.Cut(r.name, "/")
 	variables := map[string]any{"owner": owner, "name": name, "after": nil}
 	var own []run.OwnPull
 	for {
 		var page struct {
-			Viewer     account `json:"viewer"`
 			Repository struct {
 				Pulls openPulls `json:"pullRequests"`
 			} `json:"repository"`
@@ -131,7 +133,7 @@ func (r Repo) OwnPulls(ctx context.Context) ([]run.OwnPull, error) {
 			if pull.Head == nil {
 				continue
 			}
-			if issue := run.BuiltFor(pull.Body, person(pull.Author, page.Viewer.Login), pull.Head.Name, r.name); issue != 0 {
+			if issue := run.BuiltFor(pull.Body, person(pull.Author, bot), pull.Head.Name, r.name); issue != 0 {
 				own = append(own, run.OwnPull{Number: pull.Number, Issue: issue, Address: pull.Address})
 			}
 		}

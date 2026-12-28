@@ -423,7 +423,6 @@ func (r Runner) stopped(ctx context.Context, labels job.Labels) error {
 	}
 	return errors.Join(r.handOver(ctx, labels, len(made) > 0, ending{
 		err: stop,
-		tag: gaveUpTag,
 		why: "this run was stopped by hand.",
 	}), err)
 }

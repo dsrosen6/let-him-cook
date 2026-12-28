@@ -32,9 +32,9 @@ func newRunnable(t *testing.T) runnable {
 	c.link("env", "sh")
 	c.installUnits()
 	c.mustApply()
-	r := runnable{clone: c, hub: newGitHub(t, c.dir)}
+	r := runnable{clone: c, hub: newHub(c)}
 	r.env = append(r.env, "STANDIN_GITHUB="+r.hub.url)
-	r.putGitHubToken()
+	r.putApp()
 	r.hub.addIssue(12, "Export the list", "As CSV, please.")
 	t.Cleanup(r.endAll)
 	return r
@@ -48,11 +48,6 @@ func (r runnable) putToken(text string) {
 	}
 }
 
-// gitHubTokenFile is where the GitHub token of owner/repo is.
-func (c clone) gitHubTokenFile() string {
-	return filepath.Join(c.home(), ".local/state/let-him-cook/repos/owner/repo/github-token")
-}
-
 // home is the home folder that cook gets.
 func (c clone) home() string {
 	c.t.Helper()
@@ -63,13 +58,6 @@ func (c clone) home() string {
 	}
 	c.t.Fatal("there is no home folder")
 	return ""
-}
-
-func (r runnable) putGitHubToken() {
-	r.t.Helper()
-	if err := os.WriteFile(r.gitHubTokenFile(), []byte(gitHubToken+"\n"), 0o600); err != nil {
-		r.t.Fatal(err)
-	}
 }
 
 // start prepares cook run with a fake claude that does the given thing.

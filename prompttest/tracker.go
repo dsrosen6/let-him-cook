@@ -20,7 +20,7 @@ func (t tracker) Issue(_ context.Context, ref run.Ref) (run.Issue, error) {
 		return run.Issue{}, run.ErrNoAccess
 	}
 	title, body, _ := strings.Cut(issue, "\n\n")
-	maintainer := run.Account{Name: "maintainer", Person: true, Own: true}
+	maintainer := run.Account{Name: "maintainer", Person: true}
 	return run.Issue{Ref: ref, Title: title, Body: run.Text{Body: strings.TrimSpace(body), Author: maintainer}}, nil
 }
 
@@ -78,7 +78,7 @@ func (t tracker) Setup(context.Context, string, ...string) (run.Setup, error) {
 	return run.Setup{Issues: true, Base: true}, nil
 }
 
-func (t tracker) CheckToken(context.Context, bool) error { return nil }
+func (t tracker) CheckApp(context.Context, bool) error { return nil }
 
 func (t tracker) FindIssue(context.Context, string) (int, error) { return 0, nil }
 
@@ -90,6 +90,6 @@ func (t tracker) ReopenIssue(context.Context, int, string) error { return nil }
 
 func (t tracker) CloseIssue(context.Context, int) error { return nil }
 
-func (t tracker) Maintainer(context.Context) (workspace.Author, error) {
-	return workspace.Author{Name: "Maintainer", Email: "maintainer@example.com"}, nil
+func (t tracker) Authors(context.Context) (run.Authors, error) {
+	return run.Authors{Bot: workspace.Author{Name: "Runner", Email: "runner@example.com"}}, nil
 }

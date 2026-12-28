@@ -109,7 +109,7 @@ func TestWithoutDecisions(t *testing.T) {
 	if got := w.without([]int{1}); got != want {
 		t.Errorf("without both:\n%s\nwant:\n%s", got, want)
 	}
-	if got := BuiltFor(want, Account{Name: "maintainer", Person: true, Own: true}, "owner/repo", "owner/repo"); got != 100 {
+	if got := BuiltFor(want, Account{Name: "cook[bot]", Own: true}, "owner/repo", "owner/repo"); got != 100 {
 		t.Errorf("it then counts for issue %d", got)
 	}
 }

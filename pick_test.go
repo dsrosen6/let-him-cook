@@ -59,7 +59,6 @@ func (g *fakeGitHub) queryMarked(w http.ResponseWriter, label string, after *str
 		found = append(found, answer)
 	}
 	respond(w, http.StatusOK, map[string]any{"data": map[string]any{
-		"viewer":     map[string]any{"login": "maintainer"},
 		"repository": map[string]any{"issues": onePage(found, after)},
 	}})
 }
@@ -222,7 +221,7 @@ func TestScheduleHandsAnEditedIssueBack(t *testing.T) {
 	r.hub.addIssue(11, "Built", "") // the shift goes on with the others
 	out := r.shift("builds")
 	r.wantBuilt(11, 13)
-	contains(t, r.onlyComment(out), "<!-- let-him-cook: edited -->\n", "by `stranger` on 2026-12-27 at 11:00 UTC",
+	contains(t, r.onlyComment(out), "by `stranger` on 2026-12-27 at 11:00 UTC",
 		"To accept it, add the `ready-for-agent` label.")
 	if want := []string{"-ready-for-agent", "+needs-maintainer", "comment"}; !slices.Equal(r.hub.changes[:3], want) {
 		t.Errorf("cook first changed %q, want %q", r.hub.changes[:3], want)

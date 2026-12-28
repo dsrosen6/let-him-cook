@@ -40,7 +40,7 @@ func (g *fakeGitHub) queryIssue(w http.ResponseWriter, r *http.Request) {
 	err = json.Unmarshal(body, &asked)
 	v := asked.Variables
 	known := err == nil && !strings.Contains(asked.Query, "mutation")
-	if known && (g.queryBroken(w, asked.Query, body) || g.queryClosed(w, asked.Query, body)) {
+	if known && (g.queryBroken(w, asked.Query, body, g.permits(r, "contents")) || g.queryClosed(w, asked.Query, body)) {
 		return
 	}
 	switch {
@@ -108,7 +108,7 @@ func (g *fakeGitHub) queryIssue(w http.ResponseWriter, r *http.Request) {
 		found["parent"] = map[string]any{"number": n, "repository": map[string]any{"nameWithOwner": repo}}
 	}
 	respond(w, http.StatusOK, map[string]any{"data": map[string]any{
-		"viewer": map[string]any{"login": "maintainer"}, "repository": map[string]any{"issue": found},
+		"repository": map[string]any{"issue": found},
 	}})
 }
 

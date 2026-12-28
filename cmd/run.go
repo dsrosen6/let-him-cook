@@ -138,7 +138,7 @@ func crashReporter(outside Outside, repo string, out io.Writer) (run.Runner, err
 	return run.Runner{
 		Home:     home,
 		Repo:     repo,
-		Tracker:  outside.GitHub.Repo(repo, check, token.GitHubPath(home, repo)),
+		Tracker:  outside.GitHub.Repo(repo, check, token.AppPath(home), outside.Clock.Now),
 		Sessions: claude.Code{},
 		Clock:    outside.Clock,
 		Out:      out,

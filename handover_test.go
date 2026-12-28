@@ -21,18 +21,15 @@ func idOf(number int) int { return 7_000_000_000 + number }
 // handleHandover adds what the fake GitHub does with the state of issues. Its
 // answers have the shape that GitHub's had on 2026-12-27.
 func (g *fakeGitHub) handleHandover(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/user", func(w http.ResponseWriter, _ *http.Request) {
-		respond(w, http.StatusOK, map[string]any{"id": 4711, "login": "maintainer", "name": "The Maintainer"})
-	})
 	const path = "/api/repos/owner/repo/issues/{number}"
 	// with calls f with an issue that exists, and stores what f changes.
 	with := func(f func(w http.ResponseWriter, r *http.Request, number int, issue *fakeIssue)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodGet && g.refuses(w, "Issues") {
-				return
-			}
 			g.mu.Lock()
 			defer g.mu.Unlock()
+			if r.Method != http.MethodGet && g.failing(w, "label") {
+				return
+			}
 			number, _ := strconv.Atoi(r.PathValue("number"))
 			name := fmt.Sprintf("owner/repo#%d", number)
 			issue, ok := g.issues[name]
@@ -152,9 +149,6 @@ func (r runnable) onlyComment(out string) string {
 		r.t.Fatalf("the issue has the comments %q, want one\n%s", comments, out)
 	}
 	comment := comments[0]
-	if !strings.HasPrefix(comment, "<!-- let-him-cook: ") {
-		r.t.Errorf("the comment has no hidden tag:\n%s", comment)
-	}
 	lacks(r.t, comment, r.madeUpServer.dir, "/workspace", "Segmentation", "is broken", "exit code 139", madeUpToken, "%!")
 	return comment
 }
@@ -174,7 +168,7 @@ func TestRunHandsOverWorkThatNeverPasses(t *testing.T) {
 	t.Parallel()
 	r := newChecked(t, []string{fast}, []string{full})
 	out := r.mustFail("leaves fast, fast, fast (left)")
-	contains(t, r.handedOver(out), "gave up -->", "the check `echo \"fast on $(git log -1 --format=%s)\"", "never passed",
+	contains(t, r.handedOver(out), "the check `echo \"fast on $(git log -1 --format=%s)\"", "never passed",
 		"it ended with exit code 3", "The work so far is kept on the server", "To have it built again, "+addReady)
 	contains(t, out, "Issue 12 now has the label needs-maintainer")
 }
@@ -198,7 +192,7 @@ func TestRunHandsOverAfterASecondFailure(t *testing.T) {
 			t.Parallel()
 			r := newRunnable(t)
 			comment := r.handedOver(r.mustFail(claude))
-			contains(t, comment, append(wants, "gave up -->", "failed twice")...)
+			contains(t, comment, append(wants, "failed twice")...)
 			if claude == "commits nothing" {
 				lacks(t, comment, "is kept")
 			}
@@ -240,13 +234,13 @@ func TestRunAsksOnTheIssue(t *testing.T) {
 func TestRunDoesNotAskWithTheToken(t *testing.T) {
 	t.Parallel()
 	r := newRunnable(t)
-	contains(t, r.handedOver(r.mustFail("asks with the token")), "refused -->", "the Claude token was found in it", addReady)
+	contains(t, r.handedOver(r.mustFail("asks with the token")), "the Claude token was found in it", addReady)
 }
 
 func TestRunHandsOverWhatBreaksAHardLimit(t *testing.T) {
 	t.Parallel()
 	r := newRunnable(t)
-	contains(t, r.handedOver(r.mustFail("changes a CI workflow")), "refused -->", "To have it built again, "+addReady)
+	contains(t, r.handedOver(r.mustFail("changes a CI workflow")), "To have it built again, "+addReady)
 }
 
 func TestRunMarksAnIssueAsBlocked(t *testing.T) {
@@ -271,7 +265,7 @@ func TestRunMarksAnIssueAsBlocked(t *testing.T) {
 			if want := append(slices.Clone(before), 5); !slices.Equal(slices.Compact(want), issue.blockedBy) {
 				t.Errorf("the issue is blocked by %v", issue.blockedBy)
 			}
-			contains(t, r.onlyComment(out), "blocked -->", "#5 has to be done first", "Finish and close #5.")
+			contains(t, r.onlyComment(out), "#5 has to be done first", "Finish and close #5.")
 			if got := r.left("claude.sessions"); got != "stand-in\nreal\n" {
 				t.Errorf("the sessions were:\n%s", got)
 			}
@@ -291,7 +285,7 @@ func TestRunDoesNotAcceptEveryBlocker(t *testing.T) {
 				"owner/repo#7": {title: "Later", blockedBy: []int{12}},
 			})
 			comment := r.handedOver(r.mustFail(fmt.Sprint("waits for ", number)))
-			contains(t, comment, "gave up -->", fmt.Sprintf("#%d has to be done first", number), "isn't another open issue", "then "+addReady)
+			contains(t, comment, fmt.Sprintf("#%d has to be done first", number), "isn't another open issue", "then "+addReady)
 			if got := r.hub.issue().blockedBy; len(got) > 0 {
 				t.Errorf("the issue is blocked by %v", got)
 			}
@@ -409,7 +403,7 @@ func TestRunHandsOverAfterTwoCrashesInAFixRound(t *testing.T) {
 	t.Parallel()
 	r := newReviewed(t, 1, "must fix")
 	out := r.mustFail("leaves good, crash, crash")
-	contains(t, r.handedOver(out), "gave up -->", "failed twice", "is kept on the server", addReady)
+	contains(t, r.handedOver(out), "failed twice", "is kept on the server", addReady)
 	lacks(t, out, "The fix is dropped")
 }
 

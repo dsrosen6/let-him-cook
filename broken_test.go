@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/dsrosen6/let-him-cook/github"
 )
 
 // secrets is what a check here prints, and what must stay on the server.
@@ -41,7 +43,7 @@ func (r runnable) report() fakeIssue {
 	}
 	contains(r.t, all[0].body, "<!-- let-him-cook: broken build-issues -->\n", "**What happened:** ", "**To fix it:** ")
 	lacks(r.t, all[0].title+all[0].body, r.madeUpServer.dir, "/home", "/workspace", "alice", "internal", "is broken", "exit code",
-		"127.0.0.1", madeUpToken, gitHubToken, "sk-ant", "%!")
+		"127.0.0.1", madeUpToken, inKey(), "ghs_", "sk-ant", "%!")
 	return all[0]
 }
 
@@ -59,7 +61,7 @@ func (r runnable) closed() {
 	if len(all) != 1 || !all[0].closed {
 		r.t.Fatalf("the issues that cook opened are %+v, want one that is closed\n%s", all, r.left("shift.log"))
 	}
-	if c := all[0].comments; len(c) != 1 || c[0].body != "<!-- let-him-cook: works -->\nThe job works again." {
+	if c := all[0].comments; len(c) != 1 || c[0].body != "The job works again." || c[0].by != bot {
 		r.t.Errorf("its comments are %+v", c)
 	}
 	if _, err := os.Stat(r.state("broken/build-issues.json")); !os.IsNotExist(err) {
@@ -101,6 +103,10 @@ func TestABrokenJobReportsItselfOnce(t *testing.T) {
 	good := func(r *runnable) { good(*r) }
 	apiLabel := func(name string) func(r *runnable) { return func(r *runnable) { r.hub.lack(name) } }
 	allLabels := func(r *runnable) { r.hub.lack() }
+	permission := func(name, level string) func(r *runnable) {
+		return func(r *runnable) { r.hub.changeApp(func(app *fakeApp) { app.permissions[name] = level }) }
+	}
+	app := []string{"GitHub App", "lacks a permission that a person has to give it or accept", "`cook install` in a clone"}
 	for name, tt := range map[string]struct {
 		breakIt, fix func(r *runnable)
 		sessions     int // that start before it is noticed
@@ -126,11 +132,15 @@ func TestABrokenJobReportsItselfOnce(t *testing.T) {
 			sessions: 1,
 			says:     []string{"Claude doesn't accept the token", "`cook token claude`"},
 		},
-		"a permission of the GitHub token": {
-			breakIt:  func(r *runnable) { r.hub.refuseToken("Pull requests") },
-			fix:      func(r *runnable) { r.hub.refuseToken() },
-			sessions: 1,
-			says:     []string{"the token lacks a permission", "`cook token github`"},
+		"a permission of the App": {breakIt: permission("pull_requests", "read"), fix: permission("pull_requests", "write"), says: app},
+		// Then the base branch can't be read either.
+		"the permission for branches": {breakIt: permission("contents", "read"), fix: permission("contents", "write"), says: app},
+		"a permission that is taken away during a run": {
+			breakIt: func(r *runnable) {
+				hub := r.hub
+				hub.whenAsked(func() { hub.changeApp(func(app *fakeApp) { delete(app.permissions, "pull_requests") }) })
+			},
+			fix: permission("pull_requests", "write"), sessions: 1, says: app,
 		},
 		"a new Claude Code": {
 			breakIt: func(r *runnable) { r.env = append(r.env, "STANDIN_CLAUDE_STANDIN=crashes") },
@@ -193,6 +203,31 @@ func TestABrokenJobReportsItselfOnce(t *testing.T) {
 			r.closed()
 		})
 	}
+}
+
+// The lift needs one more permission, and without it a push could fail after a whole run.
+func TestALiftedLimitWithoutItsPermissionIsReported(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t)
+	const file = "jobs/build-issues/job.toml"
+	text, err := os.ReadFile(filepath.Join(r.dir, jobFiles, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.write(file, strings.Replace(string(text), "lift = []", `lift = ["ci-workflows"]`, 1))
+	r.commit()
+	r.mustApply()
+	for i := range 2 {
+		contains(t, r.at(time.Duration(i)*time.Hour, "builds"), "no write access to: Workflows", "The job is broken, and issue 500 says so.")
+		contains(t, r.report().body, "lacks a permission", "`cook install`")
+	}
+	if got := r.sessions(); got > 0 {
+		t.Errorf("%d sessions started", got)
+	}
+	r.hub.changeApp(workflowsToo)
+	r.at(2*time.Hour, "changes a CI workflow")
+	r.closed()
+	r.wantBuilt(12)
 }
 
 // The checks run on the base branch before a follow-up too.
@@ -277,8 +312,11 @@ func TestThereIsNeverASecondReport(t *testing.T) {
 		for i := range 3 { // so that it is on a later page
 			r.hub.addIssue(600+i, "Newer", "")
 		}
-		// Somebody else's issue with the same tag is not cook's.
-		r.hub.set(map[string]fakeIssue{"owner/repo#700": {title: "A copy", fakeText: fakeText{by: "stranger", body: "<!-- let-him-cook: broken build-issues -->\n"}}})
+		// Somebody else's issue with the same tag is not cook's, whoever that is.
+		const copied = "<!-- let-him-cook: broken build-issues -->\n"
+		r.hub.set(map[string]fakeIssue{"owner/repo#700": {title: "A copy", fakeText: fakeText{by: "stranger", body: copied}},
+			"owner/repo#701": {title: "The maintainer's copy", fakeText: fakeText{by: "maintainer", body: copied}},
+			"owner/repo#702": {title: "Another bot's copy", fakeText: fakeText{by: "helper[bot]", body: copied}}})
 		r.setChecks([]string{failingCheck}, nil)
 		r.hub.fail("open, only the answer", 1)
 		contains(t, r.at(0, "builds"), "no issue on GitHub could be made to say so")
@@ -386,19 +424,43 @@ func TestWhatCannotBeReportedOnGitHub(t *testing.T) {
 		}
 		r.noReport("without an approved copy")
 	})
-	t.Run("GitHub refuses the token", func(t *testing.T) {
-		t.Parallel()
-		r := newScheduled(t)
-		if err := os.WriteFile(r.gitHubTokenFile(), []byte("github_pat_old\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		contains(t, r.at(0, "builds"), "cook token github", "no issue on GitHub could be made to say so")
-		r.noReport("without a token")
-		r.putGitHubToken()
-		r.at(time.Hour, "builds")
-		r.wantBuilt(12)
-		r.noReport("once it works")
-	})
+	_, other := newKey()
+	for name, tt := range map[string]struct {
+		breakIt, fix func(r runnable)
+		says         string
+	}{
+		"GitHub refuses the App's key": {
+			func(r runnable) { r.saveApp(github.App{ClientID: clientID, Key: other}) }, func(r runnable) { r.putApp() }, "cook app"},
+		"no App has the Client ID": {
+			func(r runnable) { r.saveApp(github.App{ClientID: "Iv23another", Key: appsKey().text}) }, func(r runnable) { r.putApp() }, "cook app"},
+		"the App is gone from the server": {func(r runnable) { os.Remove(r.appFile()) }, func(r runnable) { r.putApp() }, "cook app"},
+		"the App isn't installed": {
+			func(r runnable) { r.hub.changeApp(func(app *fakeApp) { app.missing = true }) },
+			func(r runnable) { r.hub.changeApp(func(app *fakeApp) { app.missing = false }) }, "isn't installed on owner/repo"},
+		"the App is suspended": {
+			func(r runnable) { r.hub.changeApp(func(app *fakeApp) { app.suspended = true }) },
+			func(r runnable) { r.hub.changeApp(func(app *fakeApp) { app.suspended = false }) }, "is suspended for owner/repo"},
+		"the App can't write issues": {
+			func(r runnable) { r.hub.changeApp(func(app *fakeApp) { app.permissions["issues"] = "read" }) },
+			func(r runnable) { r.hub.changeApp(func(app *fakeApp) { app.permissions["issues"] = "write" }) }, "no write access to: Issues"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newScheduled(t)
+			tt.breakIt(r)
+			out := r.at(0, "builds")
+			contains(t, out, tt.says, "The job is broken, and no issue on GitHub could be made to say so")
+			lacks(t, out, inKey(), strings.Split(other, "\n")[5], "ghs_")
+			r.noReport("without the App")
+			if got := r.sessions(); got > 0 {
+				t.Errorf("%d sessions started", got)
+			}
+			tt.fix(r)
+			r.at(time.Hour, "builds")
+			r.wantBuilt(12)
+			r.noReport("once it works")
+		})
+	}
 }
 
 // One crash alone isn't reported, but a day without a start that worked is.

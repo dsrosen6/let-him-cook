@@ -39,7 +39,7 @@ func TestSessionReadsOnlyCommentsThatCount(t *testing.T) {
 		comment fakeText
 		by      string // empty when it doesn't count
 	}{
-		{"the maintainer", fakeText{by: "maintainer"}, "the maintainer"},
+		{"the maintainer", fakeText{by: "maintainer"}, "maintainer"},
 		{"a collaborator", fakeText{by: "colleague"}, "colleague"},
 		{"an outsider", fakeText{by: "stranger"}, ""},
 		{"a former collaborator", fakeText{by: "former"}, ""},
@@ -54,11 +54,14 @@ func TestSessionReadsOnlyCommentsThatCount(t *testing.T) {
 		{"edited by a deleted account", fakeText{by: "maintainer", editedBy: []string{""}}, ""},
 		{"edited more often than GitHub lists", fakeText{by: "maintainer", editedBy: []string{"maintainer"}, edits: 1}, ""},
 		{"an outsider's, edited by the maintainer", fakeText{by: "stranger", editedBy: []string{"maintainer"}}, ""},
-		{"the runner's question", fakeText{by: "maintainer", body: question}, "the runner, with a question from an earlier session"},
-		{"another one of the runner's", fakeText{by: "maintainer", body: "<!-- let-him-cook: failed -->\n"}, ""},
-		{"the maintainer quoting the runner", fakeText{by: "maintainer", body: "> " + question}, "the maintainer"},
+		{"the runner's question", fakeText{by: bot, body: question}, "the runner, with a question from an earlier session"},
+		{"another one of the runner's", fakeText{by: bot}, ""},
+		{"the runner's question, edited by a bot", fakeText{by: bot, body: question, editedBy: []string{"helper[bot]"}}, ""},
+		{"the maintainer quoting the runner", fakeText{by: "maintainer", body: "> " + question}, "maintainer"},
 		{"the hidden tag from an outsider", fakeText{by: "stranger", body: question}, ""},
 		{"the hidden tag from a collaborator", fakeText{by: "colleague", body: question}, "colleague"},
+		{"the hidden tag from the maintainer", fakeText{by: "maintainer", body: question}, "maintainer"},
+		{"the hidden tag from another bot", fakeText{by: "helper[bot]", body: question}, ""},
 	}
 	r := newRunnable(t)
 	issue := fakeIssue{title: "Export the list", fakeText: fakeText{body: "As CSV, please.", by: "stranger"}}
@@ -124,7 +127,7 @@ func TestSessionReadsTheIssuesAround(t *testing.T) {
 	contains(t, message,
 		"<background-X issue=\"other/plans#3\" is=\"parent\">\n# The plan\n\nThe plan's text, with #11.\n\n"+
 			"<comment-X by=\"colleague\">\nA colleague's plan.\n</comment-X>\n</background-X>\n\nLeft out of issue other/plans#3: 1 comment. ",
-		"<background-X issue=\"owner/repo#4\" is=\"mentioned\">\n\n<comment-X by=\"the maintainer\">\nWhat four needs.\n",
+		"<background-X issue=\"owner/repo#4\" is=\"mentioned\">\n\n<comment-X by=\"maintainer\">\nWhat four needs.\n",
 		"Left out of issue owner/repo#4: its title and text. ",
 		"Left out of issue owner/repo#5: its title and text. ",
 		"Left out of issue owner/repo#6: its title and text. ",
@@ -248,14 +251,14 @@ func TestSessionDoesNotReadHiddenComments(t *testing.T) {
 			fakeText: fakeText{by: "stranger", body: "As CSV.<!-- hidden in the issue -->\n\n" + code + "\n\nSee #4, #5 and #6."},
 			comments: []fakeText{
 				{by: "colleague", body: "With a header.\n\n<!-- hidden, never closed\n\nhidden too"},
-				{body: question + "Which columns?"},
+				{by: bot, body: question + "Which columns?"},
 			},
 		},
 		"owner/repo#3": {title: "The plan", fakeText: fakeText{body: "The plan's text. <!-- hidden in the parent -->"}},
 		"owner/repo#4": {title: "Four", fakeText: fakeText{by: "stranger", body: "Text four."},
 			comments: []fakeText{{body: "What four needs. <!-- hidden in its comment -->"}}},
 		"owner/repo#5": {title: "Five", fakeText: fakeText{body: code}},
-		"owner/repo#6": {title: "Six", fakeText: fakeText{by: "stranger", body: "<!-- hidden and left out -->"}, comments: []fakeText{{body: question + "Really?"}}},
+		"owner/repo#6": {title: "Six", fakeText: fakeText{by: "stranger", body: "<!-- hidden and left out -->"}, comments: []fakeText{{by: bot, body: question + "Really?"}}},
 	})
 	r.mustRun("builds", "12")
 
