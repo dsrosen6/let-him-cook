@@ -171,7 +171,7 @@ func (g *fakeGitHub) queryPull(w http.ResponseWriter, number int, commentsAfter,
 		state = "MERGED"
 	}
 	renames := editsBy(p.renamedBy, "")
-	found := g.text(fakeText{body: p.Body, by: p.by, editedBy: p.editedBy, at: "2026-12-27T12:30:00Z"})
+	found := g.text(fakeText{body: p.Body, by: cmp.Or(p.by, bot), editedBy: p.editedBy, at: "2026-12-27T12:30:00Z"})
 	// Without a new end after the last page, as GitHub has it.
 	page := func(all []any, after *string) map[string]any {
 		made := onePage(all, after)
@@ -191,7 +191,7 @@ func (g *fakeGitHub) queryPull(w http.ResponseWriter, number int, commentsAfter,
 		found[name] = value
 	}
 	respond(w, http.StatusOK, map[string]any{"data": map[string]any{
-		"viewer": map[string]any{"login": "maintainer"}, "repository": map[string]any{"pullRequest": found},
+		"repository": map[string]any{"pullRequest": found},
 	}})
 }
 
@@ -218,7 +218,7 @@ func (g *fakeGitHub) rewritePull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.pulls[i].Title, g.pulls[i].Body = send.Title, send.Body
-	g.pulls[i].editedBy = append(slices.Clone(g.pulls[i].editedBy), "maintainer")
+	g.pulls[i].editedBy = append(slices.Clone(g.pulls[i].editedBy), bot)
 	g.changes = append(g.changes, "rewrite")
 	respond(w, http.StatusOK, g.pulls[i])
 }

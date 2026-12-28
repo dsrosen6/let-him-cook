@@ -227,7 +227,7 @@ func TestStopHandsTheWorkToAPerson(t *testing.T) {
 				t.Error("cook run, which followed it, succeeded")
 			}
 			comment := r.handedOver(out)
-			contains(t, comment, "gave up -->", "this run was stopped by hand", addReady)
+			contains(t, comment, "this run was stopped by hand", addReady)
 			list := r.unfinished()
 			if tt.kept {
 				contains(t, out, "cook unfinished lists it")
@@ -380,9 +380,7 @@ func TestWaitingMarkComesOffWhileItIsBuilt(t *testing.T) {
 func TestRunGoesOnWithoutTheInProgressLabel(t *testing.T) {
 	t.Parallel()
 	r := newRunnable(t)
-	r.hub.mu.Lock()
-	r.hub.lacks = []string{"Issues"}
-	r.hub.mu.Unlock()
+	r.hub.fail("label", 100)
 	out, _ := r.run("builds", "12")
 	contains(t, out, "Issue 12 doesn't show that it is being built", "Opened ", "The next run or cook stop corrects that")
 }

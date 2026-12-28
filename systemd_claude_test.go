@@ -60,7 +60,7 @@ func runRealClaude(t *testing.T, budget string) (runnable, string, error) {
 		Home:     home(t),
 		Repo:     "owner/repo",
 		Claude:   program,
-		Tracker:  gitHubAt(r.hub.url).Repo("owner/repo", check, r.gitHubTokenFile()),
+		Tracker:  gitHubAt(r.hub.url).Repo("owner/repo", check, r.appFile(), setClock{filepath.Join(r.madeUpServer.dir, "clock")}.Now),
 		Sessions: onlyStandIns{},
 		Clock:    run.SystemClock{},
 		Out:      &said,

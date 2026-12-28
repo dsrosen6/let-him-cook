@@ -32,6 +32,14 @@ _Avoid_: Installed job, deployed job, cache
 The shared program that carries out a job. It is the same for every repo, and it is not a Claude session.
 _Avoid_: Driver, orchestrator, daemon
 
+**App**:
+The GitHub App that a person creates once and installs on each repo with a job, so that the runner can work there.
+_Avoid_: Token (the runner makes those with the App's key), integration, bot (the App's account)
+
+**Bot**:
+The App's account on GitHub. Everything the runner does there comes from it, and by it the runner knows its own pull requests, issues and comments.
+_Avoid_: Machine account, the runner's user, job account (a user on the server)
+
 **Clash**:
 A rule, setting or habit of a repo that would make a job fail or do the wrong thing, or that would undo its work. A person decides whether to change it, work around it or leave it.
 _Avoid_: Finding (the reviewer's), conflict (a git conflict), problem
@@ -94,7 +102,7 @@ _Avoid_: Permission, exception, allowlist entry
 
 **Job account**:
 The separate user on the server that a job's sessions and checks run as. It holds none of the maintainer's credentials.
-_Avoid_: Bot, service user, machine account (a GitHub identity)
+_Avoid_: Bot (the App's account on GitHub), service user
 
 **Job unit**:
 The restricted place on the server where a job's sessions and checks run. Nothing outside the job's own work is reachable from it unless granted.

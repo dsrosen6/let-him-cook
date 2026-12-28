@@ -181,9 +181,10 @@ func Clean() error {
 
 // git runs git commands in a folder.
 type git struct {
-	dir string
-	env []string  // on top of this program's own
-	in  io.Reader // what the command reads, if anything
+	dir  string
+	env  []string  // on top of this program's own
+	in   io.Reader // what the command reads, if anything
+	file *os.File  // see GitWith
 }
 
 // run returns what the command printed, without the line break at the end.
@@ -201,6 +202,9 @@ func (g git) stream(ctx context.Context, out io.Writer, args ...string) error {
 	cmd.Dir, cmd.Env = g.dir, append(env, g.env...)
 	if g.in != nil {
 		cmd.Stdin = g.in
+	}
+	if g.file != nil {
+		cmd.ExtraFiles = []*os.File{g.file}
 	}
 	cmd.Stdout, cmd.Stderr = out, &said
 	if err := cmd.Run(); err != nil {

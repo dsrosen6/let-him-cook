@@ -59,7 +59,7 @@ func (g *fakeGitHub) queryClosed(w http.ResponseWriter, query string, body []byt
 			g.answering()
 		}
 	}
-	respond(w, http.StatusOK, map[string]any{"data": map[string]any{"viewer": map[string]any{"login": "maintainer"}, "repository": repo}})
+	respond(w, http.StatusOK, map[string]any{"data": map[string]any{"repository": repo}})
 	return true
 }
 

@@ -11,7 +11,10 @@ import (
 )
 
 // The maintainer, as the fake GitHub knows them.
-const maintainer = "The Maintainer <4711+maintainer@users.noreply.github.com>"
+const (
+	maintainer = "The Maintainer <4711+maintainer@users.noreply.github.com>"
+	botAuthor  = bot + " <815+" + bot + "@users.noreply.github.com>"
+)
 
 // labelsOf returns the labels of an issue.
 func (g *fakeGitHub) labelsOf(number int) []string {
@@ -173,17 +176,17 @@ func TestSessionsCannotActThroughTheirTexts(t *testing.T) {
 	}
 }
 
-func TestCommitsAreByTheMaintainer(t *testing.T) {
+func TestCommitsAreByTheBot(t *testing.T) {
 	t.Parallel()
-	const claude = "Co-Authored-By: Claude <noreply@anthropic.com>"
+	const claude = "Co-Authored-By: " + maintainer + "\nCo-Authored-By: Claude <noreply@anthropic.com>"
 	for name, tt := range map[string]struct{ message, want string }{
 		"one line":                 {"build it", "build it\n\n" + claude},
 		"with a body":              {"build it\n\nIt was: needed.\nMuch.", "build it\n\nIt was: needed.\nMuch.\n\n" + claude},
 		"with a trailer":           {"build it\n\nRefs: none", "build it\n\nRefs: none\n" + claude},
 		"a subject like a trailer": {"feat: build it", "feat: build it\n\n" + claude},
 		"with Claude in it": {"build it\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
-			"build it\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>"},
-		"signed off": {"build it\n\nSigned-off-by: cook-job <cook-job@server.lan>", "build it\n\nSigned-off-by: " + maintainer + "\n" + claude},
+			"build it\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>\nCo-Authored-By: " + maintainer},
+		"signed off": {"build it\n\nSigned-off-by: cook-job <cook-job@server.lan>", "build it\n\nSigned-off-by: " + botAuthor + "\n" + claude},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -191,7 +194,7 @@ func TestCommitsAreByTheMaintainer(t *testing.T) {
 			r.says(tt.message, nil)
 			r.mustRun("says", "12")
 			head := r.hub.openPulls()[0].Head
-			if got := r.hub.git(r.hub.repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>", head); got != maintainer+"|"+maintainer {
+			if got := r.hub.git(r.hub.repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>", head); got != botAuthor+"|"+botAuthor {
 				t.Errorf("the commit is by %s", got)
 			}
 			if got := r.hub.git(r.hub.repo, "log", "-1", "--format=%B", head); got != tt.want {
@@ -210,7 +213,7 @@ func TestCommitsKeepTheirShape(t *testing.T) {
 	log := func(format string) string {
 		return r.hub.git(r.hub.repo, "log", "--topo-order", "--format="+format, "main.."+head)
 	}
-	if got := log("%an %ai"); got != strings.TrimSpace(strings.Repeat("The Maintainer 2026-12-01 10:00:00 +0200\n", 4)) {
+	if got := log("%an %ai"); got != strings.TrimSpace(strings.Repeat(bot+" 2026-12-01 10:00:00 +0200\n", 4)) {
 		t.Errorf("the commits are by:\n%s", got)
 	}
 	if got := strings.Fields(log("%P")); len(got) != 5 {
@@ -284,9 +287,7 @@ func maxShown(text string) int { return strings.LastIndex(text[:65_000/2-10], " 
 func TestLabelsThatCannotBeSet(t *testing.T) {
 	t.Parallel()
 	r := newRunnable(t)
-	r.hub.mu.Lock()
-	r.hub.lacks = []string{"Issues"}
-	r.hub.mu.Unlock()
+	r.hub.fail("label", 100)
 	out, err := r.run("builds", "12")
 	if err == nil {
 		t.Error("cook run succeeded")

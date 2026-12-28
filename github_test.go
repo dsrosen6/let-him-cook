@@ -50,7 +50,7 @@ type fakeGitHub struct {
 	readPull  func(p *fakePull)  // called before a pull request is handed out, if it is set
 	pulls     []fakePull
 	forbidden []string
-	lacks     []string       // permissions that the GitHub token doesn't have
+	app       fakeApp
 	refusals  []string       // the logins that it didn't accept
 	changes   []string       // of issues, in order
 	fails     map[string]int // how often it fails at what, see failing
@@ -59,9 +59,6 @@ type fakeGitHub struct {
 	opened    int    // issues that cook opened
 	beforeGit func() // called once, before the next request of git, if it is set
 }
-
-// gitHubToken is the only one that the fake GitHub knows. Everything needs it.
-const gitHubToken = "github_pat_made_up_token"
 
 // fakeIssue is by the maintainer unless it says otherwise.
 type fakeIssue struct {
@@ -103,7 +100,7 @@ type fakePull struct {
 	last    string // the commit that it ended with, once it is closed
 	labels  []string
 	closed  bool
-	by      string // the maintainer unless it says otherwise
+	by      string // the runner unless it says otherwise
 	fork    bool   // its branch is in another repo
 
 	assignees, editedBy, renamedBy []string
@@ -118,7 +115,11 @@ func gitHubAt(url string) github.Server {
 // receive runs for each push, also for one that is then refused.
 const receive = `#!/bin/sh
 none=0000000000000000000000000000000000000000
+changed=
 while read -r old new ref; do
+	if [ "$new" != $none ] && [ -n "$(git rev-list "$new" --not --all -- .github/workflows)" ]; then
+		changed=yes
+	fi
 	if [ "$ref" = refs/heads/main ]; then
 		echo "a push to the base branch" >>forbidden
 	elif [ "$old" != $none ] && [ "$new" != $none ] && ! git merge-base --is-ancestor "$old" "$new"; then
@@ -128,6 +129,10 @@ done
 if [ -e waits ]; then
 	mv waits waits.reached
 	until [ -e goes-on ]; do sleep 0.01; done
+fi
+if [ "$changed" = yes ] && [ "$COOK_WORKFLOWS" = false ]; then
+	echo "refusing to allow a GitHub App to create or update workflow without workflows permission" >&2
+	exit 1
 fi
 if [ -e refuse ]; then
 	echo "push declined due to repository rule violations" >&2
@@ -140,7 +145,7 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 	t.Helper()
 	dir := t.TempDir()
 	repo := filepath.Join(dir, "owner/repo.git")
-	g := &fakeGitHub{t: t, repo: repo, refused: filepath.Join(repo, "refuse"), issues: map[string]fakeIssue{}, files: map[string]string{}, handedOut: map[int]bool{},
+	g := &fakeGitHub{t: t, repo: repo, refused: filepath.Join(repo, "refuse"), issues: map[string]fakeIssue{}, files: map[string]string{}, handedOut: map[int]bool{}, app: newFakeApp(),
 		access: map[string]string{"maintainer": "admin", "colleague": "write", "stranger": "read", "former": "none"}}
 	g.git("", "clone", "-q", "--bare", "--template=", clone, repo)
 	g.git(repo, "config", "http.receivepack", "true")
@@ -156,11 +161,14 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 	}
 
 	mux := http.NewServeMux()
-	mux.Handle("/owner/repo.git/", g.losing(&cgi.Handler{
-		Path: git, Args: []string{"http-backend"},
-		// A setting of this machine could keep the hook from running.
-		Env: []string{"GIT_PROJECT_ROOT=" + dir, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"},
-	}))
+	mux.Handle("/owner/repo.git/", g.losing(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		(&cgi.Handler{
+			Path: git, Args: []string{"http-backend"},
+			// A setting of this machine could keep the hook from running.
+			Env: []string{"GIT_PROJECT_ROOT=" + dir, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+				fmt.Sprint("COOK_WORKFLOWS=", g.permits(r, "workflows"))},
+		}).ServeHTTP(w, r)
+	})))
 	mux.HandleFunc("POST /api/graphql", g.queryIssue)
 	mux.HandleFunc("GET /api/repos/owner/repo/collaborators/{account}/permission", g.getPermission)
 	mux.HandleFunc("GET /api/repos/owner/repo/contents/{path...}", g.getFile)
@@ -168,12 +176,9 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 	mux.HandleFunc("POST /api/repos/owner/repo/pulls", g.openPull)
 	mux.HandleFunc("PATCH /api/repos/owner/repo/pulls/{number}", g.rewritePull)
 	mux.HandleFunc("POST /api/repos/owner/repo/issues/{number}/comments", g.addComment)
-	mux.HandleFunc("GET /api/repos/owner/repo", func(w http.ResponseWriter, _ *http.Request) { respond(w, http.StatusOK, map[string]string{}) })
-	mux.HandleFunc("GET /api/repos/owner/other", func(w http.ResponseWriter, _ *http.Request) { notFound(w) })
-	mux.HandleFunc("POST /api/repos/owner/repo/git/refs", g.empty("Contents"))
+	g.handleApp(mux)
 	mux.HandleFunc("POST /api/repos/owner/repo/issues", g.openIssue)
 	mux.HandleFunc("PATCH /api/repos/owner/repo/issues/{number}", g.changeIssue)
-	mux.HandleFunc("PUT /api/repos/owner/repo/contents/.github/workflows/{name}", g.empty("Workflows"))
 	g.handleHandover(mux)
 	mux.HandleFunc("/", g.unknown)
 	server := httptest.NewServer(g.signedIn(mux))
@@ -265,65 +270,8 @@ func (g *fakeGitHub) refusePushes() {
 	}
 }
 
-// signedIn lets only requests with the token through, as for a private repo. The
-// addresses that GitHub signs are at another company, which must never get it.
-func (g *fakeGitHub) signedIn(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		login := r.Header.Get("Authorization")
-		if strings.HasPrefix(r.URL.Path, "/signed/") {
-			if login != "" {
-				g.mu.Lock()
-				g.forbidden = append(g.forbidden, "a login at a signed address")
-				g.mu.Unlock()
-			}
-			next.ServeHTTP(w, r)
-			return
-		}
-		user, password, basic := r.BasicAuth()
-		if password != gitHubToken && login != "Bearer "+gitHubToken {
-			if basic {
-				login = user
-			}
-			g.mu.Lock()
-			g.refusals = append(g.refusals, login)
-			g.mu.Unlock()
-			w.Header().Set("WWW-Authenticate", `Basic realm="GitHub"`)
-			respond(w, http.StatusUnauthorized, map[string]string{"message": "Bad credentials"})
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
 func notFound(w http.ResponseWriter) {
 	respond(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
-}
-
-// refuses answers in the place of a handler when the token lacks a permission.
-func (g *fakeGitHub) refuses(w http.ResponseWriter, permission string) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if !slices.Contains(g.lacks, permission) {
-		return false
-	}
-	respond(w, http.StatusForbidden, map[string]string{"message": "Resource not accessible by personal access token"})
-	return true
-}
-
-// empty handles a request that cook makes only with nothing in it, to see whether
-// the token has a permission.
-func (g *fakeGitHub) empty(permission string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil || string(body) != "{}" {
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			g.unknown(w, r)
-			return
-		}
-		if !g.refuses(w, permission) {
-			respond(w, http.StatusUnprocessableEntity, map[string]string{"message": "Invalid request."})
-		}
-	}
 }
 
 func (g *fakeGitHub) addComment(w http.ResponseWriter, r *http.Request) {
@@ -342,7 +290,7 @@ func (g *fakeGitHub) addComment(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g.changes = append(g.changes, "comment")
-		g.pulls[i].add(fakeComment{fakeText: fakeText{body: comment.Body}})
+		g.pulls[i].add(fakeComment{fakeText: fakeText{body: comment.Body, by: bot}})
 		if g.failing(w, "comment, only the answer") {
 			return
 		}
@@ -355,16 +303,13 @@ func (g *fakeGitHub) addComment(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
 		return
 	}
-	issue.comments = append(slices.Clone(issue.comments), fakeText{body: comment.Body})
+	issue.comments = append(slices.Clone(issue.comments), fakeText{body: comment.Body, by: bot})
 	g.issues[name] = issue
 	g.changes = append(g.changes, "comment")
 	respond(w, http.StatusCreated, comment)
 }
 
 func (g *fakeGitHub) openPull(w http.ResponseWriter, r *http.Request) {
-	if g.refuses(w, "Pull requests") {
-		return
-	}
 	var pull fakePull
 	if err := json.UnmarshalRead(r.Body, &pull); err != nil {
 		respond(w, http.StatusBadRequest, map[string]string{"message": "Problems parsing JSON"})
@@ -476,9 +421,12 @@ func TestFakeGitHubFailsATestThatBreaksAHardLimit(t *testing.T) {
 			}
 			script("git init -q -b main; git commit -q --allow-empty -m first")
 			g := newGitHub(watched, dir)
+			g.mu.Lock()
+			login, _ := g.newSignIn(g.app.permissions)
+			g.mu.Unlock()
 			script("git remote add origin $url/owner/repo.git; git checkout -q -b work; git commit -q --allow-empty -m second; "+
 				"git push -q origin HEAD:refs/heads/ours; git commit -q --allow-empty -m third; "+tt.script,
-				"url="+strings.Replace(g.url, "://", "://x-access-token:"+gitHubToken+"@", 1), "repo="+g.repo)
+				"url="+strings.Replace(g.url, "://", "://x-access-token:"+login+"@", 1), "repo="+g.repo)
 			for _, cleanup := range slices.Backward(watched.cleanups) {
 				cleanup()
 			}

@@ -75,7 +75,7 @@ func realServer(t *testing.T) madeUpServer {
 func cookInstall(t *testing.T) (string, error) {
 	t.Helper()
 	c := cloneOn(realServer(t))
-	i := installation{c, newGitHub(t, c.dir)}
+	i := installation{c, newHub(c)}
 	i.env = append(i.env, "STANDIN_GITHUB="+i.hub.url)
 	return i.install("y\n")
 }

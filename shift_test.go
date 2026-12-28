@@ -582,7 +582,7 @@ func TestAnEditBeforeTheTextIsCopiedIsNoticed(t *testing.T) {
 				}
 				return
 			}
-			contains(t, r.handedOver(out), "<!-- let-him-cook: edited -->\n", "by `stranger` on 2026-12-27 at 11:00 UTC")
+			contains(t, r.handedOver(out), "by `stranger` on 2026-12-27 at 11:00 UTC")
 			contains(t, r.must("status", "12"), "ended without a pull request, and the issue says why", "Read the issue, then add the ready-for-agent label")
 		})
 	}

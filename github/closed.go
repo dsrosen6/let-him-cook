@@ -113,6 +113,6 @@ func (r Repo) DeleteBranch(ctx context.Context, clone, branch, commit string) er
 		return errors.New("it isn't known where the branch should end") // git would then only want it to be there
 	}
 	ref := "refs/heads/" + branch
-	_, err := r.git(ctx, clone, "push", "--quiet", "--force-with-lease="+ref+":"+commit, r.remote(), ":"+ref)
+	_, err := r.git(ctx, clone, false, "push", "--quiet", "--force-with-lease="+ref+":"+commit, r.remote(), ":"+ref)
 	return err
 }

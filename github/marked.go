@@ -14,7 +14,6 @@ import (
 const markedQuery = standingFields + `
 fragment account on Actor { __typename login }
 query($owner: String!, $name: String!, $label: String!, $after: String) {
-	viewer { login }
 	repository(owner: $owner, name: $name) {
 		issues(states: OPEN, labels: [$label], first: 20, after: $after, orderBy: { field: CREATED_AT, direction: ASC }) {
 			pageInfo { hasNextPage endCursor }
@@ -49,11 +48,11 @@ type edits struct {
 
 // read returns the edits. Those that GitHub didn't list are older. Nothing is known of who
 // made them, and one can have come as late as the oldest that is listed.
-func (e edits) read(viewer string) []run.Edit {
+func (e edits) read(bot string) []run.Edit {
 	var all []run.Edit
 	var oldest time.Time
 	for _, node := range e.Nodes {
-		all = append(all, run.Edit{By: person(node.By, viewer), At: node.At})
+		all = append(all, run.Edit{By: person(node.By, bot), At: node.At})
 		if oldest.IsZero() || node.At.Before(oldest) {
 			oldest = node.At
 		}
@@ -87,12 +86,15 @@ type marked struct {
 
 // Marked returns the open issues with a label.
 func (r Repo) Marked(ctx context.Context, label string) ([]run.Marked, error) {
+	bot, err := r.bot(ctx)
+	if err != nil {
+		return nil, err
+	}
 	owner, name, _ := strings.Cut(r.name, "/")
 	variables := map[string]any{"owner": owner, "name": name, "label": label, "after": nil}
 	var all []run.Marked
 	for {
 		var page struct {
-			Viewer     account `json:"viewer"`
 			Repository struct {
 				Issues struct {
 					Page  pageInfo `json:"pageInfo"`
@@ -105,7 +107,7 @@ func (r Repo) Marked(ctx context.Context, label string) ([]run.Marked, error) {
 		}
 		issues := page.Repository.Issues
 		for _, issue := range issues.Nodes {
-			all = append(all, issue.read(label, page.Viewer.Login))
+			all = append(all, issue.read(label, bot))
 		}
 		if !issues.Page.More {
 			return all, nil
@@ -116,19 +118,19 @@ func (r Repo) Marked(ctx context.Context, label string) ([]run.Marked, error) {
 
 // read returns the issue. Without an event for the label, such as after more than a
 // hundred others, nothing is known of who added it.
-func (m *marked) read(label, viewer string) run.Marked {
+func (m *marked) read(label, bot string) run.Marked {
 	got := run.Marked{Number: m.Number, Standing: m.standing.read()}
 	for _, assignee := range m.Assignees.Nodes {
 		got.Assignees = append(got.Assignees, assignee.Login)
 	}
 	for _, event := range m.Labelings.Nodes {
 		if strings.EqualFold(event.Label.Name, label) {
-			got.ReadyBy, got.ReadyAt = person(event.By, viewer), event.At
+			got.ReadyBy, got.ReadyAt = person(event.By, bot), event.At
 		}
 	}
-	got.Edits = slices.Concat(m.Renames.read(viewer), m.Edits.read(viewer))
+	got.Edits = slices.Concat(m.Renames.read(bot), m.Edits.read(bot))
 	if m.LastEditedAt != nil {
-		got.Edits = append(got.Edits, run.Edit{By: person(m.Editor, viewer), At: *m.LastEditedAt})
+		got.Edits = append(got.Edits, run.Edit{By: person(m.Editor, bot), At: *m.LastEditedAt})
 	}
 	return got
 }

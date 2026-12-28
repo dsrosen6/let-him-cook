@@ -4,9 +4,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/dsrosen6/let-him-cook/github"
 	"github.com/dsrosen6/let-him-cook/job"
 	"github.com/dsrosen6/let-him-cook/limit"
 )
@@ -55,6 +58,7 @@ func TestRunPublishesALiftedWorkflowChange(t *testing.T) {
 	}
 	r.nothingPublished()
 	r.mustApply()
+	r.hub.changeApp(workflowsToo)
 	r.mustRun("changes a CI workflow", "12")
 	contains(t, r.hub.git(r.hub.repo, "ls-tree", "-r", "--name-only", r.hub.openPulls()[0].Head), ".github/workflows/ci.yml")
 	if comments := r.hub.commentsOn(12); len(comments) != 1 {
@@ -147,9 +151,10 @@ base() { git checkout -q main; put ` + ci + ` newer; put ` + own + ` newer; git 
 			hub = newGitHub(t, dir)
 			script("git checkout -q -b work; " + tt.script)
 
-			signIn := filepath.Join(t.TempDir(), "github-token")
-			if err := os.WriteFile(signIn, []byte(gitHubToken+"\n"), 0o600); err != nil {
-				t.Fatal(err)
+			app := filepath.Join(t.TempDir(), "app")
+			putApp(t, app, github.App{ClientID: clientID, Key: appsKey().text})
+			if slices.Contains(tt.lift, job.CIWorkflows) {
+				hub.changeApp(func(app *fakeApp) { app.permissions["workflows"] = "write" })
 			}
 			token := filepath.Join(t.TempDir(), "token")
 			if err := os.WriteFile(token, []byte(madeUpToken), 0o600); err != nil {
@@ -159,7 +164,7 @@ base() { git checkout -q main; put ` + ci + ` newer; put ` + own + ` newer; git 
 			if err != nil {
 				t.Fatal(err)
 			}
-			repo := gitHubAt(hub.url).Repo("owner/repo", check, signIn)
+			repo := gitHubAt(hub.url).Repo("owner/repo", check, app, time.Now)
 			if _, err := repo.Fetch(t.Context(), dir, "main"); err != nil {
 				t.Fatal(err)
 			}

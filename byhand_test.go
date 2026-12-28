@@ -103,10 +103,9 @@ func (g *fakeGitHub) queryPulls(w http.ResponseWriter, after *string) {
 			continue
 		}
 		pulls = append(pulls, map[string]any{"number": firstPull + i, "url": p.Address, "body": p.Body,
-			"author": account(cmp.Or(p.by, "maintainer")), "headRepository": p.headRepo()})
+			"author": account(cmp.Or(p.by, bot)), "headRepository": p.headRepo()})
 	}
 	respond(w, http.StatusOK, map[string]any{"data": map[string]any{
-		"viewer":     map[string]any{"login": "maintainer"},
 		"repository": map[string]any{"pullRequests": onePage(pulls, after)},
 	}})
 }

@@ -1,5 +1,5 @@
 // Package install creates the parts of let-him-cook that need root, and has the
-// tokens entered.
+// GitHub App and the Claude token entered.
 package install
 
 import (
@@ -45,8 +45,8 @@ type rootCommand struct {
 	input string
 }
 
-// Run shows the root commands, runs them after a yes, tests the job units, and asks
-// for each token that was never entered.
+// Run shows the root commands, runs them after a yes, tests the job units, asks for
+// each token that was never entered, and looks at the others.
 func Run(ctx context.Context, in io.Reader, out io.Writer, home string, unit JobUnit, tokens []token.Token) error {
 	if err := checkSystemd(ctx); err != nil {
 		return err
@@ -114,7 +114,12 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, home string, unit Job
 			return err
 		}
 		if !missing {
-			fmt.Fprintf(out, "\nThis server has %s already. To replace it, run: %s\n%s", t.Name, t.Command, t.About())
+			fmt.Fprintf(out, "\nThis server has %s already. To replace it, run: %s\n", t.Name, t.Command)
+			about, err := t.About(ctx)
+			if err != nil {
+				return err
+			}
+			fmt.Fprint(out, about)
 			continue
 		}
 		if err := t.Enter(ctx, in, out); err != nil {

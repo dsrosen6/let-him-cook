@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/dsrosen6/let-him-cook/limit"
 	"github.com/dsrosen6/let-him-cook/run"
@@ -30,9 +31,9 @@ func TestNoRequestCarriesTheToken(t *testing.T) {
 		w.Write([]byte("{}"))
 	}))
 	defer server.Close()
-	r := Server{API: server.URL}.Repo("owner/repo", check, file)
+	r := Server{API: server.URL}.Repo("owner/repo", check, "", time.Now)
+	r.have[false] = signIn{token: "ghs_made-up", ends: time.Now().Add(time.Hour)}
 
-	// The file also stands for that of the GitHub token, which isn't looked for.
 	send := func(method, path string, body any) error {
 		return r.call(t.Context(), method, path, body, new(struct{}))
 	}

@@ -60,19 +60,26 @@ type Tracker interface {
 	// AddBlocker marks an issue as blocked by another one, or returns
 	// ErrCannotBlock.
 	AddBlocker(ctx context.Context, number, blocker int) error
-	// Setup says whether the base branch and the labels are there.
+	// Setup says whether the base branch and the labels are there. An empty base isn't
+	// looked for.
 	Setup(ctx context.Context, base string, labels ...string) (Setup, error)
-	// CheckToken returns a BrokenError when the runner's token lacks something.
-	CheckToken(ctx context.Context, workflows bool) error
+	// CheckApp returns a BrokenError when the runner can't work as its App on the repo, or
+	// not with all that it needs. Changing CI workflow files needs more.
+	CheckApp(ctx context.Context, workflows bool) error
 	// FindIssue returns the runner's own open issue whose text starts with the tag, or 0.
 	FindIssue(ctx context.Context, tag string) (number int, err error)
 	OpenIssue(ctx context.Context, title, body string, labels []string) (number int, err error)
 	// ReopenIssue also gives the issue another text.
 	ReopenIssue(ctx context.Context, number int, body string) error
 	CloseIssue(ctx context.Context, number int) error
-	// Maintainer returns the name and address that the maintainer's commits can have
-	// in public.
-	Maintainer(ctx context.Context) (workspace.Author, error)
+	// Authors returns whose the commits are, with names and addresses that can be public.
+	Authors(ctx context.Context) (Authors, error)
+}
+
+// Authors are those of a run's commits, beside Claude.
+type Authors struct {
+	Bot        workspace.Author // the runner's account
+	Maintainer workspace.Author // co-author of each commit, or zero when it isn't known who that is
 }
 
 // PullRequest asks to merge the branch Head into the branch Base.
@@ -244,7 +251,6 @@ func (r Runner) build(ctx context.Context, repo job.Repo, theJob job.Job) error 
 			if errors.Is(err, errMoved) {
 				err = ending{
 					err: err,
-					tag: gaveUpTag,
 					why: fmt.Sprintf("somebody pushed to its branch during each of the %d tries.", mostRestarts+1),
 				}
 			}
@@ -292,7 +298,7 @@ func (r Runner) attempt(ctx context.Context, repo job.Repo, theJob job.Job, fold
 	if err != nil {
 		return workspace.Work{}, err
 	}
-	maintainer, err := r.Tracker.Maintainer(ctx)
+	authors, err := r.Tracker.Authors(ctx)
 	if err != nil {
 		return workspace.Work{}, fmt.Errorf("asking whose commits the work will be: %w", err)
 	}
@@ -353,9 +359,9 @@ func (r Runner) attempt(ctx context.Context, repo job.Repo, theJob job.Job, fold
 		}
 		r.step("Publishing the work.")
 		if request.pull != nil {
-			err = r.update(ctx, reviews, b, maintainer)
+			err = r.update(ctx, reviews, b, authors)
 		} else {
-			err = r.publish(ctx, reviews, b, maintainer, "let-him-cook/"+r.kept.Run)
+			err = r.publish(ctx, reviews, b, authors, "let-him-cook/"+r.kept.Run)
 		}
 	}
 	if deleteErr != nil {
@@ -494,7 +500,6 @@ func usable(ctx context.Context, space workspace.Workspace, answer Answer, work 
 	} else if !follows {
 		return ending{
 			err: unusableError{errors.New("the session rewrote commits that were there before it, so its work can't be published")},
-			tag: gaveUpTag,
 			why: "the session rewrote commits that were there before it.",
 		}
 	}
@@ -503,7 +508,7 @@ func usable(ctx context.Context, space workspace.Workspace, answer Answer, work 
 
 // publish pushes finished work to a new branch and opens the pull request. After
 // that the issue waits for nobody, and the pull request for a person.
-func (r Runner) publish(ctx context.Context, reviews *reviews, b built, maintainer workspace.Author, branch string) error {
+func (r Runner) publish(ctx context.Context, reviews *reviews, b built, authors Authors, branch string) error {
 	space, repo, issue := reviews.checks.space, reviews.checks.repo, reviews.request.issue
 	changed, err := r.changed(ctx, issue)
 	if err != nil {
@@ -513,7 +518,7 @@ func (r Runner) publish(ctx context.Context, reviews *reviews, b built, maintain
 	if err != nil {
 		return err
 	}
-	commit, err := r.writeAs(ctx, space, b.work.Commit, maintainer)
+	commit, err := r.writeAs(ctx, space, b.work.Commit, authors)
 	if err != nil {
 		return err
 	}
@@ -555,13 +560,13 @@ func (r Runner) publish(ctx context.Context, reviews *reviews, b built, maintain
 	return nil
 }
 
-// writeAs makes the run's commits the maintainer's.
-func (r Runner) writeAs(ctx context.Context, space workspace.Workspace, commit string, maintainer workspace.Author) (string, error) {
-	commit, err := space.WriteAs(ctx, commit, maintainer, func(message string) string {
-		return r.commitMessage(message, space.Run, fmt.Sprintf("%s <%s>", maintainer.Name, maintainer.Email))
+// writeAs makes the run's commits the bot's.
+func (r Runner) writeAs(ctx context.Context, space workspace.Workspace, commit string, authors Authors) (string, error) {
+	commit, err := space.WriteAs(ctx, commit, authors.Bot, func(message string) string {
+		return r.commitMessage(message, space.Run, authors)
 	})
 	if err != nil {
-		return "", fmt.Errorf("making the commits the maintainer's: %w", err)
+		return "", fmt.Errorf("making the commits the bot's: %w", err)
 	}
 	return commit, nil
 }

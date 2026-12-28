@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -18,8 +17,9 @@ import (
 // firstReport is the number of the first issue that cook opens on the fake GitHub.
 const firstReport = 500
 
-// queryBroken answers what cook asks about the setup of the repo and its own issues.
-func (g *fakeGitHub) queryBroken(w http.ResponseWriter, query string, body []byte) bool {
+// queryBroken answers what cook asks about the setup of the repo and its own issues. The
+// token may be one that can't read the contents of the repo.
+func (g *fakeGitHub) queryBroken(w http.ResponseWriter, query string, body []byte, contents bool) bool {
 	setup := strings.Contains(query, "hasIssuesEnabled")
 	if !setup && !strings.Contains(query, "all: issues(states: OPEN") {
 		return false
@@ -39,8 +39,15 @@ func (g *fakeGitHub) queryBroken(w http.ResponseWriter, query string, body []byt
 	repo := map[string]any{}
 	if setup {
 		repo["hasIssuesEnabled"], repo["base"] = !g.issuesOff, nil
-		if branch := strings.TrimPrefix(v["ref"].(string), "refs/heads/"); g.tip(branch) != "" {
-			repo["base"] = map[string]any{"name": branch}
+		if ref, asked := v["ref"].(string); asked {
+			if !contents {
+				respond(w, http.StatusOK, map[string]any{"data": nil, "errors": []any{map[string]any{
+					"type": "FORBIDDEN", "message": "Resource not accessible by integration"}}})
+				return true
+			}
+			if branch := strings.TrimPrefix(ref, "refs/heads/"); g.tip(branch) != "" {
+				repo["base"] = map[string]any{"name": branch}
+			}
 		}
 		for i := 0; v[fmt.Sprint("label", i)] != nil; i++ {
 			name := v[fmt.Sprint("label", i)].(string)
@@ -66,7 +73,7 @@ func (g *fakeGitHub) queryBroken(w http.ResponseWriter, query string, body []byt
 		}
 		repo["all"] = onePage(all, after)
 	}
-	respond(w, http.StatusOK, map[string]any{"data": map[string]any{"viewer": map[string]any{"login": "maintainer"}, "repository": repo}})
+	respond(w, http.StatusOK, map[string]any{"data": map[string]any{"repository": repo}})
 	return true
 }
 
@@ -74,14 +81,6 @@ func (g *fakeGitHub) openIssue(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		return // cook hung up
-	}
-	if string(body) == "{}" {
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		g.empty("Issues")(w, r)
-		return
-	}
-	if g.refuses(w, "Issues") {
-		return
 	}
 	var send struct {
 		Title  string   `json:"title"`
@@ -108,7 +107,7 @@ func (g *fakeGitHub) openIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	number := firstReport + g.opened
 	g.opened++
-	g.issues[fmt.Sprint("owner/repo#", number)] = fakeIssue{title: send.Title, fakeText: fakeText{body: send.Body}, labels: send.Labels}
+	g.issues[fmt.Sprint("owner/repo#", number)] = fakeIssue{title: send.Title, fakeText: fakeText{body: send.Body, by: bot}, labels: send.Labels}
 	if g.failing(w, "open, only the answer") {
 		return
 	}
@@ -117,9 +116,6 @@ func (g *fakeGitHub) openIssue(w http.ResponseWriter, r *http.Request) {
 
 // changeIssue closes an issue, or opens it again with another text.
 func (g *fakeGitHub) changeIssue(w http.ResponseWriter, r *http.Request) {
-	if g.refuses(w, "Issues") {
-		return
-	}
 	var send struct {
 		State  string `json:"state"`
 		Reason string `json:"state_reason"`
@@ -172,11 +168,4 @@ func (g *fakeGitHub) turnIssues(on bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.issuesOff = !on
-}
-
-// refuseToken has the GitHub token lack permissions, and nothing else.
-func (g *fakeGitHub) refuseToken(permissions ...string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.lacks = permissions
 }

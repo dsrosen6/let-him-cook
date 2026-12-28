@@ -13,11 +13,9 @@ import (
 )
 
 // pullQuery reads a pull request with one page of its comments and one of its reviews.
-// A review that isn't submitted yet is shown to its author, so to the runner too when it
-// is the maintainer's. The totalCount of a pull request's events is that of all kinds.
+// GitHub shows a review that isn't submitted yet only to its author. The totalCount of a pull request's events is that of all kinds.
 const pullQuery = textFields + `
 query($owner: String!, $name: String!, $number: Int!, $comments: String, $reviews: String) {
-	viewer { login }
 	repository(owner: $owner, name: $name) {
 		pullRequest(number: $number) {
 			url title state headRefName headRefOid
@@ -99,12 +97,15 @@ type review struct {
 
 // Pull returns a pull request as it is now, with all its comments and submitted reviews.
 func (r Repo) Pull(ctx context.Context, number int) (run.Pull, error) {
+	bot, err := r.bot(ctx)
+	if err != nil {
+		return run.Pull{}, err
+	}
 	owner, name, _ := strings.Cut(r.name, "/")
 	variables := map[string]any{"owner": owner, "name": name, "number": number, "comments": nil, "reviews": nil}
 	var got run.Pull
 	for first := true; ; first = false {
 		var page struct {
-			Viewer     account `json:"viewer"`
 			Repository struct {
 				Pull *pull `json:"pullRequest"`
 			} `json:"repository"`
@@ -112,14 +113,14 @@ func (r Repo) Pull(ctx context.Context, number int) (run.Pull, error) {
 		if err := r.query(ctx, pullQuery, variables, &page); err != nil {
 			return run.Pull{}, err
 		}
-		found, viewer := page.Repository.Pull, page.Viewer.Login
+		found := page.Repository.Pull
 		if found == nil {
 			return run.Pull{}, errors.New("GitHub's answer holds no pull request")
 		}
 		if first {
 			got = run.Pull{Number: number, Address: found.Address, Title: found.Title, Branch: found.Branch, Commit: found.Commit,
-				Body: r.text(found.text, r.name, viewer)}
-			got.Body.Edits = append(got.Body.Edits, found.Renames.read(viewer)...)
+				Body: r.text(found.text, r.name, bot)}
+			got.Body.Edits = append(got.Body.Edits, found.Renames.read(bot)...)
 			got.Open, got.Merged = found.State == "OPEN", found.State == "MERGED"
 			for _, label := range found.Labels.Nodes {
 				got.Labels = append(got.Labels, label.Name)
@@ -132,11 +133,11 @@ func (r Repo) Pull(ctx context.Context, number int) (run.Pull, error) {
 			}
 		}
 		for _, c := range found.Comments.Nodes {
-			got.Comments = append(got.Comments, run.Comment{ID: c.ID, Text: r.text(c.text, r.name, viewer)})
+			got.Comments = append(got.Comments, run.Comment{ID: c.ID, Text: r.text(c.text, r.name, bot)})
 		}
 		for _, review := range found.Reviews.Nodes {
 			if review.SubmittedAt != nil && review.State != "PENDING" {
-				got.Comments = append(got.Comments, r.review(review, viewer))
+				got.Comments = append(got.Comments, r.review(review, bot))
 			}
 		}
 		if !found.Comments.Page.More && !found.Reviews.Page.More {
@@ -151,12 +152,12 @@ func (r Repo) Pull(ctx context.Context, number int) (run.Pull, error) {
 	}
 }
 
-func (r Repo) review(v review, viewer string) run.Comment {
-	got := run.Comment{ID: v.ID, Text: r.text(v.text, r.name, viewer), Cut: v.Comments.Total - len(v.Comments.Nodes),
+func (r Repo) review(v review, bot string) run.Comment {
+	got := run.Comment{ID: v.ID, Text: r.text(v.text, r.name, bot), Cut: v.Comments.Total - len(v.Comments.Nodes),
 		Verdict: strings.ToLower(strings.ReplaceAll(v.State, "_", " "))}
 	got.At = *v.SubmittedAt
 	for _, c := range v.Comments.Nodes {
-		line := run.LineComment{Text: r.text(c.text, r.name, viewer), File: c.File, Diff: c.Diff}
+		line := run.LineComment{Text: r.text(c.text, r.name, bot), File: c.File, Diff: c.Diff}
 		switch {
 		case c.Line != nil:
 			line.Line = *c.Line
