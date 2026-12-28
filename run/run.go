@@ -48,6 +48,9 @@ type Sessions interface {
 	// Build has a session do what the message asks. The work comes back also when
 	// the session failed, beside the error.
 	Build(ctx context.Context, s Session) (Answer, workspace.Work, error)
+	// Review has a session read a change and answer. What it does in the workspace
+	// stays there.
+	Review(ctx context.Context, s Session) (Review, error)
 	// Version returns the version of the Claude Code at a path.
 	Version(ctx context.Context, program string) (string, error)
 }
@@ -85,8 +88,15 @@ const (
 
 // Answer is what a session says about its work.
 type Answer struct {
-	Outcome Outcome `json:"outcome"`
-	Title   string  `json:"title"` // of the pull request
+	Outcome   Outcome  `json:"outcome"`
+	Title     string   `json:"title"` // of the pull request
+	Decisions []string `json:"decisions"`
+	Choices   []string `json:"choices"`
+	HowToTry  string   `json:"how_to_try"`
+	Missing   []string `json:"missing"`
+	Skipped   []string `json:"skipped"`
+	// Findings says what became of the findings that the session was given.
+	Findings []Reply `json:"findings"`
 }
 
 // Clock tells the time. Tests have one that they set.
@@ -155,20 +165,20 @@ func (r Runner) Build(ctx context.Context, number int) error {
 		}
 		return fmt.Errorf("making the workspace: %w", err)
 	}
-	builder := &builder{runner: r, limit: theJob.SessionTime, session: Session{
+	builder := &builder{runner: r, limit: theJob.SessionTime, files: request.files, session: Session{
 		Workspace: space,
 		Model:     theJob.Build,
 		Prompt:    prompt.Builder(repo, theJob),
-		Files:     request.files,
 		USD:       theJob.SessionUSD,
 	}}
+	reviews := &reviews{checks: checks, builder: builder, request: request, job: theJob}
 	var b built
 	err = r.standIn(ctx, builder.session)
 	if err == nil {
-		b, err = builder.build(ctx, request.message(jobunit.Inside(space.Run), repo.Base))
+		b, err = builder.build(ctx, task{message: request.message(jobunit.Inside(space.Run), repo.Base)})
 	}
 	if err == nil {
-		b, err = checks.pass(ctx, b, func(message string) (built, error) { return builder.build(ctx, message) })
+		b, err = checks.pass(ctx, b, reviews)
 	}
 	answer, work := b.answer, b.work
 	// The work is in the runner's clone by now, whatever became of the session.
@@ -180,6 +190,7 @@ func (r Runner) Build(ctx context.Context, number int) error {
 			fmt.Fprintln(r.Out, none)
 			body += "\n" + none + "\n"
 		}
+		body += reviews.body()
 		err = r.publish(ctx, space, work, PullRequest{
 			Title: answer.Title,
 			Body:  body,
@@ -258,7 +269,19 @@ func (r Runner) workspace(ctx context.Context, repo job.Repo, jobName, id string
 }
 
 // session has a session build for no longer than the limit.
-func (r Runner) session(ctx context.Context, limit time.Duration, s Session) (Answer, workspace.Work, error) {
+func (r Runner) session(ctx context.Context, limit time.Duration, s Session) (answer Answer, work workspace.Work, err error) {
+	err = r.timed(ctx, limit, s, func(ctx context.Context) (err error) {
+		answer, work, err = r.Sessions.Build(ctx, s)
+		return err
+	})
+	if err != nil {
+		answer = Answer{}
+	}
+	return answer, work, err
+}
+
+// timed waits for a session, for no longer than the limit, and says why it failed.
+func (r Runner) timed(ctx context.Context, limit time.Duration, s Session, work func(context.Context) error) error {
 	fmt.Fprintf(r.Out, "Starting a session, for %s at most.\n", limit)
 	tooLong := fmt.Errorf("it took longer than %s, the time in session_limit", limit)
 	if s.StandIn {
@@ -266,18 +289,18 @@ func (r Runner) session(ctx context.Context, limit time.Duration, s Session) (An
 	}
 	limited, cancel := r.limited(ctx, limit, tooLong)
 	defer cancel()
-	answer, work, err := r.Sessions.Build(limited, s)
+	err := work(limited)
 	switch {
 	case err == nil:
-		return answer, work, nil
+		return nil
 	case ctx.Err() != nil:
-		return Answer{}, work, fmt.Errorf("the session was interrupted: %w", err)
+		return fmt.Errorf("the session was interrupted: %w", err)
 	case limited.Err() != nil:
-		return Answer{}, work, fmt.Errorf("the session was ended, because %w: %w", context.Cause(limited), err)
+		return fmt.Errorf("the session was ended, because %w: %w", context.Cause(limited), err)
 	case errors.Is(err, workspace.ErrNotStarted):
-		return Answer{}, work, err
+		return err
 	default:
-		return Answer{}, work, fmt.Errorf("the session failed: %w", err)
+		return fmt.Errorf("the session failed: %w", err)
 	}
 }
 
@@ -295,10 +318,13 @@ func (r Runner) limited(ctx context.Context, limit time.Duration, cause error) (
 	return limited, func() { cancel(nil) }
 }
 
+// unusableError is why the work of a session that didn't crash can't be used.
+type unusableError struct{ error }
+
 // usable returns an error when a session ended without work to go on with.
 func usable(ctx context.Context, space workspace.Workspace, answer Answer, work workspace.Work) error {
 	if answer.Outcome != Built {
-		return fmt.Errorf("the session built nothing, and its answer is %q", answer.Outcome)
+		return unusableError{fmt.Errorf("the session built nothing, and its answer is %q", answer.Outcome)}
 	}
 	if work.Commit == "" {
 		return errors.New("the session says that it built the issue, but it made no commit")
@@ -306,7 +332,7 @@ func usable(ctx context.Context, space workspace.Workspace, answer Answer, work 
 	if follows, err := space.FollowsStart(ctx, work.Commit); err != nil {
 		return err
 	} else if !follows {
-		return errors.New("the session rewrote commits that were there before it, so its work can't be published")
+		return unusableError{errors.New("the session rewrote commits that were there before it, so its work can't be published")}
 	}
 	return nil
 }

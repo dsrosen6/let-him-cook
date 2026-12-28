@@ -1,0 +1,3 @@
+module example.com/jot
+
+go 1.24

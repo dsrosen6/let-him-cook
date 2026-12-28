@@ -1,0 +1,46 @@
+package prompttest
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/dsrosen6/let-him-cook/limit"
+	"github.com/dsrosen6/let-him-cook/run"
+	"github.com/dsrosen6/let-him-cook/workspace"
+)
+
+// tracker has one issue, and puts what a run would publish into the folder.
+type tracker struct{ repo, folder string }
+
+func (t tracker) Issue(_ context.Context, ref run.Ref) (run.Issue, error) {
+	if ref.Repo != repoName || ref.Number != issueNumber {
+		return run.Issue{}, run.ErrNoAccess
+	}
+	title, body, _ := strings.Cut(issue, "\n\n")
+	maintainer := run.Account{Name: "maintainer", Person: true, Own: true}
+	return run.Issue{Ref: ref, Title: title, Body: run.Text{Body: strings.TrimSpace(body), Author: maintainer}}, nil
+}
+
+func (t tracker) CanWrite(context.Context, string) (bool, error) { return true, nil }
+
+func (t tracker) Image(context.Context, run.Image) ([]byte, error) { return nil, run.ErrNoAccess }
+
+func (t tracker) Fetch(ctx context.Context, clone, branch string) (string, error) {
+	ref := "refs/remotes/origin/" + branch
+	if _, err := workspace.Git(ctx, clone, "fetch", "--quiet", "--no-tags", t.repo, "+refs/heads/"+branch+":"+ref); err != nil {
+		return "", err
+	}
+	return workspace.Git(ctx, clone, "rev-parse", "--verify", ref)
+}
+
+func (t tracker) Push(context.Context, limit.Push) error { return nil }
+
+func (t tracker) OpenPullRequest(_ context.Context, p run.PullRequest) (string, error) {
+	path := filepath.Join(t.folder, "pull-request.md")
+	return path, os.WriteFile(path, fmt.Appendf(nil, "# %s\n\n%s", p.Title, p.Body), 0o600)
+}
+
+func (t tracker) Comment(context.Context, int, string) error { return nil }

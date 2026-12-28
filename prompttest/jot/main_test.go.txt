@@ -1,0 +1,32 @@
+package main
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAddAndList(t *testing.T) {
+	t.Setenv("JOT_FILE", filepath.Join(t.TempDir(), "notes.json"))
+	noon := time.Date(2026, 12, 1, 12, 0, 0, 0, time.Local)
+	for _, text := range []string{"buy milk", "call Sam"} {
+		if err := add(text, noon); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out strings.Builder
+	if err := run([]string{"list"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if want := "2026-12-01 12:00  buy milk\n2026-12-01 12:00  call Sam\n"; out.String() != want {
+		t.Errorf("got %q, want %q", out.String(), want)
+	}
+}
+
+func TestAddNeedsText(t *testing.T) {
+	t.Setenv("JOT_FILE", filepath.Join(t.TempDir(), "notes.json"))
+	if err := run([]string{"add"}, nil); err == nil {
+		t.Error("an empty note was added")
+	}
+}

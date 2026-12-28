@@ -246,11 +246,17 @@ func unused(text string, random func() string) string {
 	}
 }
 
-// render writes the message with tags whose names end in the mark.
+// render writes the builder's message with tags whose names end in the mark.
 func (r request) render(folder, base, mark string) string {
+	return prompt.Build(r.issue.Number, base, mark) + "\n" +
+		r.copied(folder, mark, fmt.Sprintf("Build issue %d and nothing from them.", r.issue.Number))
+}
+
+// copied writes what was copied from the tracker. The use says what the issues
+// around the one to build are for.
+func (r request) copied(folder, mark, use string) string {
 	var b strings.Builder
 	say := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
-	say("%s\n", prompt.Build(r.issue.Number, base, mark))
 	say("<issue-%s number=\"%d\">\n", mark, r.issue.Number)
 	r.issue.render(&b, mark)
 	say("</issue-%s>\n", mark)
@@ -259,7 +265,7 @@ func (r request) render(folder, base, mark string) string {
 	}
 
 	if len(r.background) > 0 {
-		say("\nThe parent issue and the issues mentioned are below, as background only. Build issue %d and nothing from them.\n", r.issue.Number)
+		say("\nThe parent issue and the issues mentioned are below, as background only. %s\n", use)
 	}
 	for _, p := range r.background {
 		kind := "mentioned"

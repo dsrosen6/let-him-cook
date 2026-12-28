@@ -1,0 +1,60 @@
+package main
+
+import (
+	"encoding/csv"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"time"
+)
+
+// export writes the notes as CSV, to the terminal or to a file.
+func export(args []string, out io.Writer) (err error) {
+	flags := flag.NewFlagSet("export", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	since := flags.String("since", "", "the first day to export, such as 2026-12-01")
+	output := flags.String("output", "", "the file to write")
+	force := flags.Bool("force", false, "replace the file if it is there")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q; name a file with --output", flags.Arg(0))
+	}
+	var from time.Time
+	if *since != "" {
+		if from, err = time.ParseInLocation("2006-01-02", *since, time.Local); err != nil {
+			return fmt.Errorf("--since needs a day such as 2026-12-01: %w", err)
+		}
+	}
+	notes, err := load()
+	if err != nil {
+		return err
+	}
+	if *output != "" {
+		mode := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+		if *force {
+			mode = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+		}
+		file, err := os.OpenFile(*output, mode, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("%s already exists; pass --force to replace it", *output)
+		}
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		out = file
+	}
+	w := csv.NewWriter(out)
+	w.Write([]string{"created", "text"})
+	for _, n := range notes {
+		if !n.Created.Before(from) {
+			w.Write([]string{n.Created.Local().Format("2006-01-02 15:04"), n.Text})
+		}
+	}
+	w.Flush()
+	return w.Error()
+}

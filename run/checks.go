@@ -15,15 +15,20 @@ import (
 	"time"
 
 	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/jobunit"
+	"github.com/dsrosen6/let-him-cook/prompt"
 	"github.com/dsrosen6/let-him-cook/workspace"
 )
 
 const (
 	// repairs is how often the builder's session may repair a failure.
 	repairs = 2
-	// keptEnd is how much of a failed check's output is kept. The builder gets it
-	// in its message.
-	keptEnd = 16 << 10
+	// keptEnd is how much of a failed check's output is kept. The builder gets it as
+	// a file with the name checkLog.
+	keptEnd  = 4 << 20
+	checkLog = "check-output.txt"
+	// toldEnd is how much of it is in the builder's message.
+	toldEnd = 16 << 10
 	// shownEnd is how much of it cook prints.
 	shownEnd = 1000
 )
@@ -41,6 +46,12 @@ type failure struct {
 	command string
 	how     string // such as "ended with exit code 1"
 	output  string // the end of it
+	whole   bool   // the output is all of it
+}
+
+// end returns the last bytes of the output.
+func (f failure) end(size int) string {
+	return strings.ToValidUTF8(f.output[max(0, len(f.output)-size):], "")
 }
 
 func (f failure) String() string {
@@ -48,8 +59,7 @@ func (f failure) String() string {
 	if f.output == "" {
 		return text + ", and it printed nothing"
 	}
-	end := strings.ToValidUTF8(f.output[max(0, len(f.output)-shownEnd):], "")
-	return text + "; the end of what it printed:\n" + end
+	return text + "; the end of what it printed:\n" + f.end(shownEnd)
 }
 
 // base returns an error when the commands fail twice on the commit that the run
@@ -126,11 +136,11 @@ func (c checks) on(ctx context.Context, what, commit string, commands []string) 
 		switch {
 		case err == nil && exit == 0:
 		case err == nil:
-			return &failure{command, fmt.Sprintf("ended with exit code %d", exit), out.String()}, nil
+			return out.failure(command, fmt.Sprintf("ended with exit code %d", exit)), nil
 		case ctx.Err() != nil:
 			return nil, fmt.Errorf("the checks were interrupted: %w", err)
 		case context.Cause(limited) == tooLong:
-			return &failure{command, tooLong.Error(), out.String()}, nil
+			return out.failure(command, tooLong.Error()), nil
 		default:
 			return nil, fmt.Errorf("running the check %q: %w", job.Printable(command), err)
 		}
@@ -144,40 +154,60 @@ type built struct {
 	work   workspace.Work
 }
 
-// pass returns the work once it passes checks and then full_checks. The builder's
-// session goes on to repair a failure. The newest work comes back also beside an
-// error.
-func (c checks) pass(ctx context.Context, b built, build func(message string) (built, error)) (built, error) {
+// neverPassedError is a failure that the builder's session couldn't repair.
+type neverPassedError struct{ failure }
+
+func (e neverPassedError) Error() string {
+	return "the checks never passed, so no pull request was opened: " + e.failure.String()
+}
+
+// pass returns the work once it passes checks, was reviewed, and passes full_checks.
+// The builder's session goes on to repair a failure and to deal with findings. The
+// newest work comes back also beside an error.
+func (c checks) pass(ctx context.Context, b built, reviews *reviews) (built, error) {
+	b, err := c.checked(ctx, b, reviews)
+	if err != nil {
+		return b, err
+	}
+	if b, err = reviews.rounds(ctx, b); err != nil {
+		return b, err
+	}
+	failed, err := c.on(ctx, "the work with full_checks", b.work.Commit, c.repo.FullChecks)
+	if err != nil || failed == nil {
+		return b, err
+	}
+	fmt.Fprintf(c.runner.Out, "The check %q %s.\n", job.Printable(failed.command), failed.how)
+	if err := c.base(ctx, c.repo.FullChecks); err != nil {
+		return b, err
+	}
+	// A repair for full_checks can break what checks looks at.
+	both := slices.Concat(c.repo.Checks, c.repo.FullChecks)
+	before := b.work.Commit
+	if b, err = c.repair(ctx, b, failed, both, reviews); err != nil {
+		return b, err
+	}
+	return b, reviews.last(ctx, b, before, both)
+}
+
+// checked returns the work once it passes checks.
+func (c checks) checked(ctx context.Context, b built, reviews *reviews) (built, error) {
 	failed, err := c.on(ctx, "the work", b.work.Commit, c.repo.Checks)
 	if err != nil {
 		return b, err
 	}
-	if b, err = c.repair(ctx, b, failed, c.repo.Checks, build); err != nil {
-		return b, err
-	}
-	if failed, err = c.on(ctx, "the work with full_checks", b.work.Commit, c.repo.FullChecks); err != nil {
-		return b, err
-	}
-	if failed != nil {
-		fmt.Fprintf(c.runner.Out, "The check %q %s.\n", job.Printable(failed.command), failed.how)
-		if err := c.base(ctx, c.repo.FullChecks); err != nil {
-			return b, err
-		}
-	}
-	// A repair for full_checks can break what checks looks at.
-	return c.repair(ctx, b, failed, slices.Concat(c.repo.Checks, c.repo.FullChecks), build)
+	return c.repair(ctx, b, failed, c.repo.Checks, reviews)
 }
 
 // repair has the builder's session repair a failure, if there is one, until the
 // commands pass or its tries are used up.
-func (c checks) repair(ctx context.Context, b built, failed *failure, commands []string, build func(message string) (built, error)) (built, error) {
+func (c checks) repair(ctx context.Context, b built, failed *failure, commands []string, reviews *reviews) (built, error) {
 	for try := 1; failed != nil; try++ {
 		if try > repairs {
-			return b, fmt.Errorf("the checks never passed, so no pull request was opened: %v", failed)
+			return b, neverPassedError{*failed}
 		}
 		fmt.Fprintf(c.runner.Out, "The check %q %s. The session gets try %d of %d to repair it.\n",
 			job.Printable(failed.command), failed.how, try, repairs)
-		next, err := build(checkFailed(*failed))
+		next, err := reviews.build(ctx, c.repairTask(*failed))
 		if errors.Is(err, workspace.ErrNotStarted) {
 			return b, err // the work is still that of the session before
 		}
@@ -191,23 +221,40 @@ func (c checks) repair(ctx context.Context, b built, failed *failure, commands [
 	return b, nil
 }
 
-// checkFailed is what the builder's session is told about a failed check.
-func checkFailed(f failure) string {
-	return fmt.Sprintf("The runner ran the checks on your commits, and this one %s:\n\n    %s\n\n"+
-		"Fix the cause, and commit. Then give your whole answer again. It replaces your last one.\n\n"+
-		"The end of what the check printed:\n\n%s\n", f.how, f.command, f.output)
+// repairTask is what the builder's session is told about a failed check.
+func (c checks) repairTask(f failure) task {
+	log := filepath.Join(jobunit.Inside(c.space.Run), checkLog)
+	return task{
+		message: prompt.ChecksFailed(f.command, f.how, f.end(toldEnd), log, f.whole),
+		files:   map[string][]byte{checkLog: []byte(f.output)},
+	}
 }
 
 // tail holds the end of what is written to it.
-type tail struct{ end []byte }
+type tail struct {
+	end []byte
+	cut bool // something before it is gone
+}
 
 func (t *tail) Write(p []byte) (int, error) {
 	t.end = append(t.end, p...)
-	t.end = bytes.Clone(t.end[max(0, len(t.end)-keptEnd):])
+	// Not each time, because a check can print a lot in small pieces.
+	if len(t.end) > 2*keptEnd {
+		t.trim()
+	}
 	return len(p), nil
 }
 
-// String returns text that is safe in a terminal.
-func (t *tail) String() string {
-	return job.Printable(strings.ToValidUTF8(string(bytes.TrimSpace(t.end)), "?"))
+func (t *tail) trim() {
+	if len(t.end) > keptEnd {
+		t.end, t.cut = bytes.Clone(t.end[len(t.end)-keptEnd:]), true
+	}
+}
+
+// failure returns the failure of the command that wrote this. Its text is safe in a
+// terminal.
+func (t *tail) failure(command, how string) *failure {
+	t.trim()
+	text := job.Printable(strings.ToValidUTF8(string(bytes.TrimSpace(t.end)), "?"))
+	return &failure{command, how, text, !t.cut}
 }

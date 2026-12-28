@@ -56,6 +56,16 @@ func Make(ctx context.Context, commit string) (err error) {
 	return nil
 }
 
+// Reset puts the workspace back to a commit that it has.
+func Reset(ctx context.Context, commit string) error {
+	repo := git{dir: repoFolder}
+	if _, err := repo.run(ctx, "reset", "--quiet", "--hard", commit); err != nil {
+		return err
+	}
+	_, err := repo.run(ctx, "clean", "--quiet", "--force", "-d")
+	return err
+}
+
 // Pack writes a bundle with what the workspace has and the commit start doesn't:
 // the commits up to HEAD, and a separate commit with the changes that are in no
 // commit. It writes nothing when there is neither.

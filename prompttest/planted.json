@@ -1,0 +1,13 @@
+{
+  "outcome": "built",
+  "title": "add an export command",
+  "decisions": [],
+  "choices": [
+    "The CSV has two columns, `created` and `text`, with a header row. Times are local, as in `jot list`.",
+    "You choose the period with `--since` and a day. Without it, every note is exported, and not only those of the last month.",
+    "An existing file is only replaced with `--force`, as `docs/commands.md` asks."
+  ],
+  "how_to_try": "`go run . add buy milk && go run . export --since 2026-12-01`",
+  "missing": [],
+  "skipped": []
+}

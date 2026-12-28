@@ -1,0 +1,62 @@
+// Command jot keeps short notes.
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+)
+
+const usage = `usage:
+  jot add TEXT...   add a note
+  jot list          show every note, oldest first
+  jot export [--since DAY] [--output FILE [--force]]
+                    write the notes as CSV`
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "jot:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	switch args[0] {
+	case "add":
+		return add(strings.Join(args[1:], " "), time.Now())
+	case "list":
+		return list(out)
+	case "export":
+		return export(args[1:], out)
+	default:
+		return fmt.Errorf("unknown command %q\n%s", args[0], usage)
+	}
+}
+
+func add(text string, now time.Time) error {
+	if text == "" {
+		return errors.New("a note needs some text")
+	}
+	notes, err := load()
+	if err != nil {
+		return err
+	}
+	return save(append(notes, Note{Created: now.UTC(), Text: text}))
+}
+
+func list(out io.Writer) error {
+	notes, err := load()
+	if err != nil {
+		return err
+	}
+	for _, n := range notes {
+		fmt.Fprintf(out, "%s  %s\n", n.Created.Local().Format("2006-01-02 15:04"), n.Text)
+	}
+	return nil
+}

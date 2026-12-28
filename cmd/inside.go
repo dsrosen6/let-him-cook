@@ -68,7 +68,7 @@ func newStandInCmd() *cobra.Command {
 func newWorkspaceCmd() *cobra.Command {
 	parent := &cobra.Command{
 		Use:    "workspace",
-		Short:  "Make, pack or clean the workspace, inside the job unit",
+		Short:  "Make, reset, pack or clean the workspace, inside the job unit",
 		Hidden: true,
 		Args:   cobra.NoArgs,
 	}
@@ -79,6 +79,14 @@ func newWorkspaceCmd() *cobra.Command {
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				return workspace.Make(cmd.Context(), args[0])
+			},
+		},
+		&cobra.Command{
+			Use:   "reset COMMIT",
+			Short: "Put the workspace back to a commit that it has",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				return workspace.Reset(cmd.Context(), args[0])
 			},
 		},
 		&cobra.Command{
