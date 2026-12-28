@@ -11,11 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"uuid"
 
 	"github.com/dsrosen6/let-him-cook/job"
 	"github.com/dsrosen6/let-him-cook/jobunit"
 	"github.com/dsrosen6/let-him-cook/limit"
+	"github.com/dsrosen6/let-him-cook/prompt"
 	"github.com/dsrosen6/let-him-cook/workspace"
 )
 
@@ -48,20 +48,27 @@ type Sessions interface {
 	// Build has a session do what the message asks. The work comes back also when
 	// the session failed, beside the error.
 	Build(ctx context.Context, s Session) (Answer, workspace.Work, error)
+	// Version returns the version of the Claude Code at a path.
+	Version(ctx context.Context, program string) (string, error)
 }
 
 // Session is what a session gets.
 type Session struct {
 	Workspace workspace.Workspace
 	Model     job.Model
+	Prompt    string // added to Claude Code's system prompt
 	Message   string
 	// Files are what the first message names in jobunit.Inside. A session that goes
 	// on gets them again.
 	Files map[string][]byte
+	USD   float64 // what it may cost
 	// ID is a UUID that the runner chose for the session.
 	ID string
 	// Continue says that the session with this ID goes on. Otherwise it is new.
 	Continue bool
+	// StandIn makes it a stand-in session, which ignores the message, makes a
+	// commit and answers that it built something.
+	StandIn bool
 }
 
 // Outcome is how a session says that it ended.
@@ -148,24 +155,20 @@ func (r Runner) Build(ctx context.Context, number int) error {
 		}
 		return fmt.Errorf("making the workspace: %w", err)
 	}
-	session := Session{
+	builder := &builder{runner: r, limit: theJob.SessionTime, session: Session{
 		Workspace: space,
 		Model:     theJob.Build,
+		Prompt:    prompt.Builder(repo, theJob),
 		Files:     request.files,
-		ID:        uuid.New().String(),
-	}
-	build := func(message string) (built, error) {
-		session.Message = message
-		answer, work, err := r.session(ctx, theJob.SessionTime, session)
-		session.Continue = true
-		if err == nil {
-			err = usable(ctx, space, answer, work)
-		}
-		return built{answer, work}, err
-	}
-	b, err := build(request.message(jobunit.Inside(space.Run)))
+		USD:       theJob.SessionUSD,
+	}}
+	var b built
+	err = r.standIn(ctx, builder.session)
 	if err == nil {
-		b, err = checks.pass(ctx, b, build)
+		b, err = builder.build(ctx, request.message(jobunit.Inside(space.Run), repo.Base))
+	}
+	if err == nil {
+		b, err = checks.pass(ctx, b, func(message string) (built, error) { return builder.build(ctx, message) })
 	}
 	answer, work := b.answer, b.work
 	// The work is in the runner's clone by now, whatever became of the session.
@@ -258,6 +261,9 @@ func (r Runner) workspace(ctx context.Context, repo job.Repo, jobName, id string
 func (r Runner) session(ctx context.Context, limit time.Duration, s Session) (Answer, workspace.Work, error) {
 	fmt.Fprintf(r.Out, "Starting a session, for %s at most.\n", limit)
 	tooLong := fmt.Errorf("it took longer than %s, the time in session_limit", limit)
+	if s.StandIn {
+		tooLong = fmt.Errorf("it took longer than %s", limit)
+	}
 	limited, cancel := r.limited(ctx, limit, tooLong)
 	defer cancel()
 	answer, work, err := r.Sessions.Build(limited, s)

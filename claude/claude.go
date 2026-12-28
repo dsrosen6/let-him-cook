@@ -4,16 +4,19 @@ package claude
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"maps"
 	"os/exec"
-	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/dsrosen6/let-him-cook/job"
 	"github.com/dsrosen6/let-him-cook/jobunit"
+	"github.com/dsrosen6/let-him-cook/prompt"
 	"github.com/dsrosen6/let-him-cook/run"
 	"github.com/dsrosen6/let-him-cook/workspace"
 )
@@ -28,6 +31,8 @@ const (
 	maxLine = 4 << 20
 	// shownEnd is how much of the output goes into an error.
 	shownEnd = 1000
+
+	versionTime = 30 * time.Second
 )
 
 // Program returns where Claude Code is on this server.
@@ -42,6 +47,21 @@ func Program() (string, error) {
 // Code is Claude Code.
 type Code struct{}
 
+// Version returns the version of the program, such as 2.1.358.
+func (Code) Version(ctx context.Context, program string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, versionTime)
+	defer cancel()
+	said, err := exec.CommandContext(ctx, program, "--version").Output()
+	version := strings.TrimSuffix(strings.TrimSpace(string(said)), " (Claude Code)")
+	if err == nil && version == "" {
+		err = errors.New("it printed nothing")
+	}
+	if err != nil {
+		return "", fmt.Errorf("asking Claude Code for its version: %w", err)
+	}
+	return version, nil
+}
+
 // Build starts or continues a session in the workspace and waits for its answer.
 func (Code) Build(ctx context.Context, s run.Session) (run.Answer, workspace.Work, error) {
 	command := []string{jobunit.Claude, "--print", "--output-format", "json", "--settings", onlyTheToken,
@@ -52,6 +72,15 @@ func (Code) Build(ctx context.Context, s run.Session) (run.Answer, workspace.Wor
 		command = append(command, "--resume", s.ID)
 	} else {
 		command = append(command, "--session-id", s.ID)
+	}
+	command = append(command,
+		"--max-budget-usd", strconv.FormatFloat(s.USD, 'f', -1, 64),
+		"--append-system-prompt", s.Prompt,
+		"--json-schema", prompt.BuilderForm.String(),
+		// Nobody can answer, and the job unit is what holds a session back.
+		"--permission-mode", "bypassPermissions")
+	if s.StandIn {
+		command = append([]string{jobunit.Cook, "stand-in"}, command...)
 	}
 	// Linux allows 128 KiB for one argument, and an issue with its comments can be
 	// longer. So the message is what Claude Code reads.
@@ -69,10 +98,14 @@ func (Code) Build(ctx context.Context, s run.Session) (run.Answer, workspace.Wor
 
 // result is the message that ends a session's output.
 type result struct {
-	Type    string      `json:"type"`
-	IsError bool        `json:"is_error"`
-	Answer  *run.Answer `json:"structured_output"`
+	Type    string         `json:"type"`
+	Subtype string         `json:"subtype"`
+	IsError bool           `json:"is_error"`
+	Answer  jsontext.Value `json:"structured_output"`
 }
+
+// overBudget is the subtype of a session that reached --max-budget-usd.
+const overBudget = "error_max_budget_usd"
 
 // output reads what a session prints and holds on to only what is needed.
 type output struct {
@@ -111,6 +144,7 @@ func (o *output) endLine() {
 }
 
 // answer returns the session's answer, or an error that says why there is none.
+// The result message decides. The exit code only helps to explain a missing one.
 func (o *output) answer(exit int) (run.Answer, error) {
 	o.endLine()
 	problem := func(what string) (run.Answer, error) {
@@ -120,31 +154,48 @@ func (o *output) answer(exit int) (run.Answer, error) {
 		end := strings.ToValidUTF8(string(bytes.TrimSpace(o.end)), "?")
 		return run.Answer{}, fmt.Errorf("%s; the end of what it printed:\n%s", what, job.Printable(end))
 	}
-	if exit != 0 {
-		return problem(fmt.Sprintf("it ended with exit code %d", exit))
-	}
-	if o.last == nil {
-		return problem("it gave no answer")
-	}
 	var r result
-	if err := json.Unmarshal(o.last, &r); err != nil {
-		return problem("its answer can't be read")
-	}
+	unreadable := o.last != nil && json.Unmarshal(o.last, &r) != nil
 	switch {
-	case r.Type != "result" || r.IsError || r.Answer == nil:
+	case r.Subtype == overBudget:
+		return run.Answer{}, errors.New("it used up its budget, the usd in session_limit")
+	case !unreadable && r.Type == "result" && r.IsError:
+		return problem(fmt.Sprintf("it ended with an error (%s)", job.Printable(r.Subtype)))
+	case !unreadable && r.Type == "result" && r.Answer != nil:
+		answer, err := read(r.Answer)
+		if err != nil {
+			return problem("its answer can't be used, because " + job.Printable(err.Error()))
+		}
+		return answer, nil
+	case exit != 0:
+		return problem(fmt.Sprintf("it ended with exit code %d", exit))
+	case unreadable:
+		return problem("its answer can't be read")
+	default:
 		return problem("it gave no answer")
-	case check(*r.Answer) != nil:
-		return problem("its answer can't be used, because " + check(*r.Answer).Error())
 	}
-	return *r.Answer, nil
 }
 
-func check(a run.Answer) error {
-	if !slices.Contains([]run.Outcome{run.Built, run.Question, run.Blocked}, a.Outcome) {
-		return fmt.Errorf("the outcome is %q", a.Outcome)
+// read returns an answer that fits the form and holds what its outcome needs.
+func read(form jsontext.Value) (run.Answer, error) {
+	if err := prompt.BuilderForm.Check(form); err != nil {
+		return run.Answer{}, err
 	}
-	if a.Outcome == run.Built && (strings.TrimSpace(a.Title) == "" || strings.ContainsAny(a.Title, "\r\n")) {
-		return errors.New("the title isn't one line of text")
+	var a struct {
+		run.Answer
+		Question  string `json:"question"`
+		BlockedBy int    `json:"blocked_by"`
 	}
-	return nil
+	if err := json.Unmarshal(form, &a); err != nil {
+		return run.Answer{}, err
+	}
+	switch {
+	case a.Outcome == run.Built && (strings.TrimSpace(a.Title) == "" || strings.ContainsAny(a.Title, "\r\n")):
+		return run.Answer{}, errors.New("the title isn't one line of text")
+	case a.Outcome == run.Question && strings.TrimSpace(a.Question) == "":
+		return run.Answer{}, errors.New("the question is missing")
+	case a.Outcome == run.Blocked && a.BlockedBy < 1:
+		return run.Answer{}, errors.New("the issue that blocks this one is missing")
+	}
+	return a.Answer, nil
 }

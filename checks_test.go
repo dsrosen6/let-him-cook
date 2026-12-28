@@ -26,7 +26,8 @@ case "$(cat state 2> /dev/null)" in *full*) echo "full is broken"; exit 4 ;; esa
 )
 
 // leaveStates is a fake session that leaves the first state when it is new, and the
-// next one each time it goes on. A state in brackets is never committed.
+// next one each time it goes on. A state in brackets is never committed. It
+// crashes after it left the state crash.
 func leaveStates(args, states []string) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -69,6 +70,9 @@ func leaveStates(args, states []string) {
 	fakeClaudeGit("commit", "-q", "--allow-empty", "-m", fmt.Sprintf("build %d", turn))
 	if uncommitted != "" {
 		leave(strings.TrimSuffix(uncommitted, ")"))
+	}
+	if committed == "crash" {
+		os.Exit(139)
 	}
 }
 
@@ -152,6 +156,11 @@ func TestRunChecksTheWorkAndHasItRepaired(t *testing.T) {
 			base, "session, turn 1", "fast on build 1", "session, turn 2", "fast on build 2",
 			"session, turn 3", "fast on build 3",
 		}},
+		// A crash gives the run one more try, and doesn't cost a repair.
+		{"crashes in a repair", "leaves fast, crash, fast, good", true, "The first try failed: ", []string{
+			base, "session, turn 1", "fast on build 1", "session, turn 2", "session, turn 3", "fast on build 3",
+			"session, turn 4", "fast on build 4", "full on build 4",
+		}},
 		{"full_checks repaired at the second try", "leaves full, full, good", true, "Opened ", []string{
 			base, "session, turn 1", "fast on build 1", "full on build 1", "full on base is good",
 			"session, turn 2", "fast on build 2", "full on build 2", "session, turn 3", "fast on build 3", "full on build 3",
@@ -197,6 +206,29 @@ func TestRunChecksTheWorkAndHasItRepaired(t *testing.T) {
 			_, end, _ := strings.Cut(out, "the checks never passed")
 			contains(t, end, `the check "echo \"`+broken+" on", broken+" is broken")
 			contains(t, r.kept(out), "build 1")
+		})
+	}
+}
+
+func TestRunGetsOneMoreTryAndNotOneForEachSession(t *testing.T) {
+	t.Parallel()
+	for claude, says := range map[string]string{
+		"leaves fast, crash, crash":             "the second try failed too: ",
+		"leaves fast, crash, fast, crash, good": "exit code 139",
+	} {
+		t.Run(claude, func(t *testing.T) {
+			t.Parallel()
+			r := newChecked(t, []string{fast}, nil)
+			out, err := r.run(claude, "12")
+			if err == nil {
+				t.Errorf("cook run succeeded:\n%s", out)
+			}
+			contains(t, out, says)
+			if got := strings.Count(out, "Trying once more."); got != 1 {
+				t.Errorf("cook tried once more %d times:\n%s", got, out)
+			}
+			contains(t, r.kept(out), "build 1", "build 3")
+			r.nothingPublished()
 		})
 	}
 }

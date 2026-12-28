@@ -436,6 +436,21 @@ func TestSessionSignsInOnlyWithTheClaudeToken(t *testing.T) {
 	lacks(t, r.left("claude.json"), madeUpToken)
 }
 
+func TestStandInSessionSignsInOnlyWithItsMadeUpToken(t *testing.T) {
+	t.Parallel()
+	r := newRunnable(t)
+	r.env = append(r.env, "ANTHROPIC_API_KEY=sk-ant-api03-stray", "ANTHROPIC_AUTH_TOKEN=stray")
+	r.mustRun("builds", "12")
+	env := r.left("stand-in.env")
+	contains(t, env, "CLAUDE_CODE_OAUTH_TOKEN=made-up")
+	lacks(t, env, madeUpToken, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", gitHubToken)
+	// The settings are those of a real session, so that they are tried too.
+	contains(t, r.left("stand-in.json"), `"--settings"`)
+	lacks(t, r.left("stand-in.json"), madeUpToken)
+	// The session after it has the real one.
+	contains(t, r.left("claude.env"), "CLAUDE_CODE_OAUTH_TOKEN="+madeUpToken)
+}
+
 func TestCheckDoesNotGetTheClaudeToken(t *testing.T) {
 	t.Parallel()
 	r := newStandInRun(t)

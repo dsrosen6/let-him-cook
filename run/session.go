@@ -1,0 +1,138 @@
+package run
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+	"uuid"
+
+	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/jobunit"
+	"github.com/dsrosen6/let-him-cook/workspace"
+)
+
+const (
+	// firstTry is the name of the bundle with what a first try made.
+	firstTry = "first-try.bundle"
+
+	// A stand-in session takes seconds, and its costs are made up.
+	standInTime = 5 * time.Minute
+	standInUSD  = 1
+)
+
+// builder has a session build an issue, and go on with it.
+type builder struct {
+	runner  Runner
+	limit   time.Duration // for each time that the session works
+	session Session
+	retried bool
+}
+
+// build has the session do what the message asks. When a session crashes, or runs
+// out of time or budget, the run gets one more try. A new build then starts
+// afresh, and a session that went on does so again, because its earlier work is
+// good.
+func (b *builder) build(ctx context.Context, message string) (built, error) {
+	r, space := b.runner, b.session.Workspace
+	b.session.Message = message
+	made, crashed, err := b.try(ctx)
+	if !crashed || b.retried {
+		return made, err
+	}
+	b.retried = true
+	fmt.Fprintf(r.Out, "The first try failed: %v\n", err)
+	if !b.session.Continue {
+		if made.work != (workspace.Work{}) {
+			kept := filepath.Join(space.Folder, firstTry)
+			if err := os.Rename(filepath.Join(space.Folder, workspace.Bundle), kept); err != nil {
+				return made, fmt.Errorf("keeping what the first try made: %w", err)
+			}
+			fmt.Fprintf(r.Out, "What it made is kept in %s\n", kept)
+		}
+		if err := remake(ctx, space); err != nil {
+			return built{}, err
+		}
+	}
+	fmt.Fprintln(r.Out, "Trying once more.")
+	made, _, err = b.try(ctx)
+	if err != nil {
+		err = fmt.Errorf("the second try failed too: %w", err)
+	}
+	return made, err
+}
+
+// try has the session work once, and says whether it crashed. One that says that
+// it built the issue and left no commit has crashed too.
+func (b *builder) try(ctx context.Context) (made built, crashed bool, err error) {
+	if !b.session.Continue {
+		b.session.ID = uuid.New().String()
+	}
+	answer, work, err := b.runner.session(ctx, b.limit, b.session)
+	made = built{answer, work}
+	if err != nil {
+		return made, ctx.Err() == nil && !errors.Is(err, workspace.ErrNotStarted), err
+	}
+	if err := usable(ctx, b.session.Workspace, answer, work); err != nil {
+		return made, answer.Outcome == Built && work.Commit == "", err
+	}
+	b.session.Continue = true
+	return made, false, nil
+}
+
+// standIn makes one stand-in session when this server's Claude Code isn't the
+// version that last passed one. So an update that breaks the runner is noticed
+// before it costs usage or fails an issue.
+func (r Runner) standIn(ctx context.Context, s Session) error {
+	version, err := r.Sessions.Version(ctx, filepath.Join(s.Workspace.Programs, jobunit.Claude))
+	if err != nil {
+		return err
+	}
+	// It belongs to the server and not to the repo.
+	record := filepath.Join(r.Home, ".local/state/let-him-cook/claude-version")
+	passed, err := os.ReadFile(record)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if string(passed) == version {
+		return nil
+	}
+
+	fmt.Fprintf(r.Out, "Claude Code %s is new here. A stand-in session, which spends no usage, tries it first.\n", job.Printable(version))
+	s.StandIn, s.USD = true, standInUSD
+	s.Message = "This is a stand-in session, so no model reads this."
+	_, _, err = (&builder{runner: r, limit: standInTime, session: s}).try(ctx)
+	if removeErr := os.Remove(filepath.Join(s.Workspace.Folder, workspace.Bundle)); !errors.Is(removeErr, fs.ErrNotExist) {
+		err = errors.Join(err, removeErr)
+	}
+	switch {
+	case err == nil:
+	case ctx.Err() != nil, errors.Is(err, workspace.ErrNotStarted):
+		return err
+	default:
+		err = fmt.Errorf("cook doesn't work with Claude Code %s, so no real session was started and the issue stays as it is: "+
+			"in a stand-in session, %w", job.Printable(version), err)
+		if len(passed) > 0 {
+			err = fmt.Errorf("%w\nTo go back to the last version that worked, run: claude install %s", err, job.Printable(string(passed)))
+		}
+		return err
+	}
+	if err := remake(ctx, s.Workspace); err != nil {
+		return err
+	}
+	return os.WriteFile(record, []byte(version), 0o600)
+}
+
+// remake puts the workspace back to the commit that the run starts from.
+func remake(ctx context.Context, space workspace.Workspace) error {
+	if err := space.Delete(ctx); err != nil {
+		return fmt.Errorf("deleting the workspace: %w", err)
+	}
+	if err := space.Make(ctx); err != nil {
+		return fmt.Errorf("making the workspace: %w", err)
+	}
+	return nil
+}

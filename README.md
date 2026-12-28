@@ -8,6 +8,8 @@ Along with a start, the rule can't keep your account from cancelling whatever el
 
 The job unit also mounts `/etc`, read-only, because installed tools need it. So a session can read every file there that all accounts on the server can read, and what it reads could end up in a public pull request: keep secrets in `/etc` readable by root only.
 
+Its only way to the internet is a proxy in `cook`, which lets HTTPS through to the hosts that were granted by exact name, and to `api.anthropic.com` for sessions. It refuses any name that leads to the server or its local network. One thing it can't see is which site a session asks for inside an encrypted connection. Some companies serve many sites from the same machines, so a granted host can open more than its name says: through `proxy.golang.org`, a session can also get pages of `www.google.com`. [ADR 0005](docs/adr/0005-the-proxy-checks-the-name-in-the-tls-greeting.md) has the details.
+
 `cook install` then asks for two tokens, which can only be typed in a terminal and are never shown. Each is checked before it is saved, in a file that only your account can read. Run it in a clone of the repo.
 
 | Token | How to get it | How it is checked | Who gets it |
@@ -16,8 +18,6 @@ The job unit also mounts `/etc`, read-only, because installed tools need it. So 
 | Claude, one per server | `claude setup-token` | Claude Code asks the smallest model for one word | Each session, from systemd. The checks that the runner starts don't get it. |
 
 `cook token github` and `cook token claude` replace one later. The Claude token lasts a year, and Claude Code doesn't say when one ends, so `cook` counts from the day that you enter it and shows that date. A session can read the Claude token and could send it to any host that you grant.
-
-Its only way to the internet is a proxy in `cook`, which lets HTTPS through to the hosts that were granted by exact name, and to `api.anthropic.com` for sessions. It refuses any name that leads to the server or its local network. One thing it can't see is which site a session asks for inside an encrypted connection. Some companies serve many sites from the same machines, so a granted host can open more than its name says: through `proxy.golang.org`, a session can also get pages of `www.google.com`. [ADR 0005](docs/adr/0005-the-proxy-checks-the-name-in-the-tls-greeting.md) has the details.
 
 `cook apply`, run in a clone, reads the job files in the last commit under `.claude/let-him-cook/`, shows what changed since the approved copy, and updates that copy after a printed code is typed back.
 
@@ -31,9 +31,13 @@ The repo's `checks` decide whether that goes on. They run on the base branch bef
 
 Before anything goes to GitHub, the runner looks for the Claude token in it: in every commit with its message, and in every text. It also refuses a change to the job's own files, and one to `.github/workflows` unless the approved copy has `lift = ["ci-workflows"]`. This counts for every commit, so a change that a later commit undoes is refused too. If anything is found, nothing is published, the work stays on the server, and the issue gets a fixed comment that says why. This finds the token only as it is written, not a disguised copy, and it doesn't see what a session sends straight to an allowed host.
 
-So far whole runs are tested only with stand-ins for Claude Code and GitHub, and Claude Code doesn't get its real prompt yet.
+The session is Claude Code with the model and effort of `build`. It gets the builder's text from `prompt/builder.md`, which ends with the job's `instructions.md`, and has to answer with the form in `prompt/builder.schema.json`. Inside the job unit it may use every tool without asking, because the unit is what holds it back. `cook` goes by the answer and the commits, not by the exit code. A session that crashes, leaves no readable answer, says that it built something without a commit, or reaches the time or the cost in `session_limit` fails, and a run gets one more try after its first failure. That one starts from the base branch again, and what the first try made is kept on the server. Only a session that was repairing a failed check goes on where it was.
+
+When the version of Claude Code on the server isn't the one that last worked, `cook run` first makes a stand-in session: the real Claude Code in the job unit, against an imitation of the Claude API that `cook` carries, and signed in with a made-up token. It spends no usage. If it fails, no real session starts, and the issue stays as it is.
 
 The copy of the issue holds only text that somebody with write access stands behind. The issue's own title and text are always in it, because a person chose it to be built. Around it come the comments, the parent issue and the issues it mentions, as far as everyone who wrote or edited them is a person with write access to the repo and not a bot. HTML comments are removed from all of it, because GitHub doesn't show them to whoever reads the page. The session is told what was left out or removed. It gets images as files, and the tags around the copied text have names that no text can know in advance.
+
+Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake GitHub and an imitation of the Claude API, and commits still carry the job account's automatic name and address, which include the server's host name.
 
 ## Working on it
 
@@ -41,7 +45,7 @@ The copy of the issue holds only text that somebody with write access stands beh
 |---|---|
 | `make build` | Builds `cook`, which is one file |
 | `make test` | The everyday tests. They need no root, no GitHub token and no Claude usage. |
-| `make systemd-test` | Installs the real job unit in an LXD container and attacks it, then deletes the container. It never touches your own systemd. |
+| `make systemd-test` | Installs the real job unit in an LXD container, attacks it and has stand-in sessions in it, then deletes the container. It copies your Claude Code there without a login, and never touches your own systemd. |
 | `make vet` | `go vet` and `shellcheck` |
 
 The systemd tests need the internet. Docker's firewall rules can keep LXD containers on the same machine offline. These two commands let them through until a reboot:
@@ -51,7 +55,7 @@ sudo iptables -I DOCKER-USER -i lxdbr0 -j ACCEPT
 sudo iptables -I DOCKER-USER -o lxdbr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 ```
 
-CI runs all of them on every push, the systemd tests on GitHub's own Ubuntu 26.04 machine.
+CI runs all of them on every push, the systemd tests on GitHub's own Ubuntu 26.04 machine. It also runs them once a week with the newest Claude Code, because an update of it can break something when nothing was pushed.
 
 Most tests run `cook` as a person would, with stand-ins for what is outside it: a fake `claude` (`claude_test.go`), a fake GitHub with a local git repo (`github_test.go`), a plain process for the job unit, and a clock that the test sets. The fake GitHub fails any test in which it receives a merge, an approval, a force-push, a push to the base branch, or a request that it doesn't know.
 
