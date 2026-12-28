@@ -87,7 +87,11 @@ func fakeClaude(args []string) int {
 	write("claude.hosts", hosts.String())
 
 	commit := func() {
-		if err := os.WriteFile("built.txt", []byte("built\n"), 0o644); err != nil {
+		before, err := os.ReadFile("built.txt") // there is one in a pull request
+		if err != nil && !os.IsNotExist(err) {
+			panic(err)
+		}
+		if err := os.WriteFile("built.txt", append(before, "built\n"...), 0o644); err != nil {
 			panic(err)
 		}
 		fakeClaudeGit("add", "built.txt")
@@ -130,6 +134,11 @@ func fakeClaude(args []string) int {
 			does = first
 		}
 	}
+	// The first of these has "continues" in front, and each is for one session or turn.
+	if strings.HasPrefix(does, "continues, ") {
+		appendTo("turns", "x")
+		does = strings.Split(does, ", ")[len(readServer("turns"))-1]
+	}
 	switch does {
 	case "builds":
 		commit()
@@ -137,6 +146,42 @@ func fakeClaude(args []string) int {
 	case "says":
 		put("built.txt", "built\n", os.Getenv("STANDIN_MESSAGE"))
 		answer(readServer("answer"))
+	case "continues":
+		put("more.txt", "more\n", "do more")
+		answer(readServer("answer"))
+	case "continues and undoes it":
+		put("more.txt", "more\n", "do more")
+		undo()
+		answer(readServer("answer"))
+	case "continues and asks":
+		put("more.txt", "more\n", "do more")
+		answer(`{"outcome":"question","title":"","question":"Which list?",` + rest)
+	case "fixes":
+		put("more.txt", "fixed\n", "fix it")
+		// It says nothing again about the comments.
+		var form map[string]any
+		if err := json.Unmarshal([]byte(readServer("answer")), &form); err != nil {
+			panic(err)
+		}
+		delete(form, "reply")
+		delete(form, "settled")
+		again, err := json.Marshal(form)
+		if err != nil {
+			panic(err)
+		}
+		answer(string(again))
+	case "replies":
+		answer(readServer("answer"))
+	case "replies and leaves a change":
+		if err := os.WriteFile("more.txt", []byte("not finished\n"), 0o644); err != nil {
+			panic(err)
+		}
+		answer(readServer("answer"))
+	case "builds and names no title":
+		commit()
+		answer(`{"outcome":"built","title":"","reply":"Done.",` + rest)
+	case "replies with the token":
+		answer(`{"outcome":"built","title":"","reply":"It is ` + token() + `",` + rest)
 	case "builds a merge":
 		for _, variable := range []string{"GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"} {
 			if err := os.Setenv(variable, "2026-12-01T10:00:00+02:00"); err != nil {

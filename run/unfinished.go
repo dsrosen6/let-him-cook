@@ -24,7 +24,7 @@ const (
 
 // Unfinished is the work of one run that never reached a pull request.
 type Unfinished struct {
-	Issue   int
+	Work    Work // that the run was about, without a title
 	Started time.Time
 	Bundles []string // where it is
 }
@@ -48,7 +48,7 @@ func ListUnfinished(home, repo string) ([]Unfinished, error) {
 	var all []Unfinished
 	for _, entry := range entries {
 		number, started, _ := strings.Cut(entry.Name(), "-")
-		issue, numberErr := strconv.Atoi(number)
+		of, numberErr := strconv.Atoi(number)
 		at, timeErr := time.Parse(runTime, started)
 		if numberErr != nil || timeErr != nil {
 			continue
@@ -72,7 +72,12 @@ func ListUnfinished(home, repo string) ([]Unfinished, error) {
 			return nil, err
 		}
 		if len(made) > 0 {
-			all = append(all, Unfinished{Issue: issue, Started: at, Bundles: made})
+			record, err := readRecord(home, repo, entry.Name())
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+			record.Number, record.Title = of, ""
+			all = append(all, Unfinished{Work: record.work(), Started: at, Bundles: made})
 		}
 	}
 	return all, nil

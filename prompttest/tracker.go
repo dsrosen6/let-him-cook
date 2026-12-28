@@ -43,6 +43,10 @@ func (t tracker) OpenPullRequest(_ context.Context, p run.PullRequest) (run.Open
 	return run.Opened{Address: path}, os.WriteFile(path, fmt.Appendf(nil, "# %s\n\n%s", p.Title, p.Body), 0o600)
 }
 
+func (t tracker) Pull(context.Context, int) (run.Pull, error) { return run.Pull{}, run.ErrNoAccess }
+
+func (t tracker) Rewrite(context.Context, int, string, string) error { return nil }
+
 func (t tracker) Comment(context.Context, int, string) error { return nil }
 
 func (t tracker) State(context.Context, int) (run.State, error) { return run.State{Open: true}, nil }
@@ -62,10 +66,6 @@ func (t tracker) PullEnd(context.Context, int, string) (run.PullEnd, error) {
 }
 
 func (t tracker) DeleteBranch(context.Context, string, string, string) error { return nil }
-
-func (t tracker) Rejected(context.Context, int) ([]run.PullComment, bool, error) {
-	return nil, false, run.ErrNoAccess
-}
 
 func (t tracker) AddLabel(context.Context, int, string) error { return nil }
 

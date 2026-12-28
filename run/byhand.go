@@ -39,12 +39,14 @@ const (
 // errStopped is the cause of a context that ended with cook stop.
 var errStopped = errors.New("the run was stopped with cook stop")
 
-// cancelledError is the error of a run that a person cancelled through the issue.
+// cancelledError is the error of a run that a person cancelled through the issue or
+// pull request.
 type cancelledError struct{ error }
 
-// ByHand starts a run for an issue in the background and follows it, until it ends or
-// ctx does. The run ignores the ready mark and who the issue is assigned to. The
-// person is asked, through in, about an issue that is blocked or split.
+// ByHand starts a run for an issue, or for a pull request that the runner opened, in the
+// background and follows it, until it ends or ctx does. The run ignores the ready mark
+// and who the issue is assigned to. The person is asked, through in, about an issue that
+// is blocked or split and about a pull request that is assigned.
 func (r Runner) ByHand(ctx context.Context, number int, in io.Reader) error {
 	repo, _, err := r.approved()
 	if err != nil {
@@ -52,31 +54,24 @@ func (r Runner) ByHand(ctx context.Context, number int, in io.Reader) error {
 	}
 	claim, err := takeClaim(r.Home, r.Repo, number)
 	if errors.Is(err, errClaimed) {
-		return fmt.Errorf("issue %d is being built already\nSee where it is with: cook status %d\nEnd it with: cook stop %d", number, number, number)
+		is := fmt.Sprintf("issue %d is being built", number)
+		if has, _, err := holderOf(r.Home, r.Repo, number); err == nil {
+			if record, err := readRecord(r.Home, r.Repo, has.Run); err == nil && record.FollowUp {
+				is = fmt.Sprintf("pull request %d is being continued", number)
+			}
+		}
+		return fmt.Errorf("%s already\nSee where it is with: cook status %d\nEnd it with: cook stop %d", is, number, number)
 	}
 	if err != nil {
 		return fmt.Errorf("claiming issue %d: %w", number, err)
 	}
 	defer claim.Close()
 	r.correctLabels(ctx, repo.Labels, number)
-	standing, err := r.Tracker.Standing(ctx, number)
+	record, err := r.wanted(ctx, number, func(question string) error { return confirm(ctx, in, r.Out, question) })
 	if err != nil {
-		return fmt.Errorf("reading issue %d: %w", number, err)
+		return err
 	}
-	switch {
-	case !standing.Open:
-		return fmt.Errorf("issue %d is closed; reopen it to have it built", number)
-	case standing.PullRequest != "":
-		return fmt.Errorf("issue %d already has an open pull request; merge or close it first: %s", number, job.Printable(standing.PullRequest))
-	}
-	if why := standing.doubts(number, r.Repo); why != "" {
-		if err := confirm(ctx, in, r.Out, why+"\nBuild it anyway? [y/N] "); err != nil {
-			return err
-		}
-	}
-
-	record, err := r.newRun(number, standing.Title)
-	if err != nil {
+	if record, err = r.newRun(record); err != nil {
 		return fmt.Errorf("making the record of the run: %w", err)
 	}
 	ended, err := r.background(claim, record.Run)
@@ -91,7 +86,7 @@ func (r Runner) ByHand(ctx context.Context, number int, in io.Reader) error {
 		if ctx.Err() == nil {
 			return fmt.Errorf("following the run, which goes on: %w", err)
 		}
-		fmt.Fprintf(r.Out, "\nThe run of issue %d goes on in the background. See where it is with: cook status %d\n", number, number)
+		fmt.Fprintf(r.Out, "\nThe run of %s goes on in the background. See where it is with: cook status %d\n", record.work(), number)
 		return nil
 	}
 
@@ -106,6 +101,35 @@ func (r Runner) ByHand(ctx context.Context, number int, in io.Reader) error {
 		return errors.New(record.Said)
 	}
 	return nil
+}
+
+// wanted returns the record of the run that a person wants, or why there can be none.
+func (r Runner) wanted(ctx context.Context, number int, confirmed func(question string) error) (Record, error) {
+	standing, err := r.Tracker.Standing(ctx, number)
+	if errors.Is(err, ErrNoAccess) { // which is also so for a pull request
+		pull, pullErr := r.Tracker.Pull(ctx, number)
+		if pullErr == nil {
+			return r.pullByHand(ctx, pull, confirmed)
+		}
+		if !errors.Is(pullErr, ErrNoAccess) {
+			err = pullErr
+		}
+	}
+	if err != nil {
+		return Record{}, fmt.Errorf("reading issue %d: %w", number, err)
+	}
+	switch {
+	case !standing.Open:
+		return Record{}, fmt.Errorf("issue %d is closed; reopen it to have it built", number)
+	case standing.PullRequest != "":
+		return Record{}, fmt.Errorf("issue %d already has an open pull request; merge or close it first: %s", number, job.Printable(standing.PullRequest))
+	}
+	if why := standing.doubts(number, r.Repo); why != "" {
+		if err := confirmed(why + "\nBuild it anyway? [y/N] "); err != nil {
+			return Record{}, err
+		}
+	}
+	return Record{Number: number, Title: standing.Title}, nil
 }
 
 // doubts says why a person has to confirm that an issue is to be built, or nothing.
@@ -243,30 +267,42 @@ func (r Runner) CarryOut(ctx context.Context, run string, claim *Claim) error {
 	}
 	err = r.mark(ctx, repo.Labels)
 	if err == nil {
-		err = r.build(ctx, kept.Number, run, repo, theJob)
+		err = r.build(ctx, repo, theJob)
 	}
 	return r.finish(ctx, repo.Labels, err)
 }
 
-// mark shows on the issue that a run has it. It no longer waits for a person then.
-// The labels only show that, so a run goes on without them.
+// mark shows on the issue or pull request that a run has it. It no longer waits for a
+// person then. The labels only show that, so a run goes on without them.
 func (r Runner) mark(ctx context.Context, labels job.Labels) error {
-	number := r.kept.Number
-	standing, err := r.Tracker.Standing(ctx, number)
-	if err != nil {
-		return fmt.Errorf("reading issue %d: %w", number, err)
+	k := r.kept
+	var state State
+	if k.FollowUp {
+		pull, err := r.openPull(ctx)
+		if err != nil {
+			return err
+		}
+		k.Title, state = pull.Title, pull.State
+	} else {
+		standing, err := r.Tracker.Standing(ctx, k.Number)
+		if err != nil {
+			return fmt.Errorf("reading issue %d: %w", k.Number, err)
+		}
+		k.Title, state = standing.Title, standing.State
 	}
-	r.kept.Title, r.kept.WasWaiting = standing.Title, hasLabel(standing.State, labels.Waiting)
-	r.kept.InProgress = true // before it is, in case the run is killed
+	waits := hasLabel(state, labels.Waiting)
+	k.WasWaiting = waits || k.FollowUp // an open pull request always waits for a person
+	k.InProgress = true                // before it is, in case the run is killed
 	r.save()
-	if r.kept.WasWaiting {
-		err = r.Tracker.RemoveLabel(ctx, number, labels.Waiting)
+	var err error
+	if waits {
+		err = r.Tracker.RemoveLabel(ctx, k.Number, labels.Waiting)
 	}
-	if !hasLabel(standing.State, labels.InProgress) {
-		err = errors.Join(err, r.Tracker.AddLabel(ctx, number, labels.InProgress))
+	if !hasLabel(state, labels.InProgress) {
+		err = errors.Join(err, r.Tracker.AddLabel(ctx, k.Number, labels.InProgress))
 	}
 	if err != nil {
-		fmt.Fprintf(r.Out, "Issue %d doesn't show that it is being built: %v\n", number, err)
+		fmt.Fprintf(r.Out, "The labels of %s don't show that a run has it: %v\n", k.work(), err)
 	}
 	return nil
 }
@@ -279,14 +315,14 @@ func (r Runner) unmark(ctx context.Context, record *Record, labels job.Labels) {
 		err = r.Tracker.AddLabel(ctx, record.Number, labels.Waiting)
 	}
 	if err != nil {
-		fmt.Fprintf(r.Out, "The labels of issue %d are still those of a run that is going. The next run or cook stop corrects that: %v\n", record.Number, err)
+		fmt.Fprintf(r.Out, "The labels of %s are still those of a run that is going. The next run or cook stop corrects that: %v\n", record.work(), err)
 		return
 	}
 	record.InProgress, record.WasWaiting = false, false
 }
 
-// correctLabels takes the in progress label off issues whose run was killed, or
-// couldn't reach GitHub at its end. The caller has the claim on the issue mine.
+// correctLabels takes the in progress label off issues and pull requests whose run was
+// killed, or couldn't reach GitHub at its end. The caller has the claim on the one mine.
 func (r Runner) correctLabels(ctx context.Context, labels job.Labels, mine int) {
 	all, err := records(r.Home, r.Repo, func(int) bool { return true })
 	if err != nil {
@@ -321,38 +357,52 @@ func (r Runner) correctLabel(ctx context.Context, run string, number int, labels
 	}
 }
 
-// finish hands the issue to a person if the run was stopped, takes the in progress
+// finish hands the issue or pull request to a person if the run was stopped, takes the in progress
 // label off, and writes down how the run ended.
 func (r Runner) finish(ctx context.Context, labels job.Labels, err error) error {
 	k := r.kept
 	open := context.WithoutCancel(ctx)
 	_, cancelled := errors.AsType[cancelledError](err)
-	stopped := context.Cause(ctx) == errStopped && k.Link == "" && !k.handed && !cancelled
+	stopped := context.Cause(ctx) == errStopped && k.Link == "" && !k.handed && !k.pushed && !cancelled
 	if stopped {
 		fmt.Fprintf(k.log, "The run was stopped at: %v\n", err)
 		err = r.stopped(open, labels)
 		_, cancelled = errors.AsType[cancelledError](err)
 	}
 	again := fmt.Sprintf("start it again with: cook run %d", k.Number)
+	asItWas, goOn := "The issue is as it was. ", "To have it built, "
+	if k.FollowUp {
+		asItWas, goOn = "The pull request is as it was. ", "To have its comments answered, "
+	}
+	if k.pushed {
+		asItWas = fmt.Sprintf("The new commits are on the pull request, but its new text or the reply isn't. To add them yourself, read the end of: cook logs %d. ", k.Number)
+	}
 	switch {
+	case k.Link != "" && k.FollowUp:
+		k.End, k.Next = EndAnswered, "Read the reply, then merge or close the pull request, or comment again."
 	case k.Link != "":
 		k.End, k.Next = EndOpened, "Read the pull request, then merge or close it."
+	case cancelled && k.FollowUp:
+		k.End, k.Next = EndCancelled, fmt.Sprintf("To have its comments answered after all, reopen or unassign it, then run: cook run %d", k.Number)
 	case cancelled:
 		k.End, k.Next = EndCancelled, fmt.Sprintf("To have it built after all, reopen the issue if it is closed, then run: cook run %d", k.Number)
 	case stopped:
 		k.End = EndStopped
-		if k.Next == "" { // the issue couldn't be told
+		if k.Next == "" { // GitHub couldn't be told
 			k.Next = "Take the ready label off the issue, or " + again
+			if k.FollowUp {
+				k.Next = "Assign the pull request to yourself to keep the runner away, or " + again
+			}
 		}
 	case k.handed:
 		k.End = EndHandedOver
 	case ctx.Err() != nil:
-		k.End, k.Next = EndInterrupted, "The issue is as it was. To have it built, "+again
+		k.End, k.Next = EndInterrupted, asItWas+goOn+again
 	default:
-		k.End, k.Next = EndFailed, "The issue is as it was. Once the cause is fixed, "+again
+		k.End, k.Next = EndFailed, asItWas+"Once the cause is fixed, "+again
 	}
 	if k.InProgress {
-		k.WasWaiting = k.WasWaiting && k.Link == ""
+		k.WasWaiting = k.WasWaiting && (k.Link == "" || k.FollowUp)
 		r.unmark(open, &k.Record, labels)
 	}
 	k.Ended = r.Clock.Now().UTC()
@@ -364,18 +414,17 @@ func (r Runner) finish(ctx context.Context, labels job.Labels, err error) error 
 	return err
 }
 
-// stopped hands the issue of a stopped run to a person.
+// stopped hands the issue or pull request of a stopped run to a person.
 func (r Runner) stopped(ctx context.Context, labels job.Labels) error {
 	made, err := bundles(runFolder(r.Home, r.Repo, r.kept.Run))
 	stop := errStopped
 	if len(made) > 0 {
 		stop = fmt.Errorf("%w; the work so far is kept, and cook unfinished lists it", errStopped)
 	}
-	return errors.Join(r.handOver(ctx, r.kept.Number, labels, len(made) > 0, ending{
-		err:  stop,
-		tag:  gaveUpTag,
-		why:  "No pull request was opened, because this run was stopped by hand.",
-		next: buildAgain,
+	return errors.Join(r.handOver(ctx, labels, len(made) > 0, ending{
+		err: stop,
+		tag: gaveUpTag,
+		why: "this run was stopped by hand.",
 	}), err)
 }
 
@@ -401,7 +450,11 @@ func Stop(ctx context.Context, home, repo string, number int, out io.Writer) (re
 	if err := process.Signal(stopSignal); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return Record{}, true, fmt.Errorf("stopping the process %d: %w", has.PID, err)
 	}
-	fmt.Fprintf(out, "Stopping the run of issue %d, and keeping its work.\n", number)
+	record, err = readRecord(home, repo, has.Run)
+	if err != nil {
+		return Record{}, true, err
+	}
+	fmt.Fprintf(out, "Stopping the run of %s, and keeping its work.\n", record.work())
 	for {
 		now, claimed, err := holderOf(home, repo, number)
 		if err != nil {

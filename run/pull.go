@@ -29,25 +29,39 @@ const (
 type pullText struct {
 	issue       int
 	answer      Answer
+	decisions   []decision // the answer's too
+	last        int        // the highest number that a decision ever had, if a tag has to say it
 	missing     []string
 	notReviewed string // why, if the newest work wasn't
 	open        []finding
 	notes       []string // the runner's own, below the line
 }
 
-// pullText puts together what the sessions said about the work.
-func (r *reviews) pullText(a Answer, changed bool) pullText {
+// pullText puts together what the sessions said about the work, and what stays of the
+// text that the pull request has already.
+func (r *reviews) pullText(a Answer, was written, changed bool) pullText {
 	repo, reviewed := r.checks.repo, "none that can be read"
 	if r.count > 0 {
 		reviewed = strconv.Itoa(r.count)
 	}
 	model := func(m job.Model) string { return fmt.Sprintf("%s (%s)", prompt.Code(m.Name), m.Effort) }
 	p := pullText{
-		issue: r.request.issue.Number, answer: r.merged(a), missing: r.notBuilt(a), open: r.open,
+		issue: r.request.issue.Number, answer: r.merged(a), missing: r.notBuilt(a), open: slices.Concat(r.unread, r.open),
 		notes: []string{
 			fmt.Sprintf("Built with %s, reviewed with %s", model(r.job.Build), model(r.job.Review)),
 			"Reviews: " + reviewed,
 		},
+	}
+	if pull := r.request.pull; pull != nil && pull.textLeftOut { // no session read those
+		p.missing = slices.Concat(was.missing, p.missing)
+		p.answer.Choices = slices.Concat(was.choices, p.answer.Choices)
+	}
+	p.decisions, p.last = was.left(a.Settled), was.last
+	for i, text := range p.answer.Decisions {
+		p.decisions = append(p.decisions, decision{number: was.last + i + 1, text: text})
+		if p.last > 0 {
+			p.last++
+		}
 	}
 	if r.missing {
 		p.notReviewed = "This was not reviewed"
@@ -91,34 +105,34 @@ func (p pullText) render(most int) string {
 		}
 	}
 
-	if p.notReviewed != "" || len(p.missing)+len(p.answer.Decisions) > 0 {
-		say("## Needs your decision\n\n")
+	if p.notReviewed != "" || len(p.missing)+len(p.decisions) > 0 {
+		say(toDecide + "\n\n")
 	}
 	if p.notReviewed != "" {
 		say("%s\n\n", p.notReviewed)
 	}
 	if len(p.missing) > 0 {
-		say("Not everything was built, so merging this leaves the issue open. Missing:\n\n")
+		say(someMissing + ", so merging this leaves the issue open. Missing:\n\n")
 		list(p.missing)
 		say("\n")
 	}
-	if len(p.answer.Decisions) > 0 {
+	if len(p.decisions) > 0 {
 		if len(p.missing) > 0 {
-			say("To decide:\n\n") // or the two lists would be one
+			say(andDecide + "\n\n") // or the two lists would be one
 		}
-		for i, text := range p.answer.Decisions {
+		for _, d := range p.decisions {
 			// GitHub would number a numbered list again once one is gone.
-			say("- **%d.** %s\n", i+1, item(text))
+			say("- **%d.** %s\n", d.number, item(d.text))
 		}
 		say("\n")
 	}
 	if len(p.answer.Choices) > 0 {
-		say("## Choices made\n\n")
+		say(choices + "\n\n")
 		list(p.answer.Choices)
 		say("\n")
 	}
 	if len(p.open) > 0 {
-		say("## Unresolved review findings\n\n")
+		say(unresolved + "\n\n")
 	}
 	order := map[Severity]int{MustFix: 0, Minor: 1}
 	for _, f := range slices.SortedStableFunc(slices.Values(p.open), func(a, b finding) int {
@@ -128,7 +142,7 @@ func (p pullText) render(most int) string {
 		say("**%s:**\n\n%s\n\n", name, fenced(shortened(f.text(), most)))
 	}
 	if try := strings.TrimSpace(p.answer.HowToTry); try != "" {
-		say("## How to try it\n\n%s\n\n", contained(shortened(try, most)))
+		say(howToTry+"\n\n%s\n\n", contained(shortened(try, most)))
 	}
 	say("---\n\n")
 	for _, note := range p.notes {
@@ -157,18 +171,34 @@ func (r Runner) body(p pullText, run string) (body, whole string, err error) {
 	}
 	top := fmt.Sprintf("%s #%d\n\n%s\n\n", word, p.issue, builtForTag(p.issue))
 	whole = r.withoutPaths(p.render(math.MaxInt), run)
+	top = withLast(top, p.last)
+	body, ok := fitted(func(most int) string { return harmless(r.withoutPaths(p.render(most), run)) }, maxBody-len(top))
+	if !ok {
+		return "", whole, tooLong()
+	}
+	return top + body, whole, nil
+}
+
+// fitted cuts the parts of a text until all of it fits into so many bytes.
+func fitted(render func(most int) string, size int) (text string, ok bool) {
 	for most := maxBody; most >= leastShown; most /= 2 {
-		body := top + harmless(r.withoutPaths(p.render(most), run))
-		if len(body) <= maxBody {
-			return body, whole, nil
+		if text := render(most); len(text) <= size {
+			return text, true
 		}
 	}
-	return "", whole, ending{
-		err:  errors.New("the sessions said far more than fits into a pull request"),
-		tag:  gaveUpTag,
-		why:  "No pull request was opened, because the sessions said far more about the work than fits into one.",
-		next: buildAgain,
+	return "", false
+}
+
+func tooLong() error {
+	return ending{
+		err: errors.New("the sessions said far more than fits into a pull request"),
+		tag: gaveUpTag,
+		why: "the sessions said far more about the work than fits into a pull request.",
 	}
+}
+
+func (r Runner) title(a Answer, run string) string {
+	return shortened(plain(r.withoutPaths(a.Title, run)), maxTitle)
 }
 
 // withoutPaths takes out where things are on the server, as far as the runner knows

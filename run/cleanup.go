@@ -83,14 +83,14 @@ func (r Runner) cleanUp(ctx context.Context, jobName string) {
 			fmt.Fprintf(r.Out, "Cleaning up: %v\n", err)
 		}
 	}
-	say(r.dropUnfinished(ctx))
-	// Everything else depends on which pull requests are open.
+	// Nothing of an open pull request may go, so without this list nothing does.
 	listed, err := r.Tracker.OpenPulls(ctx)
 	if err != nil {
 		say(fmt.Errorf("reading the open pull requests: %w", err))
 		return
 	}
 	open := openPulls(listed)
+	say(r.dropUnfinished(ctx, open))
 	all, err := records(r.Home, r.Repo, func(int) bool { return true })
 	if err != nil {
 		say(fmt.Errorf("reading the records: %w", err))
@@ -231,8 +231,9 @@ func remove(folder string, files ...string) error {
 	return nil
 }
 
-// dropUnfinished deletes the unfinished work of runs that ended KeepUnfinishedDays ago.
-func (r Runner) dropUnfinished(ctx context.Context) error {
+// dropUnfinished deletes the unfinished work of runs that ended KeepUnfinishedDays ago,
+// unless it was for a pull request that is still open.
+func (r Runner) dropUnfinished(ctx context.Context, open openPulls) error {
 	all, err := ListUnfinished(r.Home, r.Repo)
 	if err != nil {
 		return fmt.Errorf("listing the unfinished work: %w", err)
@@ -240,21 +241,21 @@ func (r Runner) dropUnfinished(ctx context.Context) error {
 	var failed []error
 	for _, u := range all {
 		run := filepath.Base(filepath.Dir(u.Bundles[0]))
-		if err := r.dropWork(ctx, run, u); err != nil {
+		if err := r.dropWork(ctx, run, u, open); err != nil {
 			failed = append(failed, fmt.Errorf("deleting the unfinished work of the run %s: %w", run, err))
 		}
 	}
 	return errors.Join(failed...)
 }
 
-func (r Runner) dropWork(ctx context.Context, run string, u Unfinished) error {
+func (r Runner) dropWork(ctx context.Context, run string, u Unfinished, open openPulls) error {
 	over := u.Started
 	if record, err := readRecord(r.Home, r.Repo, run); err == nil {
 		over = record.over()
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if !r.old(over, KeepUnfinishedDays) {
+	if !r.old(over, KeepUnfinishedDays) || open.have(Record{Run: run, Number: u.Work.Number}) {
 		return nil
 	}
 	folder := runFolder(r.Home, r.Repo, run)

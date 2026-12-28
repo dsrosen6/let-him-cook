@@ -29,18 +29,18 @@ The run goes on in the background, and the terminal only follows it: Ctrl-C or c
 
 | Command, in a clone | What it does |
 |---|---|
-| `cook status 12` | Shows the runs of issue 12: the step that one is at, or how it ended and what to do. It asks GitHub nothing. |
+| `cook status 12` | Shows the runs of issue or pull request 12: the step that one is at, or how it ended and what to do. It asks GitHub nothing. |
 | `cook logs 12` | Prints their full logs: what the run said, what its sessions were asked, each message of theirs as a line of JSON, and what the checks printed |
-| `cook stop 12` | Ends the run, keeps its work, and hands the issue to a person |
+| `cook stop 12` | Ends the run, keeps its work, and hands the issue or pull request to a person |
 
 `cook run 12` refuses an issue that is closed, is being built, or has an open pull request that would close it or that the runner opened for it. It asks before it builds one that is blocked by an open issue or split into sub-issues.
 
-`cook run` without a number shows which issue would be picked next, and gives one reason and the smallest fix for every other ready one. It starts nothing and changes nothing on GitHub. The schedule makes the same choice. An issue counts as ready when the account that last added `ready` is a person with write access. The lowest number goes first, and these are passed over:
+`cook run` without a number shows what would be picked next, and gives one reason and the smallest fix for everything else that is waiting. It starts nothing and changes nothing on GitHub. The schedule makes the same choice. Pull requests with a new comment come first, lowest number first. An issue counts as ready when the account that last added `ready` is a person with write access. The lowest number goes first, and these issues are passed over:
 
 - one that a run has already, or that has an open pull request which would close it or which the runner opened for it
 - one that is blocked by an open issue, split into sub-issues, or assigned to anyone
 - one whose title or text was edited after `ready` was added, by anyone but a person with write access. `cook run` only says so. A scheduled start takes `ready` off, adds `waiting` and comments with who edited it and when. Adding `ready` again accepts the new text.
-- every issue, while as many pull requests that the runner opened are open as `max_open_pull_requests` says
+- every issue, but no pull request, while as many pull requests that the runner opened are open as `max_open_pull_requests` says
 
 Each `[[schedule]]` entry in `job.toml` is a timer in `~/.config/systemd/user`. No command turns the timers on yet, and `cook apply` leaves them as they are: off for a new job, and on with the new times for one whose schedule is on. They start the `cook` that `cook apply` was run with, so keep it in the same place, or run `cook apply` again. When lingering is off for your account, nothing would start while you aren't logged in, and `cook apply` prints the command that turns it on.
 
@@ -49,8 +49,8 @@ A start time sets off a shift, which takes one run after another:
 - It ends when nothing is left, or when the entry's `stop` has passed, which is the first such time after the start. No new run starts then, but the current one finishes.
 - There is never more than one shift of a job. An entry that starts during one puts its own `stop` in force from the next run on. Of two in the same minute, the later one in the file wins. A run started by hand can go beside a shift.
 - With nothing to do, it ends without a Claude session. A start that was missed, such as while the server was off, isn't made up for.
-- Once the text of an issue is copied, a scheduled run checks again that it can be picked. So an edit by an outsider in the last moment is noticed too.
-- When a run ends and its issue is still the next one, such as after a lost network or a failed check on the base branch, the shift ends. The next start tries again.
+- Once the text of an issue is copied, a scheduled run checks again that it can be picked. So an edit by an outsider in the last moment is noticed too. The same goes for a pull request and its comments.
+- When a run ends and its work is still the next, such as after a lost network or a failed check on the base branch, the shift ends. The next start tries again. A pull request that got another comment during its run is new work, so the shift goes on with that.
 
 `max_5h` and `max_week` have no effect yet. What the shifts did is in `journalctl --user -u 'let-him-cook-shift-*'`, and `cook status 12` shows the runs.
 
@@ -60,7 +60,7 @@ Each start time cleans up first, also when nothing is left to build. That uses n
 |---|---|
 | The branch of a pull request that the runner opened | Once the pull request is merged or closed. The branch stays when it doesn't end where the pull request did, such as after a later push, and for as long as another open pull request comes from it or goes into it. |
 | The logs of a run | `keep_logs_days` after the run ended, but not while its pull request is open |
-| Unfinished work | 30 days after the run ended, whatever `keep_logs_days` says |
+| Unfinished work | 30 days after the run ended, whatever `keep_logs_days` says, but not while the pull request that it continued is open |
 
 An issue that is still open once its pull request is closed gets the label `waiting`, unless it is marked `ready` again or has another open pull request. All of this happens once for each pull request, so a branch that you restore or a label that you take off stays that way. Only branches that a record on this server names are deleted, and no record ever is. Without a schedule that is on, nothing is cleaned up.
 
@@ -87,9 +87,28 @@ A blocker that is closed or doesn't exist isn't accepted, and the issue goes to 
 
 Closing the issue cancels a run. `cook` looks before each review, so a cancelled run spends nothing on one, and again before it publishes or comments. For a scheduled run, taking `ready` off does the same. A cancelled run changes nothing on the issue.
 
-`cook unfinished`, run in a clone, lists the work of runs that never got a pull request, with commands that bring it into the clone as branches. A first try that failed, a fix that was dropped and changes that were never committed have branches of their own.
+`cook unfinished`, run in a clone, lists the work of runs that never reached a pull request, with commands that bring it into the clone as branches. A first try that failed, a fix that was dropped and changes that were never committed have branches of their own.
 
-The pull request starts with what a person has to decide, and leaves out what is empty:
+A comment on a pull request that the runner opened continues it. The next start takes it, or `cook run 105` with the pull request's number does so at once. A new session gets the issue, the pull request's title and text, the new comments and the change so far. The comments before that and the runner's replies are there as background.
+
+| The comment | What happens |
+|---|---|
+| Asks a question | A reply, and no commit |
+| Clearly asks for a change | The change is made, checked and reviewed like a first build, with its fix rounds, and pushed on top |
+| Answers a numbered decision | The decision leaves the pull request's text. The code changes only when the answer asks for that. The others keep their numbers, and no number is used twice. |
+| Could mean either | A reply that asks |
+
+- **What counts:** a comment or submitted review by a person with write access, when everyone who edited it is one too. The runner uses the maintainer's own account, so its comments start with a hidden tag, and any other from that account is the maintainer's. A bare approval says nothing, so nothing answers it.
+- **What is new:** one reply answers all comments, and its hidden tag names them. A comment that no such tag names is new, so the server has nothing to remember. Editing a comment that was answered doesn't make it new.
+- **What is left out:** a pull request's title and text once somebody without write access or a bot edited them, and the issue's if that happened after the build began. Comments on the issue don't count once the pull request is open. The session is told of each.
+- **Keeping the runner away:** assign the pull request to anyone. `cook run 105` still works then, and asks first. Assigning or closing it while a run has it cancels the run, and nothing is pushed.
+- **Pushing to the branch yourself:** your commits stay. If they arrive during a run, it drops its work and starts again from yours, twice at most.
+- **Your own changes to the text:** a change to the code has the text written again, and only the open decisions and findings stay word for word. So put a note that has to stay in a comment, and link another issue in the sidebar, under "Development".
+- **When it can't go on:** nothing is pushed, the unfinished work is kept, and a comment says why. Only a new comment or `cook run 105` starts it again.
+
+Only pull requests that the runner opened are continued: they have its hidden tag with the issue's number, are by the maintainer's account, and have their branch in the repo itself. The checks run on the base branch first here too, so a broken base branch also holds back replies. A conflict with the base branch isn't resolved yet, by a shift or by hand.
+
+A pull request starts with what a person has to decide, and leaves out what is empty:
 
 | Part | What is in it |
 |---|---|
@@ -104,7 +123,7 @@ It gets the label `waiting`, and `ready` and `in_progress` come off the issue. T
 
 Mentions, closing words and HTML in a session's text do nothing on GitHub, also in the title and in commit messages. The runner takes the home folder and the workspace's path out of these texts. It can't recognize other output or names from the server there, so the prompts ask sessions to leave them out. Texts that are too long for GitHub are cut.
 
-Before anything goes to GitHub, the runner looks for the Claude token in it: in every commit with its message, and in every text. It also refuses a change to the job's own files, and one to `.github/workflows` unless the approved copy has `lift = ["ci-workflows"]`. This counts for every commit, so a change that a later commit undoes is refused too. If anything is found, nothing is published, the work stays on the server, and the issue gets a fixed comment that says why. This finds the token only as it is written, not a disguised copy, and it doesn't see what a session sends straight to an allowed host.
+Before anything goes to GitHub, the runner looks for the Claude token in it: in every commit with its message, and in every text. It also refuses a change to the job's own files, and one to `.github/workflows` unless the approved copy has `lift = ["ci-workflows"]`. This counts for every commit, so a change that a later commit undoes is refused too. If anything is found, nothing is published, the work stays on the server, and the issue or pull request gets a fixed comment that says why. This finds the token only as it is written, not a disguised copy, and it doesn't see what a session sends straight to an allowed host.
 
 The session is Claude Code with the model and effort of `build`. It gets the builder's text from `prompt/builder.md`, which ends with the job's `instructions.md`, and has to answer with the form in `prompt/builder.schema.json`. Inside the job unit it may use every tool without asking, because the unit is what holds it back. `cook` goes by the answer and the commits, not by the exit code. A session that crashes, leaves no readable answer, says that it built something without a commit, or reaches the time or the cost in `session_limit` fails, and a run gets one more try after its first failure. That one starts from the base branch again, and what the first try made is kept on the server. Only a session that was repairing a failed check or fixing findings goes on where it was.
 

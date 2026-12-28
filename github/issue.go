@@ -24,18 +24,22 @@ import (
 // maxImage is the largest image that GitHub accepts in an issue.
 const maxImage = 10 << 20
 
-// issueQuery reads an issue and one page of its comments. Only GraphQL says who
-// edited a text. The rendered HTML holds the only address at which an image of a
-// private repo can be fetched, and says which issues a text mentions.
-const issueQuery = `
+// textFields are what is read of every text. Only GraphQL says who edited one. The
+// rendered HTML holds the only address at which an image of a private repo can be
+// fetched, and says which issues a text mentions.
+const textFields = `
 fragment account on Actor { __typename login }
 fragment text on Comment {
 	body bodyHTML
+	createdAt
 	author { ...account }
 	editor { ...account }
 	lastEditedAt
 }
-fragment edits on UserContentEditConnection { totalCount nodes { editor { ...account } } }
+fragment edits on UserContentEditConnection { totalCount nodes { at: editedAt by: editor { ...account } } }`
+
+// issueQuery reads an issue and one page of its comments.
+const issueQuery = textFields + `
 query($owner: String!, $name: String!, $number: Int!, $after: String) {
 	viewer { login }
 	repository(owner: $owner, name: $name) {
@@ -43,9 +47,9 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
 			title
 			...text
 			userContentEdits(first: 100) { ...edits }
-			timelineItems(itemTypes: [RENAMED_TITLE_EVENT], first: 100) {
+			renames: timelineItems(itemTypes: [RENAMED_TITLE_EVENT], last: 100) {
 				totalCount
-				nodes { ... on RenamedTitleEvent { actor { ...account } } }
+				nodes { ... on RenamedTitleEvent { at: createdAt by: actor { ...account } } }
 			}
 			parent { number repository { nameWithOwner } }
 			comments(first: 50, after: $after) {
@@ -65,28 +69,18 @@ type account struct {
 type text struct {
 	Body         string     `json:"body"`
 	HTML         string     `json:"bodyHTML"`
+	CreatedAt    time.Time  `json:"createdAt"`
 	Author       *account   `json:"author"`
 	Editor       *account   `json:"editor"` // the last one
 	LastEditedAt *time.Time `json:"lastEditedAt"`
-	Edits        struct {
-		Total int `json:"totalCount"`
-		Nodes []struct {
-			Editor *account `json:"editor"`
-		} `json:"nodes"`
-	} `json:"userContentEdits"`
+	Edits        edits      `json:"userContentEdits"`
 }
 
 type issue struct {
-	Title string `json:"title"`
-	text  `json:",inline"`
-	// Renames are the changes of the title.
-	Renames struct {
-		Total int `json:"totalCount"`
-		Nodes []struct {
-			Actor *account `json:"actor"`
-		} `json:"nodes"`
-	} `json:"timelineItems"`
-	Parent *struct {
+	Title   string `json:"title"`
+	text    `json:",inline"`
+	Renames edits `json:"renames"` // of the title
+	Parent  *struct {
 		Number     int `json:"number"`
 		Repository struct {
 			Name string `json:"nameWithOwner"`
@@ -123,12 +117,7 @@ func (r Repo) Issue(ctx context.Context, ref run.Ref) (run.Issue, error) {
 		}
 		if first {
 			got = run.Issue{Ref: ref, Title: found.Title, Body: r.text(found.text, ref.Repo, page.Viewer.Login)}
-			for _, rename := range found.Renames.Nodes {
-				got.Body.Editors = append(got.Body.Editors, person(rename.Actor, page.Viewer.Login))
-			}
-			if found.Renames.Total > len(found.Renames.Nodes) {
-				got.Body.Editors = append(got.Body.Editors, run.Account{})
-			}
+			got.Body.Edits = append(got.Body.Edits, found.Renames.read(page.Viewer.Login)...)
 			if p := found.Parent; p != nil {
 				got.Parent = &run.Ref{Repo: p.Repository.Name, Number: p.Number}
 			}
@@ -146,15 +135,9 @@ func (r Repo) Issue(ctx context.Context, ref run.Ref) (run.Issue, error) {
 // text returns a text of an issue in repo. An editor that GitHub doesn't name is
 // an account that nothing is known of.
 func (r Repo) text(t text, repo, viewer string) run.Text {
-	got := run.Text{Body: t.Body, Author: person(t.Author, viewer)}
-	for _, edit := range t.Edits.Nodes {
-		got.Editors = append(got.Editors, person(edit.Editor, viewer))
-	}
-	if t.Edits.Total > len(t.Edits.Nodes) {
-		got.Editors = append(got.Editors, run.Account{})
-	}
+	got := run.Text{Body: t.Body, Author: person(t.Author, viewer), At: t.CreatedAt, Edits: t.Edits.read(viewer)}
 	if t.LastEditedAt != nil {
-		got.Editors = append(got.Editors, person(t.Editor, viewer))
+		got.Edits = append(got.Edits, run.Edit{By: person(t.Editor, viewer), At: *t.LastEditedAt})
 	}
 	got.Mentions, got.Images = r.links(t.HTML, repo)
 	return got

@@ -26,8 +26,8 @@ type Outside struct {
 
 func newRunCmd(outside Outside) *cobra.Command {
 	return &cobra.Command{
-		Use:   "run [ISSUE]",
-		Short: "Build an issue in the background and open a pull request for it, or show what would be picked next",
+		Use:   "run [NUMBER]",
+		Short: "Build an issue or continue a pull request in the background, or show what would be picked next",
 		Long: `Build an issue in the background and open a pull request for it.
 
 Run it in a clone of the repo. A session builds the issue in a workspace of its
@@ -37,8 +37,12 @@ isn't used. The settings are those of the approved copy, which cook apply update
 The terminal follows the run. Ctrl-C or closing the terminal ends only that.
 The issue needs no ready label and can be assigned to anyone.
 
-Without an issue, it shows which one would be picked next, and why every other ready
-issue is passed over. That starts nothing and changes nothing on GitHub.`,
+With the number of a pull request that cook opened, a new session answers the comments
+there that have no answer yet, and pushes what they ask for on top.
+
+Without a number, it shows what would be picked next, and why every other ready issue
+and every other pull request with a new comment is passed over. That starts nothing and
+changes nothing on GitHub.`,
 		Example: "  cook run 12\n  cook run",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -79,7 +83,7 @@ func writeChoice(out io.Writer, repo string, choice run.Choice) {
 	case len(choice.Skipped) > 0:
 		fmt.Fprintf(out, "Nothing in %s would be picked now.\n", repo)
 	default:
-		fmt.Fprintf(out, "Nothing in %s would be picked now, because no open issue has the ready label.\n", repo)
+		fmt.Fprintf(out, "Nothing in %s would be picked now, because no open issue has the ready label and no pull request of cook's has a new comment.\n", repo)
 	}
 	if len(choice.Skipped) > 0 {
 		fmt.Fprintln(out, "\nPassed over:")
@@ -137,7 +141,7 @@ func runner(outside Outside, repo string, out io.Writer) (run.Runner, error) {
 func numberOf(arg, command string) (int, error) {
 	number, err := strconv.Atoi(arg)
 	if err != nil || number < 1 {
-		return 0, fmt.Errorf("%q isn't the number of an issue; write for example: %s 12", arg, command)
+		return 0, fmt.Errorf("%q isn't the number of an issue or pull request; write for example: %s 12", arg, command)
 	}
 	return number, nil
 }

@@ -57,10 +57,10 @@ func TestChooseSkips(t *testing.T) {
 		"a pull request closes it": {change: func(m *Marked) { m.PullRequest = "https://example.com/pull/7" },
 			want: "It already has an open pull request, so merge or close that first: https://example.com/pull/7"},
 		"the runner's pull request": {more: func(c *candidates) {
-			c.pulls = []OwnPull{{11, "https://example.com/pull/6"}, {12, "https://example.com/pull/7"}}
+			c.pulls = []OwnPull{{6, 11, "https://example.com/pull/6"}, {7, 12, "https://example.com/pull/7"}}
 		},
 			want: "merge or close that first: https://example.com/pull/7"},
-		"a pull request for another": {more: func(c *candidates) { c.pulls = []OwnPull{{11, "https://example.com/pull/6"}} }},
+		"a pull request for another": {more: func(c *candidates) { c.pulls = []OwnPull{{6, 11, "https://example.com/pull/6"}} }},
 		"blocked":                    {change: func(m *Marked) { m.BlockedBy = []Ref{{"Owner/repo", 4}} }, want: "It is blocked by #4, which is still open, so finish and close that one first."},
 		"blocked twice": {change: func(m *Marked) { m.BlockedBy = []Ref{{"owner/repo", 4}, {"owner/other", 5}} },
 			want: "It is blocked by #4, owner/other#5, which are still open, so finish and close those first."},
@@ -114,8 +114,8 @@ func TestChooseNamesTheNewestEditThatDoesNotCount(t *testing.T) {
 func TestChooseOrder(t *testing.T) {
 	t.Parallel()
 	issues := []Marked{markedIssue(30, nil), markedIssue(4, func(m *Marked) { m.SubIssues = 1 }), markedIssue(12, nil)}
-	followUps := []Work{{FollowUp, 105, "Later"}, {FollowUp, 101, "Earlier"}}
-	pulls := []OwnPull{{1, "a"}, {2, "b"}}
+	followUps := []Work{{Kind: FollowUp, Number: 105, Title: "Later"}, {Kind: FollowUp, Number: 101, Title: "Earlier"}}
+	pulls := []OwnPull{{1, 1, "a"}, {2, 2, "b"}}
 	for name, tt := range map[string]struct {
 		followUps []Work
 		issues    []Marked

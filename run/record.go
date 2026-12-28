@@ -25,8 +25,9 @@ type End string
 
 const (
 	EndOpened      End = "opened"      // its pull request
-	EndHandedOver  End = "handed over" // the issue says why
-	EndCancelled   End = "cancelled"   // through the issue
+	EndAnswered    End = "answered"    // the comments on its pull request
+	EndHandedOver  End = "handed over" // the issue or pull request says why
+	EndCancelled   End = "cancelled"   // through the issue or pull request
 	EndStopped     End = "stopped"     // with cook stop
 	EndInterrupted End = "interrupted" // such as by a shutdown
 	EndFailed      End = "failed"      // for a reason that isn't in the issue or the work
@@ -38,7 +39,7 @@ const (
 // or given another meaning, and a reader ignores what it doesn't know.
 type Record struct {
 	Run       string    `json:"run"`    // such as 12-20261227T120000Z
-	Number    int       `json:"number"` // of the issue
+	Number    int       `json:"number"` // of the issue, or of the pull request in a follow-up
 	Title     string    `json:"title"`
 	Scheduled bool      `json:"scheduled"` // and not started by hand
 	Started   time.Time `json:"started"`
@@ -57,6 +58,26 @@ type Record struct {
 	// with, so that what a person does with either after that stays.
 	BranchSettled bool `json:"branch_settled,omitzero"`
 	IssueSettled  bool `json:"issue_settled,omitzero"`
+	// FollowUp says that the run continues a pull request. The assignees are those that
+	// it had when a person started the run all the same.
+	FollowUp  bool     `json:"follow_up,omitzero"`
+	Assignees []string `json:"assignees,omitzero"`
+}
+
+// work is what the run is about.
+func (r Record) work() Work {
+	if r.FollowUp {
+		return Work{Kind: FollowUp, Number: r.Number, Title: r.Title}
+	}
+	return Work{Kind: Build, Number: r.Number, Title: r.Title}
+}
+
+// kind is what the number belongs to.
+func (r Record) kind() string {
+	if r.FollowUp {
+		return "pull request"
+	}
+	return "issue"
 }
 
 func recordsFolder(home, repo string) string {
@@ -166,16 +187,14 @@ func (r *Record) killed() {
 	r.Next = fmt.Sprintf("Start it again with: cook run %d", r.Number)
 }
 
-// newRun makes the record and the empty logs of a run that starts now. Its name
-// also keeps apart the branches that the runs of one issue push.
-func (r Runner) newRun(number int, title string) (Record, error) {
+// newRun completes the record of a run that starts now, and makes its empty logs. Its
+// name also keeps apart the branches that the runs of one issue push.
+func (r Runner) newRun(record Record) (Record, error) {
 	now := r.Clock.Now().UTC()
-	record := Record{
-		Number: number, Title: title, Scheduled: r.Scheduled,
-		Started: now, Step: "Reading the issue.", StepSince: now,
-	}
+	record.Scheduled, record.Started, record.StepSince = r.Scheduled, now, now
+	record.Step = fmt.Sprintf("Reading the %s.", record.kind())
 	for at := now; ; at = at.Add(time.Second) {
-		record.Run = fmt.Sprintf("%d-%s", number, at.Format(runTime))
+		record.Run = fmt.Sprintf("%d-%s", record.Number, at.Format(runTime))
 		folder := logFolder(r.Home, r.Repo, record.Run)
 		if err := os.MkdirAll(filepath.Dir(folder), 0o700); err != nil {
 			return Record{}, err
@@ -202,8 +221,14 @@ type keeping struct {
 	Record
 	log, progress *os.File
 	left          int // of maxLog
-	// handed says that the issue was handed over, or that it was tried.
+	// handed says that the issue or pull request was handed over, or that it was tried.
 	handed bool
+	// In a follow-up, head is where the branch ended when the run read it, and ids are
+	// the comments and reviews that the run is about.
+	head string
+	ids  []string
+	// pushed says that its commits are on the pull request.
+	pushed bool
 }
 
 // keep opens the logs of a run that newRun made.

@@ -228,6 +228,7 @@ func TestRunWithoutUsableWorkOpensNothing(t *testing.T) {
 		"gives no answer":            "it gave no answer, and it printed nothing",
 		"gives an unreadable answer": "its answer can't be read",
 		"commits nothing":            "it made no commit",
+		"builds and names no title":  "named no title for the pull request",
 		"rewrites history":           "rewrote commits that were there before it",
 		"asks":                       `its answer is "question"`,
 		"asks nothing":               "the question is missing",

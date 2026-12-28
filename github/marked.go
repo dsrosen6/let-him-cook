@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,6 +45,23 @@ type edit struct {
 type edits struct {
 	Total int    `json:"totalCount"`
 	Nodes []edit `json:"nodes"`
+}
+
+// read returns the edits. Those that GitHub didn't list are older. Nothing is known of who
+// made them, and one can have come as late as the oldest that is listed.
+func (e edits) read(viewer string) []run.Edit {
+	var all []run.Edit
+	var oldest time.Time
+	for _, node := range e.Nodes {
+		all = append(all, run.Edit{By: person(node.By, viewer), At: node.At})
+		if oldest.IsZero() || node.At.Before(oldest) {
+			oldest = node.At
+		}
+	}
+	if e.Total > len(e.Nodes) {
+		all = append(all, run.Edit{At: oldest})
+	}
+	return all
 }
 
 type marked struct {
@@ -108,20 +126,7 @@ func (m *marked) read(label, viewer string) run.Marked {
 			got.ReadyBy, got.ReadyAt = person(event.By, viewer), event.At
 		}
 	}
-	for _, made := range []edits{m.Renames, m.Edits} {
-		var oldest time.Time
-		for _, e := range made.Nodes {
-			got.Edits = append(got.Edits, run.Edit{By: person(e.By, viewer), At: e.At})
-			if oldest.IsZero() || e.At.Before(oldest) {
-				oldest = e.At
-			}
-		}
-		// Those that GitHub didn't list are older. When all listed ones came after the
-		// mark, one of the others may have too.
-		if made.Total > len(made.Nodes) {
-			got.Edits = append(got.Edits, run.Edit{At: oldest})
-		}
-	}
+	got.Edits = slices.Concat(m.Renames.read(viewer), m.Edits.read(viewer))
 	if m.LastEditedAt != nil {
 		got.Edits = append(got.Edits, run.Edit{By: person(m.Editor, viewer), At: *m.LastEditedAt})
 	}

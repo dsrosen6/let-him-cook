@@ -191,16 +191,28 @@ func (r Repo) Fetch(ctx context.Context, clone, branch string) (string, error) {
 // fetched is the ref in the runner's clone for a branch as it was on GitHub.
 func fetched(branch string) string { return "refs/let-him-cook/base/" + branch }
 
-// Push makes a new branch on GitHub that ends at a commit of the runner's clone,
-// unless the push breaks a hard limit. Without force, git refuses to replace
-// commits that are there.
+// Push has a branch on GitHub end at a commit of the runner's clone, unless the push
+// breaks a hard limit. Without force, git refuses to replace commits that are there.
 func (r Repo) Push(ctx context.Context, p limit.Push) error {
-	base, err := workspace.Git(ctx, p.Clone, "rev-parse", "--verify", fetched(p.Base)+"^{commit}")
+	if p.Commit == "" {
+		return r.check.Texts(p.Texts...)
+	}
+	base, err := workspace.Git(ctx, p.Clone, "rev-parse", "--verify", cmp.Or(p.From, fetched(p.Base))+"^{commit}")
 	if err != nil {
 		return err
 	}
 	if err := r.check.Push(ctx, p, base); err != nil {
 		return err
+	}
+	if p.From != "" {
+		// Git would make the branch again after a merge that deleted it.
+		at, err := r.git(ctx, p.Clone, "ls-remote", r.remote(), "refs/heads/"+p.Branch)
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(at, p.From) {
+			return fmt.Errorf("the branch %s changed or is gone", p.Branch)
+		}
 	}
 	_, err = r.git(ctx, p.Clone, "push", "--quiet", r.remote(), p.Commit+":refs/heads/"+p.Branch)
 	return err

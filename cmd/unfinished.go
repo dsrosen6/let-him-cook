@@ -20,7 +20,8 @@ func newUnfinishedCmd() *cobra.Command {
 
 Run it in a clone of the repo. The work is kept on this server only, with the
 changes that a session never committed. The printed commands bring it into the
-clone as branches.`,
+clone as branches. The schedule deletes the work 30 days after its run ended, but
+not while the pull request that it was for is open.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			home, err := os.UserHomeDir()
@@ -42,16 +43,17 @@ clone as branches.`,
 			}
 			fmt.Fprintf(out, "Unfinished work of %s. To get it as branches, run git fetch origin and then the command under it.\n", repo)
 			for _, u := range all {
-				fmt.Fprintf(out, "\nIssue %d, from the run of %s\n", u.Issue, u.Started.Local().Format("2006-01-02 15:04:05"))
+				what := u.Work.String() // such as issue 12
+				fmt.Fprintf(out, "\n%s, from the run of %s\n", strings.ToUpper(what[:1])+what[1:], u.Started.Local().Format("2006-01-02 15:04:05"))
 				for _, bundle := range u.Bundles {
-					branches := fmt.Sprintf("unfinished/%d-%s", u.Issue, u.Started.Format("20060102T150405Z"))
+					branches := fmt.Sprintf("unfinished/%d-%s", u.Work.Number, u.Started.Format("20060102T150405Z"))
 					if name := filepath.Base(bundle); name != workspace.Bundle {
 						branches += "-" + strings.TrimSuffix(name, ".bundle") // such as -first-try
 					}
 					fmt.Fprintf(out, "  git fetch '%s' '%s*:refs/heads/%s/*'\n", bundle, workspace.BundleRefs, branches)
 				}
 			}
-			fmt.Fprintf(out, "\nThe schedule deletes such work %d days after its run ended. Branches that you made stay.\n", run.KeepUnfinishedDays)
+			fmt.Fprintf(out, "\nThe schedule deletes such work %d days after its run ended, but not while its pull request is open.\n", run.KeepUnfinishedDays)
 			return nil
 		},
 	}

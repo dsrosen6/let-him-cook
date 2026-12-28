@@ -1,0 +1,547 @@
+package run
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/limit"
+	"github.com/dsrosen6/let-him-cook/workspace"
+)
+
+// Pull is a pull request on the tracker, with text from anyone.
+type Pull struct {
+	State
+	Merged  bool
+	Number  int
+	Address string
+	Issue   int // that the runner opened it for, or 0 when the runner didn't
+	Title   string
+	// Body's edits are also those of the title.
+	Body      Text // written when the pull request opened
+	Branch    string
+	Commit    string // where the branch ends
+	Assignees []string
+	Comments  []Comment // and submitted reviews, in any order
+}
+
+// Comment is a comment on a pull request, or a submitted review.
+type Comment struct {
+	Text
+	ID      string // which no other comment or review has
+	Verdict string // of a review, such as "changes requested"
+	Lines   []LineComment
+	Cut     int // more comments on lines, which the tracker didn't list
+}
+
+// LineComment is a review's comment on a line of the change.
+type LineComment struct {
+	Text
+	File string
+	Line int    // in the version that was reviewed
+	Diff string // the part of the change that ends at the line
+}
+
+// errMoved ends an attempt whose pull request got other commits in the meantime.
+var errMoved = errors.New("the branch of the pull request changed in the meantime")
+
+// mostRestarts is how often a run starts again after that. Something else that keeps
+// pushing would have it go on forever.
+const mostRestarts = 2
+
+var (
+	// Both kinds of comment name the comments and reviews that a follow-up was about.
+	// So nothing about them has to be remembered on the server.
+	repliedTo = regexp.MustCompile(`^` + hiddenTag + ` replied to ([^<>]*) -->`)
+	gaveUpOn  = regexp.MustCompile(`^` + hiddenTag + ` gave up on ([^<>]*) -->`)
+	startedAt = regexp.MustCompile(`-(\d{8}T\d{6}Z)$`)
+)
+
+func repliedTag(ids []string) string {
+	return fmt.Sprintf("%s replied to %s -->", hiddenTag, strings.Join(ids, " "))
+}
+
+func gaveUpOnTag(ids []string) string {
+	return fmt.Sprintf("%s gave up on %s -->", hiddenTag, strings.Join(ids, " "))
+}
+
+// said is what counts of the comments on a pull request, each list oldest first.
+type said struct {
+	unanswered []Comment
+	earlier    []Comment // answered ones, and what the runner said
+	untried    bool      // no follow-up gave up on one of the unanswered yet
+	leftOut    int
+}
+
+func (s said) ids() []string {
+	var ids []string
+	for _, c := range s.unanswered {
+		ids = append(ids, c.ID)
+	}
+	return ids
+}
+
+// said sorts the comments. Anyone can write a tag, so one counts only in a comment of
+// the runner's own.
+func (r reader) said(ctx context.Context, p Pull) (said, error) {
+	answered, tried := map[string]bool{}, map[string]bool{}
+	for _, c := range p.Comments {
+		if !c.byRunner() {
+			continue
+		}
+		for tag, ids := range map[*regexp.Regexp]map[string]bool{repliedTo: answered, gaveUpOn: tried} {
+			if found := tag.FindStringSubmatch(c.Body); found != nil {
+				for _, id := range strings.Fields(found[1]) {
+					ids[id] = true
+				}
+			}
+		}
+	}
+	var s said
+	for _, c := range slices.SortedStableFunc(slices.Values(p.Comments), func(a, b Comment) int { return a.At.Compare(b.At) }) {
+		counts, err := r.counts(ctx, c.Text)
+		if err != nil {
+			return said{}, err
+		}
+		if !counts {
+			if !c.byRunner() {
+				s.leftOut++
+			}
+			continue
+		}
+		// Others with write access can edit a comment on a line too.
+		var lines []LineComment
+		for _, line := range c.Lines {
+			if counts, err := r.counts(ctx, line.Text); err != nil {
+				return said{}, err
+			} else if counts {
+				lines = append(lines, line)
+			} else {
+				s.leftOut++
+			}
+		}
+		c.Lines = lines
+		switch {
+		case c.byRunner(), answered[c.ID]:
+			s.earlier = append(s.earlier, c)
+		case c.saysNothing():
+		default:
+			s.unanswered = append(s.unanswered, c)
+			s.untried = s.untried || !tried[c.ID]
+		}
+	}
+	return s, nil
+}
+
+// saysNothing is true for a review such as a bare approval.
+func (c Comment) saysNothing() bool {
+	body, _ := c.visible()
+	return strings.TrimSpace(body) == "" && len(c.Lines) == 0
+}
+
+// started is when the build began that opened the pull request.
+func (p Pull) started() time.Time {
+	if found := startedAt.FindStringSubmatch(p.Branch); found != nil {
+		if at, err := time.Parse(runTime, found[1]); err == nil {
+			return at
+		}
+	}
+	return p.Body.At
+}
+
+// followUps finds the pull requests with a comment that no follow-up was about yet, and
+// those of them that can't be continued now.
+func (r Runner) followUps(ctx context.Context, own []OwnPull, access reader) (order []Work, skipped []Skipped, err error) {
+	for _, o := range own {
+		// First, because a run that just ended replied before that.
+		_, going, err := holderOf(r.Home, r.Repo, o.Number)
+		if err != nil {
+			return nil, nil, fmt.Errorf("looking whether pull request %d is being continued: %w", o.Number, err)
+		}
+		pull, err := r.Tracker.Pull(ctx, o.Number)
+		if err != nil {
+			return nil, nil, fmt.Errorf("reading pull request %d: %w", o.Number, err)
+		}
+		said, err := access.said(ctx, pull)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !said.untried || !pull.Open || pull.Issue == 0 {
+			continue
+		}
+		work := Work{FollowUp, pull.Number, pull.Title, strings.Join(said.ids(), " ")}
+		switch {
+		case going:
+			skipped = append(skipped, Skipped{Work: work,
+				Why: fmt.Sprintf("A run has it already, so follow that with: cook status %d", pull.Number)})
+		case len(pull.Assignees) > 0:
+			skipped = append(skipped, Skipped{Work: work,
+				Why: fmt.Sprintf("It is assigned to %s, so unassign it to have its new comments answered.", strings.Join(pull.Assignees, ", "))})
+		default:
+			order = append(order, work)
+		}
+	}
+	return order, skipped, nil
+}
+
+// pullByHand returns the record of a follow-up that a person wants, or why there can be
+// none. The person is asked about a pull request that is assigned.
+func (r Runner) pullByHand(ctx context.Context, pull Pull, confirmed func(question string) error) (Record, error) {
+	switch {
+	case pull.Issue == 0:
+		return Record{}, fmt.Errorf("the runner didn't open pull request %d, and it continues only its own", pull.Number)
+	case !pull.Open:
+		return Record{}, fmt.Errorf("pull request %d is closed; reopen it to have it continued", pull.Number)
+	}
+	said, err := reader{r.Tracker, map[string]bool{}}.said(ctx, pull)
+	if err != nil {
+		return Record{}, err
+	}
+	if len(said.unanswered) == 0 {
+		return Record{}, fmt.Errorf("pull request %d has no comment that waits for an answer; say there what to do, then run this again", pull.Number)
+	}
+	if len(pull.Assignees) > 0 {
+		question := fmt.Sprintf("Pull request %d is assigned to %s, who may be working on it.\nContinue it anyway? [y/N] ",
+			pull.Number, strings.Join(pull.Assignees, ", "))
+		if err := confirmed(question); err != nil {
+			return Record{}, err
+		}
+	}
+	return Record{Number: pull.Number, Title: pull.Title, FollowUp: true, Assignees: pull.Assignees}, nil
+}
+
+// openPull returns the pull request of a follow-up as it is now, or an error when a
+// person cancelled the run or pushed since it started.
+func (r Runner) openPull(ctx context.Context) (Pull, error) {
+	number := r.kept.Number
+	pull, err := r.Tracker.Pull(ctx, number)
+	if err != nil {
+		return Pull{}, fmt.Errorf("reading pull request %d: %w", number, err)
+	}
+	newly := slices.DeleteFunc(slices.Clone(pull.Assignees), func(name string) bool { return slices.Contains(r.kept.Assignees, name) })
+	switch {
+	case !pull.Open:
+		return pull, cancelledError{fmt.Errorf("the run was cancelled, because pull request %d was closed or merged", number)}
+	case pull.Issue == 0:
+		return pull, cancelledError{fmt.Errorf("the run was cancelled, because pull request %d no longer has the runner's tag", number)}
+	case len(newly) > 0:
+		return pull, cancelledError{fmt.Errorf("the run was cancelled, because pull request %d was assigned to %s", number, strings.Join(newly, ", "))}
+	case r.kept.head != "" && pull.Commit != r.kept.head:
+		return pull, errMoved
+	}
+	return pull, nil
+}
+
+// followed is what a follow-up is asked: a copy of the pull request with only the text
+// that counts.
+type followed struct {
+	Pull
+	said
+	textLeftOut bool
+}
+
+// readPull copies the pull request as it is now, with the issue that it was built for.
+func (r Runner) readPull(ctx context.Context) (request, error) {
+	r.kept.head = ""
+	pull, err := r.openPull(ctx)
+	if err != nil {
+		return request{}, err
+	}
+	tracker := reader{r.Tracker, map[string]bool{}}
+	said, err := tracker.said(ctx, pull)
+	if err != nil {
+		return request{}, err
+	}
+	if len(said.unanswered) == 0 || r.Scheduled && !said.untried {
+		return request{}, cancelledError{fmt.Errorf("the run was cancelled, because pull request %d has no new comment", pull.Number)}
+	}
+	r.kept.ids = said.ids()
+	f := followed{Pull: pull, said: said}
+	counts, err := tracker.counts(ctx, pull.Body)
+	if err != nil {
+		return request{}, err
+	}
+	f.textLeftOut = !counts
+	return r.read(ctx, pull.Issue, &f)
+}
+
+// texts returns all that is in the copy.
+func (f *followed) texts() []Text {
+	var texts []Text
+	if !f.textLeftOut {
+		texts = append(texts, f.Body)
+	}
+	return append(texts, textsOf(slices.Concat(f.unanswered, f.earlier))...)
+}
+
+func textsOf(comments []Comment) []Text {
+	var texts []Text
+	for _, c := range comments {
+		texts = append(texts, c.Text)
+		for _, line := range c.Lines {
+			texts = append(texts, line.Text)
+		}
+	}
+	return texts
+}
+
+// diffLines is how much of the change is shown above a comment on a line.
+const diffLines = 8
+
+func (f *followed) render(b *strings.Builder, mark string) {
+	say := func(format string, args ...any) { fmt.Fprintf(b, format, args...) }
+	list := func(tag string, comments []Comment) {
+		say("<%s-%s>\n", tag, mark)
+		for _, c := range comments {
+			c.render(b, mark, " Say so in `reply`.")
+		}
+		say("</%s-%s>\n\n", tag, mark)
+	}
+	list("new_comments", f.unanswered)
+	if len(f.earlier) > 0 {
+		say("The comments before that are answered already. They are here only to make sense of the new ones.\n\n")
+		list("earlier_comments", f.earlier)
+	}
+	if !f.textLeftOut {
+		body, _ := f.Body.visible()
+		say("<pull_request-%s number=\"%d\">\n# %s\n\n%s\n</pull_request-%s>\n\n", mark, f.Number, f.Title, strings.TrimSpace(body), mark)
+	}
+	var left []string
+	if f.textLeftOut {
+		left = append(left, "its title and text")
+		say("The choices and the missing parts that its text lists stay there, so name only others.\n\n")
+	}
+	if f.leftOut > 0 {
+		left = append(left, fmt.Sprintf("%d of its comments", f.leftOut))
+	}
+	if len(left) > 0 {
+		say("Left out of pull request %d: %s. Only text from people with write access to this repo is copied.\n\n", f.Number, strings.Join(left, " and "))
+	}
+	if slices.ContainsFunc(f.unanswered, func(c Comment) bool { _, hidden := c.visible(); return hidden }) {
+		say("Removed from the new comments: HTML comments that GitHub doesn't show on the page.\n\n")
+	}
+}
+
+// render writes a comment. The advice is what to do when some of it is missing.
+func (c Comment) render(b *strings.Builder, mark, advice string) {
+	say := func(format string, args ...any) { fmt.Fprintf(b, format, args...) }
+	kind := "comment"
+	if c.Verdict != "" {
+		kind = "review, " + c.Verdict
+	}
+	body, _ := c.visible()
+	say("<comment-%s by=\"%s\" is=\"%s\">\n%s\n", mark, c.by(), kind, strings.TrimSpace(body))
+	for _, line := range c.Lines {
+		body, _ := line.visible()
+		diff := strings.Split(line.Diff, "\n")
+		say("<on-line-%s file=\"%s\" line=\"%d\">\n%s\n</on-line-%s>\n%s\n",
+			mark, line.File, line.Line, strings.Join(diff[max(0, len(diff)-diffLines):], "\n"), mark, strings.TrimSpace(body))
+	}
+	if c.Cut > 0 {
+		say("GitHub didn't list %d more comments on lines of this review.%s\n", c.Cut, advice)
+	}
+	say("</comment-%s>\n", mark)
+}
+
+func (c Comment) by() string {
+	switch {
+	case c.byRunner():
+		return "the runner"
+	case c.Author.Own:
+		return "the maintainer"
+	}
+	return c.Author.Name
+}
+
+// asReply has what a session says without building anything stand in its reply.
+func (a Answer) asReply() Answer {
+	more := ""
+	switch a.Outcome {
+	case Question:
+		more = a.Question
+	case Blocked:
+		more = fmt.Sprintf("#%d has to be done first, so nothing was changed here. Comment again once it is.", a.BlockedBy)
+	}
+	a.Reply = strings.TrimSpace(strings.TrimSpace(a.Reply) + "\n\n" + more)
+	return a
+}
+
+// onlyChanges drops the commits of a session that changed no file in the end, or that
+// says it built nothing.
+func onlyChanges(ctx context.Context, space workspace.Workspace, b built) (built, error) {
+	if b.work.Commit == "" {
+		return b, nil
+	}
+	same, err := space.SameFiles(ctx, space.Start, b.work.Commit)
+	if err != nil {
+		return b, err
+	}
+	if same || b.answer.Outcome != Built {
+		b.work.Commit, b.dropped = "", !same
+	}
+	return b, nil
+}
+
+// goOn has the reviews go on from what the pull request says.
+func (r *reviews) goOn() {
+	pull := r.request.pull
+	was := readText(pull.Body.Body)
+	r.numbered = len(was.open)
+	if pull.textLeftOut {
+		r.unread = was.open
+	} else {
+		r.open = was.open
+	}
+	if was.reviewed {
+		r.seen = r.checks.space.Start
+	}
+}
+
+// update puts the result of a follow-up on its pull request: the commits on top, if
+// there are any, the text, and one reply to all comments that it was about.
+func (r Runner) update(ctx context.Context, reviews *reviews, b built, maintainer workspace.Author) error {
+	// The newest text, because a person may have edited it since.
+	pull, err := r.openPull(ctx)
+	if err != nil {
+		return err
+	}
+	space := reviews.checks.space
+	was := readText(pull.Body.Body)
+	push := limit.Push{Clone: space.Clone, Branch: pull.Branch, Base: reviews.checks.repo.Base, From: space.Start, Lift: reviews.job.Lift}
+	title, body := pull.Title, was.without(b.answer.Settled)
+	if b.work.Commit != "" {
+		var whole string
+		if body, whole, err = r.body(reviews.pullText(b.answer, was, false), space.Run); err != nil {
+			return err
+		}
+		if strings.TrimSpace(b.answer.Title) != "" {
+			title = r.title(b.answer, space.Run)
+		}
+		push.Texts = append(push.Texts, b.answer.Title, whole)
+		if push.Commit, err = r.writeAs(ctx, space, b.work.Commit, maintainer); err != nil {
+			return err
+		}
+	}
+	tag := repliedTag(r.kept.ids)
+	said := cmp.Or(strings.TrimSpace(r.withoutPaths(b.answer.Reply, space.Run)), "The new commits answer the comments.")
+	reply, ok := fitted(func(most int) string { return harmless(contained(shortened(said, most))) }, maxBody-len(tag))
+	if !ok {
+		return tooLong()
+	}
+	push.Texts = append(push.Texts, title, body, reply, said)
+	err = r.Tracker.Push(ctx, push)
+	// Once the commits are there, the text and the reply have to follow.
+	ctx = context.WithoutCancel(ctx)
+	if err != nil {
+		// Somebody may have pushed just now, or only the answer to this push got lost.
+		now, lookErr := r.openPull(ctx)
+		if push.Commit == "" || now.Commit != push.Commit {
+			return errors.Join(lookErr, fmt.Errorf("publishing the work: %w", err))
+		}
+	}
+	r.kept.pushed = push.Commit != ""
+	made, markErr := bundles(space.Folder)
+	// cook unfinished lists what was dropped or never committed.
+	if len(made) > 0 && !b.dropped && (r.kept.pushed || b.work.Unfinished == "") {
+		markErr = errors.Join(markErr, os.WriteFile(filepath.Join(space.Folder, published), nil, 0o600))
+	}
+	if err := r.say(ctx, pull, title, body, tag, reply); err != nil {
+		fmt.Fprintf(r.kept, "The pull request should have this title and text:\n%s\n\n%s\n\nAnd this reply:\n%s\n", title, body, reply)
+		return errors.Join(err, markErr)
+	}
+	fmt.Fprintf(r.Out, "Replied on %s\n", job.Printable(pull.Address))
+	r.kept.Link = pull.Address
+	r.save()
+	return markErr
+}
+
+// say changes the title and text of a pull request and replies on it. It tries each
+// again, because the next follow-up couldn't make up for what is missing there.
+func (r Runner) say(ctx context.Context, pull Pull, title, body, tag, reply string) error {
+	insist := func(do func(again bool) error) error {
+		err := do(false)
+		for try := 0; err != nil && try < 2; try++ {
+			time.Sleep(time.Second)
+			err = do(true)
+		}
+		return err
+	}
+	if title != pull.Title || body != pull.Body.Body {
+		if err := insist(func(bool) error { return r.Tracker.Rewrite(ctx, pull.Number, title, body) }); err != nil {
+			return fmt.Errorf("changing the text of pull request %d: %w", pull.Number, err)
+		}
+	}
+	err := insist(func(again bool) error {
+		if again { // it can be there, with only the answer lost
+			now, err := r.Tracker.Pull(ctx, pull.Number)
+			if err != nil {
+				return err
+			}
+			if slices.ContainsFunc(now.Comments, func(c Comment) bool { return c.byRunner() && strings.HasPrefix(c.Body, tag) }) {
+				return nil
+			}
+		}
+		return r.comment(ctx, pull.Number, tag, reply)
+	})
+	if err != nil {
+		return fmt.Errorf("replying on pull request %d: %w", pull.Number, err)
+	}
+	return nil
+}
+
+// giveUp tells the pull request why its follow-up ended. Its tag keeps the schedule
+// from trying the same comments again.
+func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) error {
+	number := r.kept.Number
+	pull, lookErr := r.openPull(ctx)
+	if errors.Is(lookErr, errMoved) && errors.Is(err, errStopped) {
+		lookErr = nil // it doesn't start again
+	}
+	if lookErr == nil && r.kept.ids == nil { // it was stopped before it read them
+		var said said
+		said, lookErr = reader{r.Tracker, map[string]bool{}}.said(ctx, pull)
+		r.kept.ids = said.ids()
+	}
+	if lookErr != nil {
+		return errors.Join(lookErr, err)
+	}
+	ctx = context.WithoutCancel(ctx)
+	next := "To have it tried again, comment on this pull request"
+	switch {
+	case e.tag == questionTag:
+		next = "Answer in a new comment"
+	case e.raise:
+		next = "Ask for less at a time, or " + raiseLimit + ". Then comment on this pull request"
+	}
+	if e.blockedBy != 0 {
+		e.why = fmt.Sprintf("a session says that #%d has to be done first.", e.blockedBy)
+	}
+	why := e.why
+	if e.tag != refusedTag {
+		why = "Nothing was pushed, because " + why
+	}
+	if kept {
+		why += keptOnServer
+	}
+	tag := gaveUpOnTag(r.kept.ids)
+	commentErr := r.comment(ctx, number, tag, why+"\n\n"+next+".")
+	if refusal, refused := errors.AsType[limit.Refusal](commentErr); refused {
+		err = errors.Join(err, commentErr)
+		commentErr = r.comment(ctx, number, tag, refusal.Comment()+"\n\n"+next+".")
+	}
+	if commentErr != nil {
+		return errors.Join(err, fmt.Errorf("saying on pull request %d why the run ended: %w", number, commentErr))
+	}
+	r.kept.handed, r.kept.Next = true, fmt.Sprintf("%s, or run: cook run %d", next, number)
+	r.save()
+	fmt.Fprintf(r.Out, "Pull request %d has a comment that says what to do.\n", number)
+	return err
+}
