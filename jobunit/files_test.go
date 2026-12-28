@@ -17,6 +17,9 @@ func TestRunNamesDoNotCollide(t *testing.T) {
 		// A name that holds what a hyphen becomes.
 		{`a\x2db`, "c", "d", "1"},
 		{`a`, `b\x2dc`, "d", "1"},
+		{"a_2db", "c", "d", "1"},
+		{"a", "b_2dc", "d", "1"},
+		{"a", "_2eb", "c", "d"},
 		{"a", ".b", "c", "d"},
 		{"a", `\x2eb`, "c", "d"},
 	} {
@@ -28,6 +31,10 @@ func TestRunNamesDoNotCollide(t *testing.T) {
 			t.Errorf("%q and %q are both %s", parts, other, name)
 		}
 		seen[name] = parts
+		// systemd 259.5 can't start a unit with such a StateDirectory=.
+		if strings.Contains(name, `\`) {
+			t.Errorf("RunName(%q) = %s, which has a backslash", parts, name)
+		}
 		if _, err := Session.Unit(name); err != nil {
 			t.Errorf("RunName(%q) = %s, which a unit can't have: %v", parts, name, err)
 		}
@@ -41,7 +48,7 @@ func TestRunNamesDoNotCollide(t *testing.T) {
 
 func TestUnitRefusesNamesThatLeaveTheFolder(t *testing.T) {
 	t.Parallel()
-	for _, run := range []string{"", ".", "..", "../x", "a/b", "a b", "a\n", "é", strings.Repeat("a", 250)} {
+	for _, run := range []string{"", ".", "..", "../x", "a/b", "a b", "a\n", "é", `a\x2db`, strings.Repeat("a", 250)} {
 		if name, err := Check.Unit(run); err == nil {
 			t.Errorf("the run %q became the unit %s", run, name)
 		}
