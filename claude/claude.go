@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -134,6 +135,7 @@ type result struct {
 	Type    string         `json:"type"`
 	Subtype string         `json:"subtype"`
 	IsError bool           `json:"is_error"`
+	Status  int            `json:"api_error_status"`
 	Answer  jsontext.Value `json:"structured_output"`
 }
 
@@ -221,6 +223,9 @@ func (o *output) form(exit int, read func(jsontext.Value) error) error {
 	switch {
 	case r.Subtype == overBudget:
 		return run.ErrBudget
+	case !unreadable && r.Type == "result" && r.IsError && r.Status == http.StatusUnauthorized:
+		return run.BrokenError{Cause: run.ClaudeToken, Err: errors.New(
+			"Claude doesn't accept the token, which ended or was revoked; replace it with: cook token claude")}
 	case !unreadable && r.Type == "result" && r.IsError:
 		return problem(fmt.Sprintf("it ended with an error (%s)", job.Printable(r.Subtype)))
 	case !unreadable && r.Type == "result" && r.Answer != nil:

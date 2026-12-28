@@ -14,10 +14,24 @@ import (
 	"time"
 
 	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/jobunit"
+	"github.com/dsrosen6/let-him-cook/run"
 )
 
 // checkTime is how long the check of a token may take.
 const checkTime = 2 * time.Minute
+
+// CheckToken checks the saved token.
+func (Code) CheckToken(ctx context.Context, program string) error {
+	text, err := os.ReadFile(jobunit.TokenPath())
+	if err == nil {
+		err = CheckToken(ctx, program, strings.TrimSpace(string(text)))
+	}
+	if err != nil {
+		return fmt.Errorf("checking the Claude token: %w; replace it with: cook token claude", err)
+	}
+	return nil
+}
 
 // CheckToken returns an error unless Claude accepts the token. Only an answer shows
 // that, because "claude auth status" also takes a made-up one. So Claude Code, which
@@ -62,7 +76,8 @@ func CheckToken(ctx context.Context, program, token string) error {
 	case said.Status == http.StatusTooManyRequests:
 		return nil // only an accepted token has a usage limit
 	case said.Status == http.StatusUnauthorized:
-		return errors.New("Claude doesn't accept this token; copy the whole token as one line, or make a new one with: claude setup-token")
+		return run.BrokenError{Cause: run.ClaudeToken, Err: errors.New(
+			"Claude doesn't accept this token; copy the whole token as one line, or make a new one with: claude setup-token")}
 	default:
 		return fmt.Errorf("the token couldn't be checked, because Claude Code said: %s",
 			job.Printable(strings.ReplaceAll(said.Text, token, "(the token)")))

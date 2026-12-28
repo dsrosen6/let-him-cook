@@ -27,6 +27,9 @@ import (
 // standard input, if it is there.
 const Input = "input"
 
+// ErrStart is the error of a unit that systemd couldn't start.
+var ErrStart = errors.New("starting the job unit")
+
 const (
 	commandFile = "command.json"
 	socketFile  = "socket"
@@ -121,7 +124,7 @@ func (s Systemd) Run(ctx context.Context, kind Kind, run string, command []strin
 		}
 		<-ended
 		if failure != nil {
-			return fmt.Errorf("starting the job unit: %w", failure)
+			return fmt.Errorf("%w: %w", ErrStart, failure)
 		}
 		return errors.New("the job unit ended without connecting")
 	}

@@ -317,7 +317,7 @@ func (r *reviews) ask(ctx context.Context, s Session) (review Review, failed, er
 		review, err = runner.Sessions.Review(ctx, s)
 		return err
 	})
-	if ctx.Err() != nil || errors.Is(failed, workspace.ErrNotStarted) {
+	if ctx.Err() != nil || brokenBy(failed).Cause != "" {
 		return Review{}, nil, failed
 	}
 	return review, failed, nil

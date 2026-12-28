@@ -31,6 +31,8 @@ const (
 	blockedTag = hiddenTag + " blocked -->"
 	// editedTag starts the one that says who edited an issue after it was marked ready.
 	editedTag = hiddenTag + " edited -->"
+	// worksTag starts the one that says that a broken job works again.
+	worksTag = hiddenTag + " works -->"
 )
 
 // Ref names an issue.

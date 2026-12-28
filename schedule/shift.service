@@ -4,6 +4,8 @@
 Description=Shift of the job {{job}} of {{repo}}
 # Several start times can come at once, and none of them may be refused.
 StartLimitIntervalSec=0
+# cook ends well when it recorded itself what is wrong with the job.
+OnFailure={{crash}}shift.service
 
 [Service]
 Type=exec

@@ -60,6 +60,16 @@ type Tracker interface {
 	// AddBlocker marks an issue as blocked by another one, or returns
 	// ErrCannotBlock.
 	AddBlocker(ctx context.Context, number, blocker int) error
+	// Setup says whether the base branch and the labels are there.
+	Setup(ctx context.Context, base string, labels ...string) (Setup, error)
+	// CheckToken returns a BrokenError when the runner's token lacks something.
+	CheckToken(ctx context.Context, workflows bool) error
+	// FindIssue returns the runner's own open issue whose text starts with the tag, or 0.
+	FindIssue(ctx context.Context, tag string) (number int, err error)
+	OpenIssue(ctx context.Context, title, body string, labels []string) (number int, err error)
+	// ReopenIssue also gives the issue another text.
+	ReopenIssue(ctx context.Context, number int, body string) error
+	CloseIssue(ctx context.Context, number int) error
 	// Maintainer returns the name and address that the maintainer's commits can have
 	// in public.
 	Maintainer(ctx context.Context) (workspace.Author, error)
@@ -84,6 +94,9 @@ type Sessions interface {
 	// Review has a session read a change and answer. What it does in the workspace
 	// stays there.
 	Review(ctx context.Context, s Session) (Review, error)
+	// CheckToken returns a BrokenError when Claude doesn't accept the saved token, by
+	// asking for one word with the Claude Code at a path.
+	CheckToken(ctx context.Context, program string) error
 	// Version returns the version of the Claude Code at a path.
 	Version(ctx context.Context, program string) (string, error)
 }
@@ -295,7 +308,7 @@ func (r Runner) attempt(ctx context.Context, repo job.Repo, theJob job.Job, fold
 	}
 	space.Folder, space.Programs = folder, programs
 	checks := checks{runner: r, space: space, tip: tip, repo: repo, limit: theJob.ChecksLimit}
-	if err := checks.base(ctx, repo.Checks); err != nil {
+	if err := checks.base(ctx, repo.Checks, ChecksFail); err != nil {
 		return workspace.Work{}, err
 	}
 	if err := space.Make(ctx); err != nil {

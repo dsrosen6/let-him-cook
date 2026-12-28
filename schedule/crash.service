@@ -1,0 +1,13 @@
+# Reports that the runner of a job of let-him-cook crashed. Written by `cook apply`,
+# which replaces it.
+
+[Unit]
+# A template, because systemd says how a unit failed only to a reporter of its own. After
+# the @ comes the number of a start time, or "shift".
+Description=Crash reporter (%i) of the job {{job}} of {{repo}}
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart={{cook}} report-crash {{repo}} {{job}}
+TimeoutStartSec=5min

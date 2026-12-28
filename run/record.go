@@ -282,8 +282,12 @@ func (r Runner) step(format string, args ...any) {
 	r.save()
 }
 
-// save writes the record. A run doesn't fail over it.
+// save writes the record. A run doesn't fail over it. What tries a broken job again is no
+// run, and has none.
 func (r Runner) save() {
+	if r.kept.Number == 0 {
+		return
+	}
 	if err := r.kept.Record.save(r.Home, r.Repo); err != nil {
 		fmt.Fprintf(r.Out, "The record of this run couldn't be written: %v\n", err)
 	}

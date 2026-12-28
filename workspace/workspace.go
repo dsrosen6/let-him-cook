@@ -117,14 +117,23 @@ func (w Workspace) Session(ctx context.Context, command []string, files map[stri
 // It tests the job unit from inside first. If anything is in reach that must not
 // be, the error is ErrNotStarted. No session starts in any other way.
 func (w Workspace) ThrowawaySession(ctx context.Context, command []string, files map[string][]byte, out io.Writer) (exit int, err error) {
+	if err := w.Test(ctx); err != nil {
+		return 0, err
+	}
+	return w.do(ctx, jobunit.Session, command, files, out, jobunit.Cook, jobunit.Claude)
+}
+
+// Test attacks the job unit from inside. The error is ErrNotStarted if anything is in
+// reach that must not be.
+func (w Workspace) Test(ctx context.Context) error {
 	home, err := os.UserHomeDir()
 	if err == nil {
 		err = w.unit(jobunit.Cook).Closed(ctx, w.Run, home)
 	}
 	if err != nil {
-		return 0, fmt.Errorf("%w: %w", ErrNotStarted, err)
+		return fmt.Errorf("%w: %w", ErrNotStarted, err)
 	}
-	return w.do(ctx, jobunit.Session, command, files, out, jobunit.Cook, jobunit.Claude)
+	return nil
 }
 
 // Check carries out command in the workspace, with the restrictions of a check.

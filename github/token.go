@@ -55,9 +55,9 @@ func (s Server) CheckToken(ctx context.Context, repo, token string, workflows bo
 	if no, ok := errors.AsType[*refusal](err); ok {
 		switch no.status {
 		case http.StatusUnauthorized:
-			return errors.New("GitHub doesn't accept this token; copy the whole token, or make a new one")
+			return refused(errors.New("GitHub doesn't accept this token; copy the whole token, or make a new one"))
 		case http.StatusNotFound:
-			return fmt.Errorf("this token can't reach %s; make one with that repo chosen under \"Only select repositories\"", repo)
+			return refused(fmt.Errorf("this token can't reach %s; make one with that repo chosen under \"Only select repositories\"", repo))
 		}
 	}
 	if err != nil {
@@ -74,7 +74,7 @@ func (s Server) CheckToken(ctx context.Context, repo, token string, workflows bo
 		no, ok := errors.AsType[*refusal](err)
 		switch {
 		case ok && no.status == http.StatusUnprocessableEntity:
-		case ok && (no.status == http.StatusNotFound || strings.HasPrefix(no.reason, "Resource not accessible")):
+		case ok && (no.status == http.StatusNotFound || no.lacksPermission()):
 			missing = append(missing, p.name)
 		default:
 			return fmt.Errorf("asking GitHub about the permission %s: %w", p.name,
@@ -88,15 +88,15 @@ func (s Server) CheckToken(ctx context.Context, repo, token string, workflows bo
 	if len(missing) == len(needed) {
 		hint = ", and that it is for " + repo
 	}
-	return fmt.Errorf("this token has no write access to: %s\nThe runner needs write access to: %s\n"+
+	return refused(fmt.Errorf("this token has no write access to: %s\nThe runner needs write access to: %s\n"+
 		"Check that the token has it%s, at %s/settings/personal-access-tokens",
-		strings.Join(missing, ", "), strings.Join(needed, ", "), hint, s.Git)
+		strings.Join(missing, ", "), strings.Join(needed, ", "), hint, s.Git))
 }
 
 func (r Repo) token() (string, error) {
 	text, err := os.ReadFile(r.tokenFile)
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("there is no GitHub token for %s; enter one with: cook token github", r.name)
+		return "", refused(fmt.Errorf("there is no GitHub token for %s; enter one with: cook token github", r.name))
 	}
 	if err != nil {
 		return "", fmt.Errorf("reading the GitHub token: %w", err)

@@ -90,7 +90,7 @@ func (b *builder) try(ctx context.Context) (made built, crashed bool, err error)
 	answer, work, err := b.runner.session(ctx, b.limit, b.session)
 	made = built{answer: answer, work: work}
 	if err != nil {
-		return made, ctx.Err() == nil && !errors.Is(err, workspace.ErrNotStarted), err
+		return made, ctx.Err() == nil && brokenBy(err).Cause == "", err
 	}
 	built := answer.Outcome == Built
 	if b.replies && !b.session.Continue && built && work.Commit == "" && work.Unfinished != "" {
@@ -141,7 +141,7 @@ func (r Runner) standIn(ctx context.Context, s Session) error {
 	}
 	switch {
 	case err == nil:
-	case ctx.Err() != nil, errors.Is(err, workspace.ErrNotStarted):
+	case ctx.Err() != nil, brokenBy(err).Cause != "":
 		return err
 	default:
 		// Without %w, because what a stand-in session answers says nothing about the
@@ -151,7 +151,7 @@ func (r Runner) standIn(ctx context.Context, s Session) error {
 		if len(passed) > 0 {
 			err = fmt.Errorf("%w\nTo go back to the last version that worked, run: claude install %s", err, job.Printable(string(passed)))
 		}
-		return err
+		return BrokenError{Cause: ClaudeCode, Err: err}
 	}
 	if err := remake(ctx, s.Workspace); err != nil {
 		return err

@@ -29,13 +29,13 @@ func newRealScheduled(t *testing.T, claude string, entries ...string) runnable {
 	r.systemctl("set-environment", "STANDIN_GITHUB="+r.hub.url, "STANDIN_CLOCK="+filepath.Join(r.madeUpServer.dir, "clock"),
 		"TZ=UTC", "PATH="+bin+":/usr/local/bin:/usr/bin:/bin")
 	t.Cleanup(func() {
-		for _, args := range [][]string{{"disable", "--now", targetUnit}, {"stop", startUnit + "*.service"}, {"stop", shiftUnit}} {
+		for _, args := range [][]string{{"disable", "--now", targetUnit}, {"stop", startUnit + "*.service"}, {"stop", shiftUnit}, {"stop", crashUnit + "*.service"}} {
 			if out, err := r.trySystemctl(args...); err != nil {
 				t.Errorf("systemctl --user %q: %v\n%s", args, err, out)
 			}
 		}
 		if t.Failed() {
-			said, _ := exec.Command("sudo", "journalctl", "--no-pager", "--lines=60", "_SYSTEMD_USER_UNIT="+shiftUnit).CombinedOutput()
+			said, _ := exec.Command("sudo", "journalctl", "--no-pager", "--lines=60", "_SYSTEMD_USER_UNIT="+shiftUnit, "+", "_SYSTEMD_USER_UNIT="+crashUnit+"shift.service").CombinedOutput()
 			t.Logf("the shifts said:\n%s", said)
 		}
 	})
@@ -167,6 +167,91 @@ func TestSystemdEndsAShift(t *testing.T) {
 	if state, _ := r.trySystemctl("is-failed", shiftUnit); state == "failed" {
 		t.Error("systemd takes a shift that was stopped for a failed one")
 	}
+}
+
+// The shift can't say why it ended in any of these ways, so systemd starts the crash
+// reporter, which tells GitHub at the second one.
+func TestSystemdReportsACrash(t *testing.T) {
+	r := newRealScheduled(t, "hangs")
+	r.systemctl("enable", targetUnit)
+	r.hub.addIssue(12, "Export the list", "")
+	record := r.state("broken/build-issues.json")
+	recorded := func() string {
+		text, err := os.ReadFile(record)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+	starts := 0
+	hang := func() {
+		t.Helper()
+		starts++
+		at := startOfTests.Add(time.Duration(starts) * 24 * time.Hour) // no other test has a run then
+		r.setClock(at)
+		run, err := jobunit.RunName("owner", "repo", "build-issues", "12-"+at.Format("20060102T150405Z"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		unit, err := jobunit.Session.Unit(run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A runner that was killed leaves its session, and its programs for it.
+		t.Cleanup(func() {
+			_ = exec.Command("sudo", "systemctl", "stop", unit).Run()
+			_ = exec.Command("sudo", "rm", "-rf", filepath.Join(jobunit.Handover(), run)).Run()
+		})
+		r.startTime()
+		eventually(t, "the session hangs", func() bool { return strings.Count(r.must("logs", "12"), "I hang.") == starts })
+	}
+	crashed := func(times int, result string) {
+		t.Helper()
+		eventually(t, "a crash with the result "+result+" is recorded", func() bool {
+			said := recorded()
+			return strings.Contains(said, "the result is "+result+")") && strings.Contains(said, fmt.Sprintf(`"crashes":%d`, times))
+		})
+	}
+
+	hang()
+	r.systemctl("stop", shiftUnit)
+	r.quiet()
+	if state, _ := r.trySystemctl("is-active", crashUnit+"shift.service"); state != "inactive" || recorded() != "" {
+		t.Errorf("a shift that was stopped counts as a crash: the reporter is %s, and recorded %q", state, recorded())
+	}
+
+	hang()
+	r.systemctl("kill", "--kill-whom=all", "--signal=SIGKILL", shiftUnit)
+	crashed(1, "signal")
+	if n := len(r.hub.reports()); n > 0 {
+		t.Errorf("one crash made %d issues", n)
+	}
+
+	limit := filepath.Join(home(t), ".config/systemd/user", shiftUnit+".d")
+	t.Cleanup(func() {
+		_ = os.RemoveAll(limit)
+		_, _ = r.trySystemctl("daemon-reload")
+	})
+	if err := os.MkdirAll(limit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(limit, "limit.conf"), []byte("[Service]\nRuntimeMaxSec=10\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.systemctl("daemon-reload")
+	hang()
+	crashed(2, "timeout")
+	eventually(t, "GitHub has the issue", func() bool { return len(r.hub.reports()) == 1 })
+	contains(t, r.report().body, "The runner crashed, was killed or ran out of time")
+
+	// An error that the shift can't record: it can't tell which start time it is for.
+	r.quiet()
+	if err := os.WriteFile(r.state("starts/build-issues.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = r.trySystemctl("start", shiftUnit)
+	crashed(3, "exit-code")
+	r.report()
 }
 
 func TestSystemdApplyNamesTheCommandForLingering(t *testing.T) {

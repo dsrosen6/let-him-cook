@@ -18,8 +18,8 @@ func TestNoTwoJobsShareAUnit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(files) != 14 {
-			t.Errorf("%s has %d units, want 11 timers and 3 more", j, len(files))
+		if len(files) != 15 {
+			t.Errorf("%s has %d units, want 11 timers and 4 more", j, len(files))
 		}
 		for name := range files {
 			if other, taken := owners[name]; taken {

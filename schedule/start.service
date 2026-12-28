@@ -2,6 +2,7 @@
 
 [Unit]
 Description=Start time %i of the job {{job}} of {{repo}}
+OnFailure={{crash}}%i.service
 
 [Service]
 Type=oneshot

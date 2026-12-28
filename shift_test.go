@@ -20,6 +20,7 @@ import (
 const (
 	startUnit  = "let-him-cook-start-owner-repo-build_2dissues@"
 	shiftUnit  = "let-him-cook-shift-owner-repo-build_2dissues.service"
+	crashUnit  = "let-him-cook-crash-owner-repo-build_2dissues@"
 	targetUnit = "let-him-cook-schedule-owner-repo-build_2dissues.target"
 )
 
@@ -358,7 +359,7 @@ func TestApplyMakesATimerForEachEntry(t *testing.T) {
 	out := c.setSchedule(entry("08,17:00", "none"), entry("Mon..Fri 02:00 Europe/Berlin", "07:00"))
 	contains(t, out, "The schedule of the job build-issues is off, so nothing starts by itself.")
 	lacks(t, out, "Lingering")
-	want(other, shiftUnit, targetUnit, startUnit+".service", startUnit+"1.timer", startUnit+"2.timer")
+	want(other, crashUnit+".service", shiftUnit, targetUnit, startUnit+".service", startUnit+"1.timer", startUnit+"2.timer")
 	for i, at := range []string{"08,17:00", "Mon..Fri 02:00 Europe/Berlin"} {
 		text, err := os.ReadFile(filepath.Join(folder, fmt.Sprint(startUnit, i+1, ".timer")))
 		if err != nil {
@@ -377,7 +378,7 @@ func TestApplyMakesATimerForEachEntry(t *testing.T) {
 	if out, err := c.piped(""); err != nil {
 		t.Fatalf("cook apply: %v\n%s", err, out)
 	}
-	want(other, shiftUnit, targetUnit, startUnit+".service", startUnit+"1.timer", startUnit+"2.timer")
+	want(other, crashUnit+".service", shiftUnit, targetUnit, startUnit+".service", startUnit+"1.timer", startUnit+"2.timer")
 	isOn()
 
 	// A schedule that is on stays on, with the new entries and without the old ones.
@@ -388,14 +389,14 @@ func TestApplyMakesATimerForEachEntry(t *testing.T) {
 	}
 	isOn(targetUnit, startUnit+"1.timer", startUnit+"2.timer")
 	contains(t, c.setSchedule(entry("02:00", "none")), "The schedule of the job build-issues is on.")
-	want(other, shiftUnit, targetUnit, startUnit+".service", startUnit+"1.timer")
+	want(other, crashUnit+".service", shiftUnit, targetUnit, startUnit+".service", startUnit+"1.timer")
 	isOn(targetUnit, startUnit+"1.timer")
 
 	// A job with another name is a new one, so it is off.
 	c.git("mv", jobFiles+"/jobs/build-issues", jobFiles+"/jobs/nightly")
 	c.commit()
 	contains(t, c.mustApply(), "The schedule of the job nightly is off")
-	want(other, "let-him-cook-shift-owner-repo-nightly.service", "let-him-cook-schedule-owner-repo-nightly.target",
+	want(other, "let-him-cook-crash-owner-repo-nightly@.service", "let-him-cook-shift-owner-repo-nightly.service", "let-him-cook-schedule-owner-repo-nightly.target",
 		"let-him-cook-start-owner-repo-nightly@.service", "let-him-cook-start-owner-repo-nightly@1.timer")
 	isOn()
 }

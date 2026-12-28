@@ -31,6 +31,9 @@ var startService string
 //go:embed shift.service
 var shiftService string
 
+//go:embed crash.service
+var crashService string
+
 //go:embed schedule.target
 var target string
 
@@ -41,6 +44,7 @@ func Folder(home string) string { return filepath.Join(home, ".config/systemd/us
 const (
 	startPrefix  = "let-him-cook-start-"
 	shiftPrefix  = "let-him-cook-shift-"
+	crashPrefix  = "let-him-cook-crash-"
 	targetPrefix = "let-him-cook-schedule-"
 )
 
@@ -54,11 +58,11 @@ func units(program, repo string, j job.Job) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	step, shift := startPrefix+name+"@", shiftPrefix+name+".service"
+	step, shift, crash := startPrefix+name+"@", shiftPrefix+name+".service", crashPrefix+name+"@"
 	files := map[string]string{}
 	var timers []string
 	fill := strings.NewReplacer("{{repo}}", repo, "{{job}}", j.Name, "{{target}}", targetOf(name),
-		"{{shift}}", shift, "{{cook}}", execPath(program)).Replace
+		"{{shift}}", shift, "{{crash}}", crash, "{{cook}}", execPath(program)).Replace
 	for i, start := range j.Schedule {
 		entry := strconv.Itoa(i + 1)
 		timers = append(timers, step+entry+".timer")
@@ -66,11 +70,10 @@ func units(program, repo string, j job.Job) (map[string]string, error) {
 	}
 	files[step+".service"] = fill(startService)
 	files[shift] = fill(shiftService)
+	files[crash+".service"] = fill(crashService)
 	files[targetOf(name)] = strings.ReplaceAll(fill(target), "{{timers}}", strings.Join(timers, " "))
-	for file := range files {
-		if len(file) > jobunit.MaxUnitName {
-			return nil, fmt.Errorf("the unit's name %s is longer than systemd allows; use a shorter name for the job", file)
-		}
+	if longest := crash + "shift.service"; len(longest) > jobunit.MaxUnitName {
+		return nil, fmt.Errorf("the unit's name %s is longer than systemd allows; use a shorter name for the job", longest)
 	}
 	return files, nil
 }
@@ -207,7 +210,7 @@ func installed(home, repo string) (map[string]string, error) {
 		return nil, err
 	}
 	for _, entry := range entries {
-		if !slices.ContainsFunc([]string{startPrefix, shiftPrefix, targetPrefix}, func(prefix string) bool {
+		if !slices.ContainsFunc([]string{startPrefix, shiftPrefix, crashPrefix, targetPrefix}, func(prefix string) bool {
 			return strings.HasPrefix(entry.Name(), prefix+ofRepo)
 		}) || !entry.Type().IsRegular() {
 			continue
