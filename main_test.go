@@ -187,6 +187,11 @@ func startWithoutRestrictions(unit string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	// As systemd 259.5 does with a backslash in StateDirectory=.
+	if strings.Contains(run, `\`) {
+		fmt.Fprintln(os.Stderr, "Failed to deserialize: Invalid argument")
+		return 1
+	}
 	folder := filepath.Join(jobunit.Handover(), run)
 	if err := os.MkdirAll(jobunit.Handover(), 0o755); err != nil {
 		panic(err)

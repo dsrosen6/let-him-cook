@@ -129,7 +129,7 @@ func newStandInRun(t *testing.T) testRun {
 	s.link("git", "env", "sh", "sleep", "chmod", "mkdir", "kill", "cat", "touch", "wc")
 	s.installUnits()
 	// A colon in the name would split PATH here. The real unit has a fixed path.
-	return newRun(t, s.dir, `a\x2db-repo-job-12.1`, func(step step) stepResult {
+	return newRun(t, s.dir, "a_2db-repo-job-12.1", func(step step) stepResult {
 		t.Helper()
 		encoded, err := json.Marshal(step)
 		if err != nil {

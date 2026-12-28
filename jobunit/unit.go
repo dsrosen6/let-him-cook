@@ -103,7 +103,11 @@ func (s Systemd) Run(ctx context.Context, kind Kind, run string, command []strin
 	go func() {
 		defer close(ended)
 		argv := StartCommand(unit)
+		began := time.Now()
 		failure = systemctl(exec.CommandContext(startCtx, argv[0], argv[1:]...))
+		if failure != nil {
+			failure = explain(startCtx, failure, began, unit, folderUnitOf(run))
+		}
 	}()
 	defer func() {
 		if err != nil {
@@ -208,6 +212,25 @@ func systemctl(cmd *exec.Cmd) error {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(said)))
 	}
 	return nil
+}
+
+// explain adds what the server's log says about the units since a failed start,
+// because systemctl only says where to look. It adds nothing when this account
+// can't read the log.
+func explain(ctx context.Context, failure error, since time.Time, units ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	args := []string{"--quiet", "--no-pager", "--output=cat", "--lines=20",
+		fmt.Sprintf("--since=@%d.%06d", since.Unix(), since.Nanosecond()/1000)}
+	for _, unit := range units {
+		args = append(args, "--unit="+unit)
+	}
+	said, err := exec.CommandContext(ctx, "journalctl", args...).Output()
+	log := strings.TrimSpace(string(said))
+	if err != nil || log == "" {
+		return failure
+	}
+	return fmt.Errorf("%w\nThe server's log says:\n%s", failure, log)
 }
 
 // ready reports whether files can be put in the folder. Root makes it first, and

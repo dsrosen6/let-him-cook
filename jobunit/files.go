@@ -68,9 +68,12 @@ func (k Kind) Unit(run string) (string, error) {
 	return name, nil
 }
 
+// folderUnitOf returns the name of the unit that makes a run's folder.
+func folderUnitOf(run string) string { return "let-him-cook-folder@" + run + ".service" }
+
 // runPattern is what the root rule accepts as a run. A run's name becomes the
 // name of a folder, so it can't be "..".
-const runPattern = `[A-Za-z0-9:_\\][A-Za-z0-9:_.\\-]*`
+const runPattern = `[A-Za-z0-9:_][A-Za-z0-9:_.-]*`
 
 var runName = regexp.MustCompile("^" + runPattern + "$")
 
@@ -79,7 +82,7 @@ var runName = regexp.MustCompile("^" + runPattern + "$")
 func RunName(owner, repo, job, run string) (string, error) {
 	parts := []string{owner, repo, job, run}
 	for i, part := range parts {
-		// systemd turns a slash into a hyphen, which separates the parts here.
+		// A hyphen separates the parts, so escape leaves none inside one.
 		if part == "" || strings.Contains(part, "/") {
 			return "", errors.New("the owner, repo, job and run each need a name without a slash")
 		}
@@ -88,16 +91,18 @@ func RunName(owner, repo, job, run string) (string, error) {
 	return strings.Join(parts, "-"), nil
 }
 
-// escape does what systemd-escape does for a text without slashes.
+// escape writes what a part can't have as an underscore and two hex digits. It
+// isn't what systemd-escape does, because that puts in backslashes, and systemd
+// 259.5 can't start a unit with a backslash in its StateDirectory=.
 func escape(text string) string {
 	var b strings.Builder
 	for i := range len(text) {
 		c := text[i]
 		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == ':', c == '_', c == '.' && i > 0:
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == ':', c == '.' && i > 0:
 			b.WriteByte(c)
 		default:
-			fmt.Fprintf(&b, `\x%02x`, c)
+			fmt.Fprintf(&b, "_%02x", c)
 		}
 	}
 	return b.String()

@@ -346,18 +346,18 @@ type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-func TestSystemdEscapesLikeSystemd(t *testing.T) {
+// Each version of systemd reads the names in a unit in its own way.
+func TestSystemdStartsARunOfAnyName(t *testing.T) {
 	installed(t)
 	for _, text := range []string{
 		"plain", "let-him-cook", ".github", "a.b", "a_b:c", `back\slash`, "sp ace", "ü", "-", "--x", "a@b", "100%", "$HOME",
 	} {
-		said, err := exec.CommandContext(t.Context(), "systemd-escape", "--", text).Output()
+		run, err := jobunit.RunName(text, "r", "j", "1")
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := strings.TrimSuffix(string(said), "\n") + "-r-j-1"
-		if got, err := jobunit.RunName(text, "r", "j", "1"); err != nil || got != want {
-			t.Errorf("%q became %s (%v), want %s", text, got, err, want)
+		if exit, out := inUnit(t, jobunit.Check, run, "sh", "-c", "echo kept > ~/work && cat ~/work"); exit != 0 || out != "kept\n" {
+			t.Errorf("the run %s of %q ended with exit code %d and:\n%s", run, text, exit, out)
 		}
 	}
 }
