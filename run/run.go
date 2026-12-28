@@ -39,6 +39,15 @@ type Tracker interface {
 	// Push makes a new branch that ends at a commit of the clone.
 	Push(ctx context.Context, p limit.Push) error
 	OpenPullRequest(ctx context.Context, p PullRequest) (Opened, error)
+	// OpenPulls returns all open pull requests of the repo.
+	OpenPulls(ctx context.Context) ([]OpenPull, error)
+	// PullEnd returns what became of a pull request, and where the branch ends now.
+	PullEnd(ctx context.Context, number int, branch string) (PullEnd, error)
+	// DeleteBranch deletes a branch if it still ends at the commit.
+	DeleteBranch(ctx context.Context, clone, branch, commit string) error
+	// Rejected returns the comments on a pull request that was closed without being
+	// merged, oldest first. On any other one, rejected is false.
+	Rejected(ctx context.Context, number int) (comments []PullComment, rejected bool, err error)
 	// Comment adds a comment to an issue or a pull request.
 	Comment(ctx context.Context, number int, text string) error
 	// State returns the state of an issue as it is now.

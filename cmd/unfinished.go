@@ -51,6 +51,7 @@ clone as branches.`,
 					fmt.Fprintf(out, "  git fetch '%s' '%s*:refs/heads/%s/*'\n", bundle, workspace.BundleRefs, branches)
 				}
 			}
+			fmt.Fprintf(out, "\nThe schedule deletes such work %d days after its run ended. Branches that you made stay.\n", run.KeepUnfinishedDays)
 			return nil
 		},
 	}

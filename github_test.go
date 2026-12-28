@@ -27,10 +27,15 @@ import (
 // It fails the test when it receives a merge, an approval, a force-push, a push
 // to the base branch, or a request that it doesn't know.
 type fakeGitHub struct {
-	t       testing.TB
-	url     string
-	repo    string // the bare git repo
-	refused string // while this file is there, it refuses every push
+	t    testing.TB
+	url  string
+	repo string // the bare git repo
+	// asking is called with what cook is about to read, "open", "end" or "rejected", and
+	// fails that by returning true. See closed_test.go.
+	asking func(what string) bool
+	// answering is called when the answer about a closed one is made and not sent yet.
+	answering func()
+	refused   string // while this file is there, it refuses every push
 
 	mu        sync.Mutex
 	issues    map[string]fakeIssue // by owner/repo#1
@@ -86,6 +91,9 @@ type fakePull struct {
 	Base    string `json:"base"`
 	Address string `json:"html_url"`
 	Draft   bool   `json:"draft"`
+	merged  bool
+	last    string       // the commit that it ended with, once it is closed
+	remarks []fakeRemark // what was said on it
 	labels  []string
 	closed  bool
 	by      string // the maintainer unless it says otherwise

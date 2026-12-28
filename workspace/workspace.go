@@ -27,6 +27,9 @@ const Bundle = "work.bundle"
 // BundleRefs is what the names of the refs in a bundle start with.
 const BundleRefs = "refs/let-him-cook/"
 
+// runRefs is what the names of all runs' refs in the runner's clone start with.
+const runRefs = "refs/let-him-cook/runs/"
+
 const (
 	// maxBundle bounds what one run can put on the maintainer's disk.
 	maxBundle = 1 << 30
@@ -272,6 +275,31 @@ func (w Workspace) Delete(ctx context.Context) error {
 	return w.cook(ctx, nil, nil, "clean")
 }
 
+// DropRun deletes what the runner's clone has of a run by its name, such as
+// 12-20261227T120000Z. Git deletes the commits themselves some time after that.
+func DropRun(ctx context.Context, clone, name string) error {
+	name, err := jobunit.JoinName(name)
+	if err != nil {
+		return err
+	}
+	all, err := Git(ctx, clone, "for-each-ref", "--format=%(refname)", runRefs)
+	if err != nil {
+		return err
+	}
+	for ref := range strings.Lines(all) {
+		ref = strings.TrimSpace(ref)
+		run, _, _ := strings.Cut(strings.TrimPrefix(ref, runRefs), "/")
+		// See jobunit.RunName. The workspaces for checks and reviews have one part more.
+		if parts := strings.Split(run, "-"); len(parts) < 4 || parts[3] != name {
+			continue
+		}
+		if _, err := Git(ctx, clone, "update-ref", "-d", ref); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // cook runs this program's own part inside the job unit, in the unit for checks,
 // which has no token. What it prints goes to out, if there is one.
 func (w Workspace) cook(ctx context.Context, handIn func(folder string) error, out io.Writer, args ...string) error {
@@ -293,7 +321,7 @@ func (w Workspace) ref(name string) string {
 	// A ref can't hold these characters of a run's name, and a run's name can't
 	// hold the ones in their place.
 	run := strings.NewReplacer(`\`, "=", ":", "+", ".", "%").Replace(w.Run)
-	return "refs/let-him-cook/runs/" + run + "/" + name
+	return runRefs + run + "/" + name
 }
 
 // ownSettings keeps the maintainer's settings away from git.

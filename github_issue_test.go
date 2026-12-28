@@ -36,6 +36,9 @@ func (g *fakeGitHub) queryIssue(w http.ResponseWriter, r *http.Request) {
 	err = json.Unmarshal(body, &asked)
 	v := asked.Variables
 	known := err == nil && !strings.Contains(asked.Query, "mutation")
+	if known && g.queryClosed(w, asked.Query, body) {
+		return
+	}
 	switch {
 	case known && strings.Contains(asked.Query, "pullRequests(states: OPEN"):
 		g.queryPulls(w, v.After)

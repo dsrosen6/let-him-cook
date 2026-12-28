@@ -82,6 +82,7 @@ type Image struct {
 // around it, with only the text that counts.
 type request struct {
 	issue      part
+	rejected   []rejected
 	background []part
 	images     []image
 	files      map[string][]byte // the images by name
@@ -117,6 +118,9 @@ func (r Runner) read(ctx context.Context, number int) (request, error) {
 		return request{}, fmt.Errorf("reading issue %d: %w", number, err)
 	}
 	made := request{issue: issue, files: map[string][]byte{}}
+	if made.rejected, err = r.rejections(ctx, tracker, number); err != nil {
+		return request{}, err
+	}
 
 	var around []Ref
 	if issue.Parent != nil {
@@ -124,6 +128,11 @@ func (r Runner) read(ctx context.Context, number int) (request, error) {
 	}
 	for _, text := range issue.texts() {
 		around = append(around, text.Mentions...)
+	}
+	for _, rejected := range made.rejected {
+		for _, text := range rejected.texts() {
+			around = append(around, text.Mentions...)
+		}
 	}
 	seen := []Ref{ref}
 	for _, other := range around {
@@ -215,8 +224,15 @@ func (p part) texts() []Text { return append([]Text{p.Body}, p.Comments...) }
 
 // fetchImages fetches each image in the copied text once.
 func (r *request) fetchImages(ctx context.Context, tracker Tracker) error {
-	for _, part := range append([]part{r.issue}, r.background...) {
-		for _, text := range part.texts() {
+	sources := []interface{ texts() []Text }{r.issue}
+	for _, rejected := range r.rejected {
+		sources = append(sources, rejected)
+	}
+	for _, part := range r.background {
+		sources = append(sources, part)
+	}
+	for _, source := range sources {
+		for _, text := range source.texts() {
 			for _, found := range text.Images {
 				if slices.ContainsFunc(r.images, func(i image) bool { return i.link == found.Link }) {
 					continue
@@ -273,6 +289,9 @@ func (r request) copied(folder, mark, use string) string {
 	say("</issue-%s>\n", mark)
 	if missing := r.issue.missing(); missing != "" {
 		say("\n%s\n", missing)
+	}
+	for _, rejected := range r.rejected {
+		rejected.render(&b, mark)
 	}
 
 	if len(r.background) > 0 {
