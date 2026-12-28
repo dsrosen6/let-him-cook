@@ -44,3 +44,12 @@ func (t tracker) OpenPullRequest(_ context.Context, p run.PullRequest) (string, 
 }
 
 func (t tracker) Comment(context.Context, int, string) error { return nil }
+
+func (t tracker) State(context.Context, int) (run.State, error) { return run.State{Open: true}, nil }
+
+func (t tracker) AddLabel(context.Context, int, string) error { return nil }
+
+func (t tracker) RemoveLabel(context.Context, int, string) error { return nil }
+
+// AddBlocker finds no other issue, because there is only the one.
+func (t tracker) AddBlocker(context.Context, int, int) error { return run.ErrCannotBlock }

@@ -40,7 +40,7 @@ End by filling in the form. Your answer goes into the pull request. Write it for
 - `how_to_try`: how to see it working from a checkout of the branch.
 - `missing`: what the request asks for that you didn't build, and why.
 - `skipped`: checks or steps that the repo's docs ask for here, that aren't among the checks above, and that you couldn't do. Leave out what the runner does and what "This repo's instructions" already say to skip.
-- `question`: with `question`, the question itself first, then the one answer you suggest. A few sentences at most: it becomes a comment on the issue.
+- `question`: with `question`, the question itself first, then the one answer you suggest. A few sentences at most, without output of commands, paths on this server or names of its accounts: it becomes a comment on the issue.
 - `blocked_by`: with `blocked`, that issue's number.
 - `reply`: your answers to the maintainer's comments, when there are any. Start each one by naming the comment it is for.
 - `findings`: what you did about each review finding, when there are any.

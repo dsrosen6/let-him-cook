@@ -36,6 +36,7 @@ const (
 // checks runs the commands that the approved copy lists for one run.
 type checks struct {
 	runner Runner
+	issue  int
 	space  workspace.Workspace // of the builder
 	repo   job.Repo
 	limit  time.Duration
@@ -203,7 +204,7 @@ func (c checks) checked(ctx context.Context, b built, reviews *reviews) (built, 
 func (c checks) repair(ctx context.Context, b built, failed *failure, commands []string, reviews *reviews) (built, error) {
 	for try := 1; failed != nil; try++ {
 		if try > repairs {
-			return b, neverPassedError{*failed}
+			return b, neverPassed(*failed)
 		}
 		fmt.Fprintf(c.runner.Out, "The check %q %s. The session gets try %d of %d to repair it.\n",
 			job.Printable(failed.command), failed.how, try, repairs)

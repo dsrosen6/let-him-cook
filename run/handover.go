@@ -1,0 +1,185 @@
+package run
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/limit"
+	"github.com/dsrosen6/let-him-cook/prompt"
+)
+
+// ErrCannotBlock means that an issue can't wait for the one that a session named.
+var ErrCannotBlock = errors.New("it isn't another open issue of this repo that this one can wait for")
+
+// State is what a person can change about an issue while it is being built.
+type State struct {
+	Open   bool
+	Labels []string
+}
+
+// ending is the error of a run that ended for a reason that lies in the issue or
+// in the work. An error of any other kind, such as a lost network, says nothing
+// about the issue, so the issue stays as it is.
+type ending struct {
+	err error // for whoever started the run; it can hold output and paths
+	// The rest is for the comment on the issue, which anyone may be able to read.
+	tag  string
+	why  string
+	next string // what to do before adding the ready label, up to that point
+	// blockedBy is the open issue that has to be built first, if that is the reason.
+	blockedBy int
+}
+
+func (e ending) Error() string { return e.err.Error() }
+func (e ending) Unwrap() error { return e.err }
+
+const buildAgain = "To have it built again,"
+
+// neverPassed is the ending of work that still fails a check after its repairs.
+func neverPassed(f failure) error {
+	command, rest, _ := strings.Cut(strings.TrimSpace(f.command), "\n")
+	if rest != "" {
+		command += " …"
+	}
+	return ending{
+		err:  neverPassedError{f},
+		tag:  gaveUpTag,
+		why:  fmt.Sprintf("No pull request was opened, because the check %s never passed. The last time, it %s.", prompt.Code(command), f.how),
+		next: buildAgain,
+	}
+}
+
+// failedTwice is the ending of a run whose one more try is used up.
+func failedTwice(err error) error {
+	e := ending{err: err, tag: gaveUpTag, next: buildAgain,
+		why: "Building this issue failed twice. The last session crashed or left no usable answer."}
+	const raise = "Split this issue into smaller ones, or raise `session_limit` in the job's `job.toml`, commit it and run `cook apply`. Then"
+	switch {
+	case errors.Is(err, errTime):
+		e.why, e.next = "Building this issue failed twice. The last session reached the time in `session_limit`.", raise
+	case errors.Is(err, ErrBudget):
+		e.why, e.next = "Building this issue failed twice. The last session used up its budget, the `usd` in `session_limit`.", raise
+	}
+	return e
+}
+
+// notBuilt is the ending of a session that answered with something other than
+// built.
+func notBuilt(a Answer) error {
+	e := ending{err: unusableError{fmt.Errorf("the session built nothing, and its answer is %q", a.Outcome)}}
+	if a.Outcome == Blocked {
+		e.blockedBy = a.BlockedBy
+		return e
+	}
+	e.tag, e.next = questionTag, "Answer in a new comment, then"
+	e.why = "Nothing was built, because a session has a question first:\n\n" + quote(a.Question)
+	return e
+}
+
+var mention = regexp.MustCompile(`@(\w)`)
+
+// quote returns a session's text as a quote in Markdown, so that nothing in it
+// runs on into what follows. It mentions nobody, and nothing in it is hidden.
+func quote(text string) string {
+	text = strings.NewReplacer("\r\n", "\n", "\r", "\n", "<!", "&lt;!", "<?", "&lt;?").Replace(strings.TrimSpace(text))
+	text = mention.ReplaceAllString(text, "@\u200b$1")
+	return "> " + strings.ReplaceAll(text, "\n", "\n> ")
+}
+
+// look returns an error when a person cancelled the run since it started.
+func (r Runner) look(ctx context.Context, number int, labels job.Labels) error {
+	state, err := r.Tracker.State(ctx, number)
+	switch {
+	case err != nil:
+		return fmt.Errorf("looking whether issue %d is still to be built: %w", number, err)
+	case !state.Open:
+		return fmt.Errorf("the run was cancelled, because issue %d was closed", number)
+	case r.Scheduled && !hasLabel(state, labels.Ready):
+		return fmt.Errorf("the run was cancelled, because the label %s was taken off issue %d", labels.Ready, number)
+	}
+	return nil
+}
+
+// hasLabel ignores case, as GitHub does.
+func hasLabel(s State, name string) bool {
+	return slices.ContainsFunc(s.Labels, func(l string) bool { return strings.EqualFold(l, name) })
+}
+
+// handOver tells the issue why the run ended and what to do, if the reason lies in
+// the issue or the work, and sets its labels. It returns the error with whatever
+// went wrong on the way.
+func (r Runner) handOver(ctx context.Context, number int, labels job.Labels, kept bool, err error) error {
+	e, ok := errors.AsType[ending](err)
+	if refusal, refused := errors.AsType[limit.Refusal](err); refused {
+		// Its comment says itself that the work is kept.
+		e, ok, kept = ending{tag: refusedTag, why: refusal.Comment(), next: buildAgain}, true, false
+	}
+	if !ok {
+		return err
+	}
+	if lookErr := r.look(ctx, number, labels); lookErr != nil {
+		return errors.Join(lookErr, err)
+	}
+	// Labels without the comment that explains them would be no use.
+	ctx = context.WithoutCancel(ctx)
+
+	if e.blockedBy != 0 {
+		switch blockErr := r.Tracker.AddBlocker(ctx, number, e.blockedBy); {
+		case blockErr == nil:
+			return errors.Join(err, r.saidBlocked(ctx, number, e.blockedBy, labels))
+		case !errors.Is(blockErr, ErrCannotBlock):
+			return errors.Join(err, fmt.Errorf("marking issue %d as blocked by %d: %w", number, e.blockedBy, blockErr))
+		default:
+			err = fmt.Errorf("%w by issue %d, and %w", err, e.blockedBy, blockErr)
+			e.tag, e.next = gaveUpTag, "Say in a new comment how to go on without it, then"
+			e.why = fmt.Sprintf("Nothing was built, because a session says that #%d has to be done first. "+
+				"But that isn't another open issue of this repo that this one can wait for.", e.blockedBy)
+		}
+	}
+
+	text := e.why
+	if kept {
+		text += "\n\nThe work so far is kept on the server, where `cook unfinished` lists it."
+	}
+	next := fmt.Sprintf("\n\n%s add the %s label.", e.next, prompt.Code(labels.Ready))
+	labelErr := errors.Join(r.Tracker.RemoveLabel(ctx, number, labels.Ready), r.Tracker.AddLabel(ctx, number, labels.Waiting))
+	commentErr := r.comment(ctx, number, e.tag, text+next)
+	if refusal, refused := errors.AsType[limit.Refusal](commentErr); refused {
+		err = errors.Join(err, commentErr)
+		commentErr = r.comment(ctx, number, refusedTag, refusal.Comment()+fmt.Sprintf("\n\n%s add the %s label.", buildAgain, prompt.Code(labels.Ready)))
+	}
+	if failed := errors.Join(labelErr, commentErr); failed != nil {
+		return errors.Join(err, fmt.Errorf("handing issue %d to a person: %w", number, failed))
+	}
+	fmt.Fprintf(r.Out, "Issue %d now has the label %s, and a comment that says what to do.\n", number, labels.Waiting)
+	return err
+}
+
+// saidBlocked tells an issue that it waits for another one. It goes on by itself
+// after that, so it keeps the ready mark and doesn't wait for a person.
+func (r Runner) saidBlocked(ctx context.Context, number, blocker int, labels job.Labels) error {
+	err := errors.Join(
+		r.Tracker.RemoveLabel(ctx, number, labels.Waiting),
+		r.comment(ctx, number, blockedTag, fmt.Sprintf("Nothing was built, because a session found that #%d has to be done first. "+
+			"This issue is now marked as blocked by it.\n\n"+
+			"Finish and close #%d. After that this one can be built, as long as it has the %s label.",
+			blocker, blocker, prompt.Code(labels.Ready))),
+	)
+	if err != nil {
+		return fmt.Errorf("saying on issue %d that it is blocked: %w", number, err)
+	}
+	fmt.Fprintf(r.Out, "Issue %d is now marked as blocked by issue %d, and a comment says so.\n", number, blocker)
+	return nil
+}
+
+// comment posts a comment of the runner's. A session can quote where it worked, and
+// a check can name a place on the server.
+func (r Runner) comment(ctx context.Context, number int, tag, text string) error {
+	text = strings.NewReplacer("/workspace/repo/", "", r.Home+"/", "~/", r.Home, "~").Replace(text)
+	return r.Tracker.Comment(ctx, number, tag+"\n"+text)
+}

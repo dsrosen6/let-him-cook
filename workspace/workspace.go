@@ -24,6 +24,9 @@ import (
 // Bundle is the name of the kept bundle in a run's folder.
 const Bundle = "work.bundle"
 
+// BundleRefs is what the names of the refs in a bundle start with.
+const BundleRefs = "refs/let-him-cook/"
+
 const (
 	// maxBundle bounds what one run can put on the maintainer's disk.
 	maxBundle = 1 << 30

@@ -51,8 +51,11 @@ func (b *builder) build(ctx context.Context, t task) (built, error) {
 	b.session.Files = maps.Clone(b.files)
 	maps.Copy(b.session.Files, t.files)
 	made, crashed, err := b.try(ctx)
-	if !crashed || b.retried {
+	if !crashed {
 		return made, err
+	}
+	if b.retried {
+		return made, failedTwice(err)
 	}
 	b.retried = true
 	fmt.Fprintf(r.Out, "The first try failed: %v\n", err)
@@ -69,9 +72,9 @@ func (b *builder) build(ctx context.Context, t task) (built, error) {
 		}
 	}
 	fmt.Fprintln(r.Out, "Trying once more.")
-	made, _, err = b.try(ctx)
-	if err != nil {
-		err = fmt.Errorf("the second try failed too: %w", err)
+	made, crashed, err = b.try(ctx)
+	if crashed {
+		err = failedTwice(fmt.Errorf("the second try failed too: %w", err))
 	}
 	return made, err
 }
@@ -124,8 +127,10 @@ func (r Runner) standIn(ctx context.Context, s Session) error {
 	case ctx.Err() != nil, errors.Is(err, workspace.ErrNotStarted):
 		return err
 	default:
+		// Without %w, because what a stand-in session answers says nothing about the
+		// issue.
 		err = fmt.Errorf("cook doesn't work with Claude Code %s, so no real session was started and the issue stays as it is: "+
-			"in a stand-in session, %w", job.Printable(version), err)
+			"in a stand-in session, %v", job.Printable(version), err)
 		if len(passed) > 0 {
 			err = fmt.Errorf("%w\nTo go back to the last version that worked, run: claude install %s", err, job.Printable(string(passed)))
 		}

@@ -1,0 +1,57 @@
+package cmd
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/run"
+	"github.com/dsrosen6/let-him-cook/workspace"
+	"github.com/spf13/cobra"
+)
+
+func newUnfinishedCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "unfinished",
+		Short: "List the work of runs that never became a pull request",
+		Long: `List the work of runs that never became a pull request.
+
+Run it in a clone of the repo. The work is kept on this server only, with the
+changes that a session never committed. The printed commands bring it into the
+clone as branches.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return err
+			}
+			repo, err := job.CurrentRepo(cmd.Context())
+			if err != nil {
+				return err
+			}
+			all, err := run.ListUnfinished(home, repo)
+			if err != nil {
+				return fmt.Errorf("listing the unfinished work of %s: %w", repo, err)
+			}
+			out := cmd.OutOrStdout()
+			if len(all) == 0 {
+				fmt.Fprintf(out, "There is no unfinished work of %s.\n", repo)
+				return nil
+			}
+			fmt.Fprintf(out, "Unfinished work of %s. To get it as branches, run git fetch origin and then the command under it.\n", repo)
+			for _, u := range all {
+				fmt.Fprintf(out, "\nIssue %d, from the run of %s\n", u.Issue, u.Started.Local().Format("2006-01-02 15:04:05"))
+				for _, bundle := range u.Bundles {
+					branches := fmt.Sprintf("unfinished/%d-%s", u.Issue, u.Started.Format("20060102T150405Z"))
+					if name := filepath.Base(bundle); name != workspace.Bundle {
+						branches += "-" + strings.TrimSuffix(name, ".bundle") // such as -first-try
+					}
+					fmt.Fprintf(out, "  git fetch '%s' '%s*:refs/heads/%s/*'\n", bundle, workspace.BundleRefs, branches)
+				}
+			}
+			return nil
+		},
+	}
+}
