@@ -33,7 +33,7 @@ query($owner: String!, $name: String!, $after: String) {
 	repository(owner: $owner, name: $name) {
 		pullRequests(states: OPEN, first: 100, after: $after) {
 			pageInfo { hasNextPage endCursor }
-			nodes { url body author { __typename login } headRepository { nameWithOwner } }
+			nodes { number url body author { __typename login } headRepository { nameWithOwner } }
 		}
 	}
 }`
@@ -75,6 +75,7 @@ type pageInfo struct {
 type openPulls struct {
 	Page  pageInfo `json:"pageInfo"`
 	Nodes []struct {
+		Number  int         `json:"number"`
 		Address string      `json:"url"`
 		Body    string      `json:"body"`
 		Author  *account    `json:"author"`
@@ -131,7 +132,7 @@ func (r Repo) OwnPulls(ctx context.Context) ([]run.OwnPull, error) {
 				continue
 			}
 			if issue := run.BuiltFor(pull.Body, person(pull.Author, page.Viewer.Login), pull.Head.Name, r.name); issue != 0 {
-				own = append(own, run.OwnPull{Issue: issue, Address: pull.Address})
+				own = append(own, run.OwnPull{Number: pull.Number, Issue: issue, Address: pull.Address})
 			}
 		}
 		if !pulls.Page.More {

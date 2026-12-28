@@ -21,7 +21,7 @@ var (
 	// GitHub mentions nobody after a letter or a digit, as in an email address.
 	mentions = regexp.MustCompile(`(^|[^\pL\pN])@([\pL\pN])`)
 	// closings end before the number. What is in between can be a colon or Markdown.
-	closings = regexp.MustCompile(`(?i)((?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[^\pL\pN]*` +
+	closings = regexp.MustCompile(`(?i)((?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?:&amp;|[^\pL\pN])*` +
 		`(?:(?:[\w.-]+/[\w.-]+)?#|gh-|https?://[^\s/]+/[\w.-]+/[\w.-]+/(?:issues|pull)/))(\d)`)
 	tagStart = regexp.MustCompile(`<([A-Za-z/!?])`)
 	address  = regexp.MustCompile(`(?i)://|www\.`)
@@ -36,12 +36,13 @@ func plain(text string) string {
 }
 
 // harmless disables mentions, closing words and HTML in Markdown. Code stays as it
-// is, because GitHub acts on nothing in it and people copy it.
+// is, because GitHub acts on nothing in it and people copy it. A text that went
+// through it before stays the same.
 func harmless(written string) string {
 	return outsideCode(withoutHTML(written), func(text string) string {
 		// GitHub reads &#64; as @.
 		return entity.ReplaceAllStringFunc(plain(text), func(found string) string {
-			if found == "&lt;" {
+			if found == "&lt;" || found == "&amp;" {
 				return found
 			}
 			return "&amp;" + found[1:]

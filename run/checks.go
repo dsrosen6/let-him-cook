@@ -37,8 +37,8 @@ const (
 // checks runs the commands that the approved copy lists for one run.
 type checks struct {
 	runner Runner
-	issue  int
 	space  workspace.Workspace // of the builder
+	tip    string              // the newest commit of the base branch
 	repo   job.Repo
 	limit  time.Duration
 }
@@ -64,8 +64,7 @@ func (f failure) String() string {
 	return text + "; the end of what it printed:\n" + f.end(shownEnd)
 }
 
-// base returns an error when the commands fail twice on the commit that the run
-// starts from.
+// base returns an error when the commands fail twice on the base branch.
 func (c checks) base(ctx context.Context, commands []string) error {
 	if len(commands) == 0 {
 		return nil
@@ -81,16 +80,16 @@ func (c checks) base(ctx context.Context, commands []string) error {
 		return err
 	}
 	where := "the base branch " + c.repo.Base
-	failed, err := c.on(ctx, where, c.space.Start, commands)
+	failed, err := c.on(ctx, where, c.tip, commands)
 	if err == nil && failed != nil {
 		fmt.Fprintf(c.runner.Out, "The check %q %s. Trying once more.\n", job.Printable(failed.command), failed.how)
-		failed, err = c.on(ctx, where, c.space.Start, commands)
+		failed, err = c.on(ctx, where, c.tip, commands)
 	}
 	if err != nil {
 		return err
 	}
 	if failed != nil {
-		return fmt.Errorf("the job is broken until the checks pass on %s: at commit %.12s, %v", where, c.space.Start, failed)
+		return fmt.Errorf("the job is broken until the checks pass on %s: at commit %.12s, %v", where, c.tip, failed)
 	}
 	if err := os.MkdirAll(filepath.Dir(remembered), 0o700); err != nil {
 		return err
@@ -98,10 +97,10 @@ func (c checks) base(ctx context.Context, commands []string) error {
 	return os.WriteFile(remembered, nil, 0o600)
 }
 
-// passPath is a file that exists once the commands passed on the start commit. Its
+// passPath is a file that exists once the commands passed on that commit. Its
 // name also covers what else in the approved copy can change their result.
 func (c checks) passPath(commands []string) (string, error) {
-	key, err := json.Marshal([]any{c.space.Start, commands, c.repo.Env, c.repo.Hosts}, json.Deterministic(true))
+	key, err := json.Marshal([]any{c.tip, commands, c.repo.Env, c.repo.Hosts}, json.Deterministic(true))
 	if err != nil {
 		return "", err
 	}
@@ -155,13 +154,16 @@ func (c checks) on(ctx context.Context, what, commit string, commands []string) 
 type built struct {
 	answer Answer
 	work   workspace.Work
+	// dropped says that a follow-up only replies, and the session committed something
+	// all the same.
+	dropped bool
 }
 
 // neverPassedError is a failure that the builder's session couldn't repair.
 type neverPassedError struct{ failure }
 
 func (e neverPassedError) Error() string {
-	return "the checks never passed, so no pull request was opened: " + e.failure.String()
+	return "the checks never passed, so nothing was published: " + e.failure.String()
 }
 
 // pass returns the work once it passes checks, was reviewed, and passes full_checks.
@@ -210,7 +212,7 @@ func (c checks) repair(ctx context.Context, b built, failed *failure, commands [
 		}
 		c.runner.step("The check %q %s. The session gets try %d of %d to repair it.",
 			job.Printable(failed.command), failed.how, try, repairs)
-		next, err := reviews.build(ctx, c.repairTask(*failed))
+		next, err := reviews.build(ctx, b.answer, c.repairTask(*failed))
 		if errors.Is(err, workspace.ErrNotStarted) {
 			return b, err // the work is still that of the session before
 		}

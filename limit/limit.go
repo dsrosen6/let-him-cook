@@ -28,7 +28,7 @@ type Refusal struct {
 
 func (r Refusal) Error() string { return r.reason }
 
-// Comment is what the issue is told. It is a fixed text, so nothing from a session
+// Comment is what the issue or pull request is told. It is a fixed text, so nothing from a session
 // can be in it.
 func (r Refusal) Comment() string { return r.comment }
 
@@ -86,7 +86,7 @@ func (c *Check) Texts(texts ...string) error {
 func tokenFound() Refusal {
 	return Refusal{
 		"the Claude token is in what was about to be published, so nothing was",
-		"The work on this issue wasn't published, because the Claude token was found in it. It is kept on the server.",
+		"The work wasn't published, because the Claude token was found in it. It is kept on the server.",
 	}
 }
 
@@ -95,15 +95,18 @@ type Push struct {
 	Clone  string // the runner's own clone
 	Commit string // where the branch ends
 	Branch string
-	Base   string   // the base branch, which is never pushed to
-	Lift   []string // the hard limits that a person lifted for the job
+	// From is where the branch ends on GitHub, when it is there already. What it holds
+	// isn't the job's work, such as a change of the maintainer's to a CI workflow file.
+	From string
+	Base string   // the base branch, which is never pushed to
+	Lift []string // the hard limits that a person lifted for the job
 	// Texts are what is sent once the branch is there, such as the text of its pull
 	// request. A find in them has to stop the push too.
 	Texts []string
 }
 
-// Push refuses a push that breaks a hard limit. The base is a commit of the base
-// branch, and what it holds is on GitHub already.
+// Push refuses a push that breaks a hard limit. The base is a commit that the work
+// starts from, and what it holds is on GitHub already.
 func (c *Check) Push(ctx context.Context, p Push, base string) error {
 	if p.Branch == p.Base {
 		return fmt.Errorf("%s is the base branch, and a job never pushes to it", p.Branch)
@@ -122,7 +125,7 @@ func (c *Check) Push(ctx context.Context, p Push, base string) error {
 	if len(own) > 0 {
 		return Refusal{
 			fmt.Sprintf("the work changes the job's own files, which a job may never do: %s", names(own)),
-			"The work on this issue wasn't published, because it changes the job's own files in `" + job.Folder + "`, " +
+			"The work wasn't published, because it changes the job's own files in `" + job.Folder + "`, " +
 				"which a job may never do. It is kept on the server.",
 		}
 	}
@@ -138,7 +141,7 @@ func (c *Check) Push(ctx context.Context, p Push, base string) error {
 		return Refusal{
 			fmt.Sprintf("the work changes CI workflow files, which this job may not do: %s; "+
 				"to allow it, set %s in job.toml, commit it and run: cook apply", names(ci), fix),
-			"The work on this issue wasn't published, because it changes CI workflow files in `" + workflows + "`, " +
+			"The work wasn't published, because it changes CI workflow files in `" + workflows + "`, " +
 				"which this job may not do. It is kept on the server.\n\n" +
 				"To allow such changes, set `" + fix + "` in the job's `job.toml`, commit it and run `cook apply`.",
 		}

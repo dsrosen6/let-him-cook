@@ -80,6 +80,7 @@ func writeState(out io.Writer, r run.Record, now time.Time) {
 	}
 	state := "It " + map[run.End]string{
 		run.EndOpened:      "opened a pull request",
+		run.EndAnswered:    "answered the comments on the pull request",
 		run.EndHandedOver:  "ended without a pull request, and the issue says why",
 		run.EndCancelled:   "was cancelled",
 		run.EndStopped:     "was stopped",
@@ -87,6 +88,9 @@ func writeState(out io.Writer, r run.Record, now time.Time) {
 		run.EndFailed:      "failed",
 		run.EndKilled:      "was killed",
 	}[r.End]
+	if r.End == run.EndHandedOver && r.FollowUp {
+		state = "It ended without a push, and a comment on the pull request says why"
+	}
 	if state == "It " { // one that a later version wrote
 		state = "It ended: " + string(r.End)
 	}
@@ -175,8 +179,9 @@ func newStopCmd(outside Outside) *cobra.Command {
 		Long: `End the run of an issue or pull request and hand it to a person.
 
 Run it in a clone of the repo. The issue loses the ready label, gets the waiting
-label and a comment, and isn't built again until somebody asks for it. The work so
-far is kept on this server, and cook unfinished lists it.`,
+label and a comment, and isn't built again until somebody asks for it. A pull request
+gets a comment too, and goes on with the next one of yours. The work so far is kept on
+this server, and cook unfinished lists it.`,
 		Example: "  cook stop 12",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

@@ -33,6 +33,7 @@ type Edit struct {
 
 // OwnPull is an open pull request that the runner opened.
 type OwnPull struct {
+	Number  int
 	Issue   int // that it was opened for
 	Address string
 }
@@ -41,8 +42,8 @@ type OwnPull struct {
 type Kind int
 
 const (
-	// FollowUp continues a pull request that the runner opened. Nothing looks for
-	// those yet.
+	// FollowUp continues a pull request that the runner opened, because of a new
+	// comment.
 	FollowUp Kind = iota
 	// Build builds a ready issue.
 	Build
@@ -53,6 +54,14 @@ type Work struct {
 	Kind   Kind
 	Number int
 	Title  string
+	// comments are the ids of those that a follow-up would answer.
+	comments string
+}
+
+// same is true for the same issue, or for the same comments on a pull request. With a
+// new comment, a pull request is other work.
+func (w Work) same(other Work) bool {
+	return w.Kind == other.Kind && w.Number == other.Number && w.comments == other.comments
 }
 
 func (w Work) String() string {
@@ -80,6 +89,7 @@ type Skipped struct {
 // candidates is all that a choice depends on.
 type candidates struct {
 	followUps []Work
+	held      []Skipped // pull requests with a new comment that can't be continued now
 	issues    []Marked
 	building  map[int]bool    // issues that a run has
 	writers   map[string]bool // whether an account has write access
@@ -115,6 +125,9 @@ func (r Runner) Pick(ctx context.Context) (Choice, error) {
 	if c.pulls, err = r.Tracker.OwnPulls(ctx); err != nil {
 		return Choice{}, fmt.Errorf("reading the open pull requests: %w", err)
 	}
+	if c.followUps, c.held, err = r.followUps(ctx, c.pulls, access); err != nil {
+		return Choice{}, err
+	}
 	return c.choose(r.Repo), nil
 }
 
@@ -133,10 +146,10 @@ func (r reader) know(ctx context.Context, issue Marked) error {
 }
 
 func (c candidates) choose(repo string) Choice {
-	var choice Choice
+	choice := Choice{Skipped: slices.Clone(c.held)}
 	order := slices.Clone(c.followUps)
 	for _, issue := range c.issues {
-		work := Work{Build, issue.Number, issue.Title}
+		work := Work{Kind: Build, Number: issue.Number, Title: issue.Title}
 		if why, edit := c.objection(issue, repo); why != "" {
 			choice.Skipped = append(choice.Skipped, Skipped{work, why, edit})
 			continue

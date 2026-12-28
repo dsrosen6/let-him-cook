@@ -27,10 +27,11 @@ type State struct {
 // about the issue, so the issue stays as it is.
 type ending struct {
 	err error // for whoever started the run; it can hold output and paths
-	// The rest is for the comment on the issue, which anyone may be able to read.
-	tag  string
-	why  string
-	next string // what to do before adding the ready label, up to that point
+	// The rest is for the comment on the issue or pull request, which anyone may be
+	// able to read.
+	tag   string
+	why   string // goes on after "because"
+	raise bool   // a higher session_limit would help
 	// blockedBy is the open issue that has to be built first, if that is the reason.
 	blockedBy int
 }
@@ -38,7 +39,10 @@ type ending struct {
 func (e ending) Error() string { return e.err.Error() }
 func (e ending) Unwrap() error { return e.err }
 
-const buildAgain = "To have it built again,"
+const (
+	raiseLimit   = "raise `session_limit` in the job's `job.toml`, commit it and run `cook apply`"
+	keptOnServer = "\n\nThe work so far is kept on the server, where `cook unfinished` lists it."
+)
 
 // neverPassed is the ending of work that still fails a check after its repairs.
 func neverPassed(f failure) error {
@@ -47,23 +51,20 @@ func neverPassed(f failure) error {
 		command += " …"
 	}
 	return ending{
-		err:  neverPassedError{f},
-		tag:  gaveUpTag,
-		why:  fmt.Sprintf("No pull request was opened, because the check %s never passed. The last time, it %s.", prompt.Code(command), f.how),
-		next: buildAgain,
+		err: neverPassedError{f},
+		tag: gaveUpTag,
+		why: fmt.Sprintf("the check %s never passed. The last time, it %s.", prompt.Code(command), f.how),
 	}
 }
 
 // failedTwice is the ending of a run whose one more try is used up.
 func failedTwice(err error) error {
-	e := ending{err: err, tag: gaveUpTag, next: buildAgain,
-		why: "Building this issue failed twice. The last session crashed or left no usable answer."}
-	const raise = "Split this issue into smaller ones, or raise `session_limit` in the job's `job.toml`, commit it and run `cook apply`. Then"
+	e := ending{err: err, tag: gaveUpTag, why: "it failed twice. The last session crashed or left no usable answer."}
 	switch {
 	case errors.Is(err, errTime):
-		e.why, e.next = "Building this issue failed twice. The last session reached the time in `session_limit`.", raise
+		e.raise, e.why = true, "it failed twice. The last session reached the time in `session_limit`."
 	case errors.Is(err, ErrBudget):
-		e.why, e.next = "Building this issue failed twice. The last session used up its budget, the `usd` in `session_limit`.", raise
+		e.raise, e.why = true, "it failed twice. The last session used up its budget, the `usd` in `session_limit`."
 	}
 	return e
 }
@@ -76,8 +77,7 @@ func notBuilt(a Answer) error {
 		e.blockedBy = a.BlockedBy
 		return e
 	}
-	e.tag, e.next = questionTag, "Answer in a new comment, then"
-	e.why = "Nothing was built, because a session has a question first:\n\n" + quote(a.Question)
+	e.tag, e.why = questionTag, "a session has a question first:\n\n"+quote(a.Question)
 	return e
 }
 
@@ -91,8 +91,14 @@ func quote(text string) string {
 	return "> " + strings.ReplaceAll(text, "\n", "\n> ")
 }
 
-// look returns an error when a person cancelled the run since it started.
-func (r Runner) look(ctx context.Context, number int, labels job.Labels) error {
+// look returns an error when a person cancelled the run since it started, or pushed to
+// the pull request that it continues.
+func (r Runner) look(ctx context.Context, labels job.Labels) error {
+	if r.kept.FollowUp {
+		_, err := r.openPull(ctx)
+		return err
+	}
+	number := r.kept.Number
 	state, err := r.Tracker.State(ctx, number)
 	switch {
 	case err != nil:
@@ -116,24 +122,36 @@ func hasLabel(s State, name string) bool {
 	return slices.ContainsFunc(s.Labels, func(l string) bool { return strings.EqualFold(l, name) })
 }
 
-// handOver tells the issue why the run ended and what to do, if the reason lies in
-// the issue or the work, and sets its labels. It returns the error with whatever
-// went wrong on the way.
-func (r Runner) handOver(ctx context.Context, number int, labels job.Labels, kept bool, err error) error {
+// handOver tells the issue or pull request why the run ended and what to do, if the
+// reason lies there or in the work, and sets its labels. It returns the error with
+// whatever went wrong on the way.
+func (r Runner) handOver(ctx context.Context, labels job.Labels, kept bool, err error) error {
+	number := r.kept.Number
 	e, ok := errors.AsType[ending](err)
 	if refusal, refused := errors.AsType[limit.Refusal](err); refused {
 		// Its comment says itself that the work is kept.
-		e, ok, kept = ending{tag: refusedTag, why: refusal.Comment(), next: buildAgain}, true, false
+		e, ok, kept = ending{tag: refusedTag, why: refusal.Comment()}, true, false
 	}
 	if !ok {
 		return err
 	}
-	if lookErr := r.look(ctx, number, labels); lookErr != nil {
+	if r.kept.FollowUp {
+		return r.giveUp(ctx, e, kept, err)
+	}
+	if lookErr := r.look(ctx, labels); lookErr != nil {
 		return errors.Join(lookErr, err)
 	}
 	// Labels without the comment that explains them would be no use.
 	ctx = context.WithoutCancel(ctx)
 
+	const buildAgain = "To have it built again,"
+	before := buildAgain // adding the ready label
+	switch {
+	case e.tag == questionTag:
+		before = "Answer in a new comment, then"
+	case e.raise:
+		before = "Split this issue into smaller ones, or " + raiseLimit + ". Then"
+	}
 	if e.blockedBy != 0 {
 		switch blockErr := r.Tracker.AddBlocker(ctx, number, e.blockedBy); {
 		case blockErr == nil:
@@ -143,18 +161,21 @@ func (r Runner) handOver(ctx context.Context, number int, labels job.Labels, kep
 			return errors.Join(err, fmt.Errorf("marking issue %d as blocked by %d: %w", number, e.blockedBy, blockErr))
 		default:
 			err = fmt.Errorf("%w by issue %d, and %w", err, e.blockedBy, blockErr)
-			e.tag, e.next = gaveUpTag, "Say in a new comment how to go on without it, then"
-			e.why = fmt.Sprintf("Nothing was built, because a session says that #%d has to be done first. "+
+			e.tag, before = gaveUpTag, "Say in a new comment how to go on without it, then"
+			e.why = fmt.Sprintf("a session says that #%d has to be done first. "+
 				"But that isn't another open issue of this repo that this one can wait for.", e.blockedBy)
 		}
 	}
 
-	r.settled(fmt.Sprintf("%s add the %s label, or run: cook run %d", e.next, labels.Ready, number))
+	r.settled(fmt.Sprintf("%s add the %s label, or run: cook run %d", before, labels.Ready, number))
 	text := e.why
-	if kept {
-		text += "\n\nThe work so far is kept on the server, where `cook unfinished` lists it."
+	if e.tag != refusedTag {
+		text = "No pull request was opened, because " + text
 	}
-	next := fmt.Sprintf("\n\n%s add the %s label.", e.next, prompt.Code(labels.Ready))
+	if kept {
+		text += keptOnServer
+	}
+	next := fmt.Sprintf("\n\n%s add the %s label.", before, prompt.Code(labels.Ready))
 	labelErr := errors.Join(r.Tracker.RemoveLabel(ctx, number, labels.Ready), r.Tracker.AddLabel(ctx, number, labels.Waiting))
 	commentErr := r.comment(ctx, number, e.tag, text+next)
 	if refusal, refused := errors.AsType[limit.Refusal](commentErr); refused {

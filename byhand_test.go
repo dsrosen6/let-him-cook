@@ -79,6 +79,13 @@ func onePage(all []any, after *string) map[string]any {
 	}
 }
 
+func (p fakePull) headRepo() any {
+	if p.fork {
+		return map[string]string{"nameWithOwner": "stranger/repo"}
+	}
+	return map[string]string{"nameWithOwner": "owner/repo"}
+}
+
 // queryPulls answers the query for the open pull requests.
 func (g *fakeGitHub) queryPulls(w http.ResponseWriter, after *string) {
 	g.mu.Lock()
@@ -91,15 +98,12 @@ func (g *fakeGitHub) queryPulls(w http.ResponseWriter, after *string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	pulls := []any{}
-	for _, p := range g.pulls {
+	for i, p := range g.pulls {
 		if p.closed {
 			continue
 		}
-		var head any = map[string]string{"nameWithOwner": "owner/repo"}
-		if p.fork {
-			head = map[string]string{"nameWithOwner": "stranger/repo"}
-		}
-		pulls = append(pulls, map[string]any{"url": p.Address, "body": p.Body, "author": account(cmp.Or(p.by, "maintainer")), "headRepository": head})
+		pulls = append(pulls, map[string]any{"number": firstPull + i, "url": p.Address, "body": p.Body,
+			"author": account(cmp.Or(p.by, "maintainer")), "headRepository": p.headRepo()})
 	}
 	respond(w, http.StatusOK, map[string]any{"data": map[string]any{
 		"viewer":     map[string]any{"login": "maintainer"},

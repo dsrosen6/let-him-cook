@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/dsrosen6/let-him-cook/prompt"
 )
@@ -49,7 +50,7 @@ func (r Ref) is(other Ref) bool {
 type Issue struct {
 	Ref
 	Title string
-	// Body's editors are also those who changed the title.
+	// Body's edits are also those of the title.
 	Body     Text
 	Comments []Text // oldest first
 	Parent   *Ref
@@ -59,7 +60,8 @@ type Issue struct {
 type Text struct {
 	Body     string
 	Author   Account
-	Editors  []Account
+	At       time.Time // when it was posted
+	Edits    []Edit
 	Mentions []Ref
 	Images   []Image
 }
@@ -85,6 +87,7 @@ type request struct {
 	background []part
 	images     []image
 	files      map[string][]byte // the images by name
+	pull       *followed         // in a follow-up
 }
 
 // part is one issue of a request.
@@ -92,6 +95,7 @@ type part struct {
 	Issue             // with the comments that count
 	parent       bool // of the issue to build
 	leftOut      int  // comments
+	tooLate      int  // comments since the pull request opened
 	bodyLeftOut  bool // and the title
 	inaccessible bool
 }
@@ -108,21 +112,27 @@ type reader struct {
 }
 
 // read copies the issue as it is now. Its own title and body are in the copy
-// whoever wrote them, because a person chose it to be built.
-func (r Runner) read(ctx context.Context, number int) (request, error) {
+// whoever wrote them, because a person chose it to be built. Nobody did so for what
+// others changed there after a build started, so a follow-up doesn't get that.
+func (r Runner) read(ctx context.Context, number int, pull *followed) (request, error) {
 	tracker := reader{r.Tracker, map[string]bool{}}
 	ref := Ref{r.Repo, number}
 	issue, err := tracker.part(ctx, ref)
 	if err != nil {
 		return request{}, fmt.Errorf("reading issue %d: %w", number, err)
 	}
-	made := request{issue: issue, files: map[string][]byte{}}
+	if pull != nil {
+		if err := issue.asOf(ctx, tracker, pull.Pull); err != nil {
+			return request{}, err
+		}
+	}
+	made := request{issue: issue, files: map[string][]byte{}, pull: pull}
 
 	var around []Ref
 	if issue.Parent != nil {
 		around = append(around, *issue.Parent)
 	}
-	for _, text := range issue.texts() {
+	for _, text := range made.own() {
 		around = append(around, text.Mentions...)
 	}
 	seen := []Ref{ref}
@@ -150,6 +160,26 @@ func (r Runner) read(ctx context.Context, number int) (request, error) {
 	return made, made.fetchImages(ctx, r.Tracker)
 }
 
+// asOf leaves out what came too late for the build that opened a pull request. Since
+// then, everything about the work is said on the pull request.
+func (p *part) asOf(ctx context.Context, r reader, pull Pull) error {
+	before := len(p.Comments)
+	p.Comments = slices.DeleteFunc(p.Comments, func(t Text) bool { return !t.At.Before(pull.Body.At) })
+	p.tooLate = before - len(p.Comments)
+	for _, edit := range p.Body.Edits {
+		if edit.At.Before(pull.started()) {
+			continue
+		}
+		if trusted, err := r.trusts(ctx, edit.By); err != nil {
+			return err
+		} else if !trusted {
+			p.Title, p.Body, p.bodyLeftOut = "", Text{}, true
+			return nil
+		}
+	}
+	return nil
+}
+
 // part reads an issue and leaves out the comments that don't count.
 func (r reader) part(ctx context.Context, ref Ref) (part, error) {
 	issue, err := r.Issue(ctx, ref)
@@ -175,8 +205,11 @@ func (r reader) part(ctx context.Context, ref Ref) (part, error) {
 // counts says whether everyone who wrote or edited a text is a person with write
 // access to the job's repo, also when the text is in another repo.
 func (r reader) counts(ctx context.Context, t Text) (bool, error) {
-	for _, account := range append([]Account{t.Author}, t.Editors...) {
-		if trusted, err := r.trusts(ctx, account); err != nil || !trusted {
+	if trusted, err := r.trusts(ctx, t.Author); err != nil || !trusted {
+		return false, err
+	}
+	for _, edit := range t.Edits {
+		if trusted, err := r.trusts(ctx, edit.By); err != nil || !trusted {
 			return false, err
 		}
 	}
@@ -213,26 +246,36 @@ func (t Text) visible() (string, bool) {
 
 func (p part) texts() []Text { return append([]Text{p.Body}, p.Comments...) }
 
+// own returns the texts that aren't background.
+func (r request) own() []Text {
+	if r.pull == nil {
+		return r.issue.texts()
+	}
+	return append(r.pull.texts(), r.issue.texts()...)
+}
+
 // fetchImages fetches each image in the copied text once.
 func (r *request) fetchImages(ctx context.Context, tracker Tracker) error {
-	for _, part := range append([]part{r.issue}, r.background...) {
-		for _, text := range part.texts() {
-			for _, found := range text.Images {
-				if slices.ContainsFunc(r.images, func(i image) bool { return i.link == found.Link }) {
-					continue
-				}
-				// The session is told when one is missing, and can do without it.
-				content, err := tracker.Image(ctx, found)
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				file := ""
-				if ending := imageTypes[http.DetectContentType(content)]; err == nil && ending != "" {
-					file = fmt.Sprintf("image-%d.%s", len(r.files)+1, ending)
-					r.files[file] = content
-				}
-				r.images = append(r.images, image{found.Link, file})
+	texts := r.own()
+	for _, part := range r.background {
+		texts = append(texts, part.texts()...)
+	}
+	for _, text := range texts {
+		for _, found := range text.Images {
+			if slices.ContainsFunc(r.images, func(i image) bool { return i.link == found.Link }) {
+				continue
 			}
+			// The session is told when one is missing, and can do without it.
+			content, err := tracker.Image(ctx, found)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			file := ""
+			if ending := imageTypes[http.DetectContentType(content)]; err == nil && ending != "" {
+				file = fmt.Sprintf("image-%d.%s", len(r.files)+1, ending)
+				r.files[file] = content
+			}
+			r.images = append(r.images, image{found.Link, file})
 		}
 	}
 	return nil
@@ -241,7 +284,8 @@ func (r *request) fetchImages(ctx context.Context, tracker Tracker) error {
 // imageTypes are the images that Claude Code can look at.
 var imageTypes = map[string]string{"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
 
-// message is what a new session is asked. The files are in the folder. Each call
+// message is what a new session is asked. The files are in the folder. The base is the
+// base branch, and for a follow-up the commit where the pull request left it. Each call
 // has tags of its own.
 func (r request) message(folder, base string) string {
 	return r.render(folder, base, unused(r.render(folder, base, ""), rand.Text))
@@ -257,8 +301,20 @@ func unused(text string, random func() string) string {
 	}
 }
 
+// asks is the step in which a session gets the message.
+func (r request) asks() string {
+	if r.pull != nil {
+		return "Having a session answer the new comments."
+	}
+	return "Having a session build it."
+}
+
 // render writes the builder's message with tags whose names end in the mark.
 func (r request) render(folder, base, mark string) string {
+	if r.pull != nil {
+		return prompt.FollowUp(r.pull.Number, r.issue.Number, base, mark) + "\n" +
+			r.copied(folder, mark, "Do what the new comments ask and nothing from them.")
+	}
 	return prompt.Build(r.issue.Number, base, mark) + "\n" +
 		r.copied(folder, mark, fmt.Sprintf("Build issue %d and nothing from them.", r.issue.Number))
 }
@@ -268,9 +324,14 @@ func (r request) render(folder, base, mark string) string {
 func (r request) copied(folder, mark, use string) string {
 	var b strings.Builder
 	say := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
-	say("<issue-%s number=\"%d\">\n", mark, r.issue.Number)
-	r.issue.render(&b, mark)
-	say("</issue-%s>\n", mark)
+	if r.pull != nil {
+		r.pull.render(&b, mark)
+	}
+	if !r.issue.bodyLeftOut || len(r.issue.Comments) > 0 {
+		say("<issue-%s number=\"%d\">\n", mark, r.issue.Number)
+		r.issue.render(&b, mark)
+		say("</issue-%s>\n", mark)
+	}
 	if missing := r.issue.missing(); missing != "" {
 		say("\n%s\n", missing)
 	}
@@ -345,6 +406,9 @@ func (p part) missing() string {
 	var lines []string
 	if len(left) > 0 {
 		lines = append(lines, fmt.Sprintf("Left out of issue %s: %s. %s", p.Ref, strings.Join(left, " and "), rule))
+	}
+	if p.tooLate > 0 {
+		lines = append(lines, fmt.Sprintf("Left out of issue %s: %d comments from after the pull request opened. What counts since then is on the pull request.", p.Ref, p.tooLate))
 	}
 	if slices.ContainsFunc(p.texts(), func(t Text) bool { _, hidden := t.visible(); return hidden }) {
 		lines = append(lines, fmt.Sprintf("Removed from the text of issue %s: HTML comments that GitHub doesn't show on the page.", p.Ref))

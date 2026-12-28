@@ -82,10 +82,18 @@ type finding struct {
 	builder    Reply
 	reviewer   Reply // a later one's
 	fixDropped bool
+	// old says that the pull request listed it before this run. Then its problem is all
+	// that was said there, and it doesn't send the work back.
+	old bool
 }
+
+func (f finding) mustFix() bool { return f.Severity == MustFix && !f.old }
 
 // text returns the finding with what both sides said about it since.
 func (f finding) text() string {
+	if f.old {
+		return f.Problem
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s: %s", f.Where, f.Problem)
 	if f.builder != (Reply{}) {
@@ -107,11 +115,13 @@ type reviews struct {
 	builder *builder
 	request request
 	job     job.Job
+	from    string // the commit that the change starts from
 
 	open     []finding
-	numbered int    // findings so far
-	seen     string // the newest commit that was reviewed
-	missing  bool   // the review of the newest work can't be read
+	unread   []finding // open ones that no session is shown, because of who edited them
+	numbered int       // findings so far
+	seen     string    // the newest commit that was reviewed
+	missing  bool      // the review of the newest work can't be read
 
 	count   int      // reviews that could be read
 	asked   []Asked  // what the last of them says
@@ -156,10 +166,9 @@ func (r *reviews) rounds(ctx context.Context, b built) (built, error) {
 	if err := r.review(ctx, b, checks); err != nil {
 		return b, err
 	}
-	mustFix := func(f finding) bool { return f.Severity == MustFix }
-	for round := 1; round <= r.job.FixRounds && !r.missing && slices.ContainsFunc(r.open, mustFix); round++ {
+	for round := 1; round <= r.job.FixRounds && !r.missing && slices.ContainsFunc(r.open, finding.mustFix); round++ {
 		r.checks.runner.step("Fix round %d of %d.", round, r.job.FixRounds)
-		next, err := r.build(ctx, task{message: prompt.FixRound(r.listed())})
+		next, err := r.build(ctx, b.answer, task{message: prompt.FixRound(r.listed(false))})
 		same := false
 		if err == nil {
 			same, err = r.checks.space.SameFiles(ctx, b.work.Commit, next.work.Commit)
@@ -234,9 +243,13 @@ func (r *reviews) last(ctx context.Context, b built, before string, passed []str
 }
 
 // build has the builder's session do a task, and notes what it says about the open
-// findings.
-func (r *reviews) build(ctx context.Context, t task) (built, error) {
+// findings. What it doesn't say again about the maintainer's comments still counts.
+func (r *reviews) build(ctx context.Context, before Answer, t task) (built, error) {
 	b, err := r.builder.build(ctx, t)
+	b.answer.Reply = cmp.Or(b.answer.Reply, before.Reply)
+	if len(b.answer.Settled) == 0 {
+		b.answer.Settled = before.Settled
+	}
 	for _, reply := range b.answer.Findings {
 		for i := range r.open {
 			if r.open[i].number == reply.Number {
@@ -252,7 +265,7 @@ func (r *reviews) build(ctx context.Context, t task) (built, error) {
 // passed on the work. A run that was cancelled ends here, before it spends more.
 func (r *reviews) review(ctx context.Context, b built, passed []string) error {
 	runner, repo := r.checks.runner, r.checks.repo
-	if err := runner.look(ctx, r.checks.issue, repo.Labels); err != nil {
+	if err := runner.look(ctx, repo.Labels); err != nil {
 		return err
 	}
 	space := r.checks.space
@@ -313,14 +326,18 @@ func (r *reviews) ask(ctx context.Context, s Session) (review Review, failed, er
 // message is what a reviewer is asked.
 func (r *reviews) message(folder string, answer Answer) string {
 	use := fmt.Sprintf("The change is for issue %d and nothing from them.", r.request.issue.Number)
+	what := fmt.Sprint("issue ", r.request.issue.Number)
+	if pull := r.request.pull; pull != nil {
+		what = fmt.Sprintf("pull request %d, which was built for %s and continued after the new comments", pull.Number, what)
+	}
 	render := func(mark string) string {
 		return prompt.Review(prompt.ReviewTask{
-			What:    fmt.Sprint("issue ", r.request.issue.Number),
-			Base:    r.checks.space.Start,
+			What:    what,
+			Base:    r.from,
 			Request: r.request.copied(folder, mark, use),
 			Answer:  answer.text(),
 			Seen:    r.seen,
-			Earlier: r.listed(),
+			Earlier: r.listed(true),
 			Mark:    mark,
 		})
 	}
@@ -363,9 +380,12 @@ func (r *reviews) settle(review Review, shown Answer) {
 }
 
 // listed returns the open findings with their numbers, for a session.
-func (r *reviews) listed() string {
+func (r *reviews) listed(old bool) string {
 	var texts []string
 	for _, f := range r.open {
+		if f.old && !old {
+			continue
+		}
 		texts = append(texts, fmt.Sprintf("Finding %d, %s, %s", f.number, f.Severity, f.text()))
 	}
 	return strings.Join(texts, "\n\n")
@@ -394,5 +414,8 @@ func (a Answer) text() string {
 		}
 	}
 	fmt.Fprintf(&b, "\n`how_to_try`:\n\n%s\n", cmp.Or(a.HowToTry, "Nothing."))
+	if a.Reply != "" {
+		fmt.Fprintf(&b, "\n`reply` to the new comments:\n\n%s\n", a.Reply)
+	}
 	return b.String()
 }
