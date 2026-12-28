@@ -19,7 +19,7 @@ Its only way to the internet is a proxy in `cook`, which lets HTTPS through to t
 
 `cook token github` and `cook token claude` replace one later. The Claude token lasts a year, and Claude Code doesn't say when one ends, so `cook` counts from the day that you enter it and shows that date. A session can read the Claude token and could send it to any host that you grant.
 
-`cook apply`, run in a clone, reads the job files in the last commit under `.claude/let-him-cook/`, shows what changed since the approved copy, and updates that copy after a printed code is typed back. It also writes the job's start times as timers of your own systemd, which doesn't turn them on.
+`cook apply`, run in a clone, reads the job files in the last commit under `.claude/let-him-cook/`, shows what changed since the approved copy, and updates that copy after a printed code is typed back. It also writes the job's start times as timers of your own systemd, which doesn't turn them on: `cook resume` does.
 
 Inside, the program can also give a run a workspace: a copy of the repo at one commit, in the job unit. The session's commits come back to the runner's own clone as a git bundle, and changes that were never committed come as a separate commit that is never published. The runner never runs git in a workspace, because the git settings and hooks there belong to the session.
 
@@ -42,7 +42,15 @@ The run goes on in the background, and the terminal only follows it: Ctrl-C or c
 - one whose title or text was edited after `ready` was added, by anyone but a person with write access. `cook run` only says so. A scheduled start takes `ready` off, adds `waiting` and comments with who edited it and when. Adding `ready` again accepts the new text.
 - every issue, but no pull request, while as many pull requests that the runner opened are open as `max_open_pull_requests` says
 
-Each `[[schedule]]` entry in `job.toml` is a timer in `~/.config/systemd/user`. No command turns the timers on yet, and `cook apply` leaves them as they are: off for a new job, and on with the new times for one whose schedule is on. They start the `cook` that `cook apply` was run with, so keep it in the same place, or run `cook apply` again. When lingering is off for your account, nothing would start while you aren't logged in, and `cook apply` prints the command that turns it on.
+Each `[[schedule]]` entry in `job.toml` is a timer in `~/.config/systemd/user`. `cook resume` turns them on and `cook pause` turns them off, and `cook apply` leaves them as they are: off for a new job, and on with the new times for one whose schedule is on. They start the `cook` that `cook apply` was run with, so keep it in the same place, or run `cook apply` again. When lingering is off for your account, nothing would start while you aren't logged in, and `cook apply` and `cook resume` print the command that turns it on.
+
+| Command, in a clone | What it does |
+|---|---|
+| `cook pause` | Starts no more scheduled runs, also after a reboot. The scheduled run that is going finishes. |
+| `cook pause --now` | Ends that run too. Its issue or pull request stays as it was, without a comment, and a new run takes it once the schedule is on again. |
+| `cook resume` | Turns scheduled runs on and shows the next start. As long as no run in the repo has opened a pull request that was reviewed, it says so and asks first. Missed starts aren't made up for. |
+
+Neither kind of pause touches a run that was started by hand. `cook pause` names those that are going, and `cook stop 12` ends one. `cook run 12` works while the job is paused.
 
 A start time sets off a shift, which takes one run after another:
 

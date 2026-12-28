@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dsrosen6/let-him-cook/job"
 	"github.com/dsrosen6/let-him-cook/jobunit"
-	"golang.org/x/sys/unix"
 )
 
 // Bundle is the name of the kept bundle in a run's folder.
@@ -328,29 +328,7 @@ func InitClone(ctx context.Context, clone string) error {
 // runs share, such as the base branch, where git gives up when another git is at
 // work. Call unlock at the end.
 func LockClone(ctx context.Context, clone string) (unlock func(), err error) {
-	if err := os.MkdirAll(filepath.Dir(clone), 0o700); err != nil {
-		return nil, err
-	}
-	file, err := os.OpenFile(clone+".lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-		if err == nil {
-			return func() { file.Close() }, nil
-		}
-		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
-			file.Close()
-			return nil, fmt.Errorf("locking %s: %w", file.Name(), err)
-		}
-		select {
-		case <-ctx.Done():
-			file.Close()
-			return nil, ctx.Err()
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
+	return job.Lock(ctx, clone+".lock")
 }
 
 func (w Workspace) git(ctx context.Context, args ...string) (string, error) {

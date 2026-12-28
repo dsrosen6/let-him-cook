@@ -51,9 +51,30 @@ func userSystemctl(args []string) int {
 	units := slices.DeleteFunc(slices.Clone(args[1:]), func(a string) bool { return strings.HasPrefix(a, "--") })
 	now := slices.Contains(args, "--now")
 	for _, unit := range units {
-		if args[0] == "is-enabled" {
+		switch {
+		case args[0] == "is-enabled":
 			if _, err := os.Stat(server("enabled/" + unit)); err != nil {
+				fmt.Println("disabled")
 				return 1
+			}
+			fmt.Println("enabled")
+			continue
+		case args[0] == "list-timers":
+			fmt.Println(listTimers(unit))
+			continue
+		case args[0] == "stop" && strings.HasPrefix(unit, "let-him-cook-start-") && strings.HasSuffix(unit, "-*.service"):
+			continue // elapse waits for these
+		case strings.Contains(unit, "*"): // one for shifts
+			if match, err := filepath.Match(unit, shiftUnit); err != nil || !match {
+				panic("no shift has a name like " + unit)
+			}
+			if args[0] == "stop" {
+				stopShift()
+			} else if isLocked(server(shiftUnit + ".lock")) {
+				fmt.Println("active")
+			} else {
+				fmt.Println("inactive")
+				return 3
 			}
 			continue
 		}
@@ -90,6 +111,56 @@ func userSystemctl(args []string) int {
 		}
 	}
 	return 0
+}
+
+// listTimers has the active timers in the shape of systemd 259. Entry 1 is next after 9
+// hours, entry 2 after 8 and so on.
+func listTimers(pattern string) string {
+	active, err := os.ReadDir(server("active"))
+	if err != nil {
+		panic(err)
+	}
+	timers := []string{}
+	for _, unit := range active {
+		if match, _ := filepath.Match(pattern, unit.Name()); !match {
+			continue
+		}
+		_, entry, _ := strings.Cut(strings.TrimSuffix(unit.Name(), ".timer"), "@")
+		number, err := strconv.Atoi(entry)
+		if err != nil {
+			panic(err)
+		}
+		next := startOfTests.Add(time.Duration(10-number) * time.Hour).UnixMicro()
+		if os.Getenv("STANDIN_TIMERS") == "elapsed" {
+			next = 0
+		}
+		timers = append(timers, fmt.Sprintf(`{"next":%d,"left":0,"last":0,"passed":0,"unit":%q}`, next, unit.Name()))
+	}
+	return "[" + strings.Join(timers, ",") + "]"
+}
+
+// stopShift does what systemd does for the settings in shift.service, and waits.
+func stopShift() {
+	if !isLocked(server(shiftUnit + ".lock")) {
+		return
+	}
+	pid, err := strconv.Atoi(readServer(shiftUnit + ".pid"))
+	if err != nil {
+		panic(err)
+	}
+	_ = syscall.Kill(pid, syscall.SIGTERM)
+	for isLocked(server(shiftUnit + ".lock")) {
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func isLocked(path string) bool {
+	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		panic(err)
+	}
+	defer lock.Close()
+	return errors.Is(unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB), unix.EWOULDBLOCK)
 }
 
 // startShift starts a service in the background, unless it is going.
@@ -133,7 +204,7 @@ func entry(start, stop string) string {
 }
 
 // newScheduled is newRunnable on a server whose clocks show UTC, with these entries in
-// the schedule. Without any, it has the one of jobToml: every 15 minutes, no stop time.
+// the schedule, which is on. Without any, it has the one of jobToml: every 15 minutes, no stop time.
 func newScheduled(t *testing.T, entries ...string) runnable {
 	t.Helper()
 	r := newRunnable(t)
@@ -141,6 +212,7 @@ func newScheduled(t *testing.T, entries ...string) runnable {
 	if len(entries) > 0 {
 		r.setSchedule(entries...)
 	}
+	r.mustResume()
 	t.Cleanup(func() {
 		if pid, err := os.ReadFile(filepath.Join(r.madeUpServer.dir, shiftUnit+".pid")); err == nil && r.shiftIsGoing() {
 			group, _ := strconv.Atoi(string(pid))
@@ -148,6 +220,23 @@ func newScheduled(t *testing.T, entries ...string) runnable {
 		}
 	})
 	return r
+}
+
+func (r runnable) resume(answer string) (string, error) {
+	r.t.Helper()
+	cmd := exec.CommandContext(r.t.Context(), filepath.Join(r.madeUpServer.dir, "bin", "cook"), "resume")
+	cmd.Dir, cmd.Env, cmd.Stdin = r.dir, r.env, strings.NewReader(answer)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func (r runnable) mustResume() string {
+	r.t.Helper()
+	out, err := r.resume("y\n")
+	if err != nil {
+		r.t.Fatalf("cook resume: %v\n%s", err, out)
+	}
+	return out
 }
 
 func (c clone) setSchedule(entries ...string) string {
@@ -183,12 +272,7 @@ func (r runnable) elapse(claude string, entry int) {
 }
 
 func (r runnable) shiftIsGoing() bool {
-	lock, err := os.OpenFile(filepath.Join(r.madeUpServer.dir, shiftUnit+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	defer lock.Close()
-	return errors.Is(unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB), unix.EWOULDBLOCK)
+	return isLocked(filepath.Join(r.madeUpServer.dir, shiftUnit+".lock"))
 }
 
 // shiftEnds waits for the end of a shift and returns what all of them said so far.

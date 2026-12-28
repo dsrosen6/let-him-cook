@@ -523,7 +523,7 @@ func (r Runner) publish(ctx context.Context, reviews *reviews, b built, maintain
 		return fmt.Errorf("opening a pull request for the branch %s, which is pushed: %w", p.Head, err)
 	}
 	fmt.Fprintf(r.Out, "Opened %s\n", job.Printable(opened.Address))
-	r.kept.Link = opened.Address
+	r.kept.Link, r.kept.Reviewed = opened.Address, !reviews.missing
 	r.save()
 	if err := errors.Join(
 		os.WriteFile(filepath.Join(space.Folder, published), nil, 0o600),

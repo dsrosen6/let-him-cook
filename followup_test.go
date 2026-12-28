@@ -310,6 +310,7 @@ func TestAssignedPullRequestIsContinuedOnlyAfterAYes(t *testing.T) {
 	contains(t, r.must("run"), notPicked)
 
 	before := r.sessions()
+	r.mustResume()
 	contains(t, r.shift("continues"), "Nothing is left to do.")
 	r.wantSessions(before, 0)
 	if len(r.hub.changes) > 0 {
@@ -567,6 +568,7 @@ func TestFollowUpGivesUp(t *testing.T) {
 			// The schedule leaves it alone, whatever a person can do.
 			contains(t, r.must("run"), notPicked)
 			sessions := r.sessions()
+			r.mustResume()
 			contains(t, r.shift("continues"), "Nothing is left to do.")
 			r.wantSessions(sessions, 0)
 
