@@ -58,9 +58,24 @@ A start time sets off a shift, which takes one run after another:
 - There is never more than one shift of a job. An entry that starts during one puts its own `stop` in force from the next run on. Of two in the same minute, the later one in the file wins. A run started by hand can go beside a shift.
 - With nothing to do, it ends without a Claude session. A start that was missed, such as while the server was off, isn't made up for.
 - Once the text of an issue is copied, a scheduled run checks again that it can be picked. So an edit by an outsider in the last moment is noticed too. The same goes for a pull request and its comments.
-- When a run ends and its work is still the next, such as after a lost network or a failed check on the base branch, the shift ends. The next start tries again. A pull request that got another comment during its run is new work, so the shift goes on with that.
+- When a run ends and its work is still the next, such as after a refused push, the shift ends. It also ends as soon as the job is broken, as below. The next start tries again. A pull request that got another comment during its run is new work, so the shift goes on with that.
 
-`max_5h` and `max_week` have no effect yet. What the shifts did is in `journalctl --user -u 'let-him-cook-shift-*'`, and `cook status 12` shows the runs.
+`max_5h` and `max_week` have no effect yet. What the shifts and the crash reporter did is in `journalctl --user -u 'let-him-cook-*'`, and `cook status 12` shows the runs.
+
+A job is broken when it can't work until a person fixes something other than an issue or pull request. One issue on GitHub then says so, with the label `waiting`:
+
+| Cause | When the issue opens |
+|---|---|
+| `checks` or `full_checks` fail on the base branch, the job unit fails its test or doesn't start, the Claude token is refused, the GitHub token lacks a permission, a label or the base branch is gone, or a new Claude Code fails the stand-in session | At once |
+| The runner crashes, is killed or runs out of time | The second time without a start in between that worked |
+| Anything else, such as the network | When no start has worked for a full day |
+
+- The issue says what kind of thing happened and the smallest fix, and names the job, a label or the base branch. Output, paths, hosts and accounts stay on the server, in the journal.
+- Each start time tries again what failed. Until that works, no session starts and no issue changes its labels. The runner then comments on its issue, closes it, and goes on with the shift. If a person closes it while the job is still broken, the next start opens it again.
+- No issue opens while the job is paused, when the approved copy can't be read, or when GitHub Issues is off. A GitHub token that is refused altogether, or that can't write issues, can't report itself either. All of these are only in the journal.
+- A run by hand reports nothing, because `cook run` says it in the terminal.
+
+When the runner can't say itself what happened, systemd starts a crash reporter, which is one more unit of the job. On a server that had a schedule before there was one, run `cook apply` once more to get it.
 
 Each start time cleans up first, also when nothing is left to build. That uses no Claude session:
 
@@ -135,7 +150,7 @@ Before anything goes to GitHub, the runner looks for the Claude token in it: in 
 
 The session is Claude Code with the model and effort of `build`. It gets the builder's text from `prompt/builder.md`, which ends with the job's `instructions.md`, and has to answer with the form in `prompt/builder.schema.json`. Inside the job unit it may use every tool without asking, because the unit is what holds it back. `cook` goes by the answer and the commits, not by the exit code. A session that crashes, leaves no readable answer, says that it built something without a commit, or reaches the time or the cost in `session_limit` fails, and a run gets one more try after its first failure. That one starts from the base branch again, and what the first try made is kept on the server. Only a session that was repairing a failed check or fixing findings goes on where it was.
 
-When the version of Claude Code on the server isn't the one that last worked, `cook run` first makes a stand-in session: the real Claude Code in the job unit, against an imitation of the Claude API that `cook` carries, and signed in with a made-up token. It spends no usage. If it fails, no real session starts, and the issue stays as it is.
+When the version of Claude Code on the server isn't the one that last worked, `cook run` first makes a stand-in session: the real Claude Code in the job unit, against an imitation of the Claude API that `cook` carries, and signed in with a made-up token. It spends no usage. If it fails, no real session starts, and the issue stays as it is. Only when the job is broken by a refused Claude token does Claude Code run outside the unit: each start asks the smallest model for one word, as `cook token claude` does.
 
 The copy of the issue holds only text that somebody with write access stands behind. The issue's own title and text are always in it, because a person chose it to be built. Around it come the comments, the parent issue and the issues it mentions, as far as everyone who wrote or edited them is a person with write access to the repo and not a bot. HTML comments are removed from all of it, because GitHub doesn't show them to whoever reads the page. The session is told what was left out or removed. When an earlier pull request for the issue was closed without being merged, the copy also holds the comments on it, by the same rule: those on the pull request, reviews, and their comments on lines. It gets images as files, and the tags around the copied text have names that no text can know in advance.
 

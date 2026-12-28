@@ -64,8 +64,9 @@ func (f failure) String() string {
 	return text + "; the end of what it printed:\n" + f.end(shownEnd)
 }
 
-// base returns an error when the commands fail twice on the base branch.
-func (c checks) base(ctx context.Context, commands []string) error {
+// base returns a BrokenError with the cause when the commands fail twice on the base
+// branch.
+func (c checks) base(ctx context.Context, commands []string, cause Cause) error {
 	if len(commands) == 0 {
 		return nil
 	}
@@ -89,7 +90,7 @@ func (c checks) base(ctx context.Context, commands []string) error {
 		return err
 	}
 	if failed != nil {
-		return fmt.Errorf("the job is broken until the checks pass on %s: at commit %.12s, %v", where, c.tip, failed)
+		return BrokenError{Cause: cause, Err: fmt.Errorf("the job is broken until the checks pass on %s: at commit %.12s, %v", where, c.tip, failed)}
 	}
 	if err := os.MkdirAll(filepath.Dir(remembered), 0o700); err != nil {
 		return err
@@ -182,7 +183,7 @@ func (c checks) pass(ctx context.Context, b built, reviews *reviews) (built, err
 		return b, err
 	}
 	fmt.Fprintf(c.runner.Out, "The check %q %s.\n", job.Printable(failed.command), failed.how)
-	if err := c.base(ctx, c.repo.FullChecks); err != nil {
+	if err := c.base(ctx, c.repo.FullChecks, FullChecksFail); err != nil {
 		return b, err
 	}
 	// A repair for full_checks can break what checks looks at.

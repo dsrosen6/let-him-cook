@@ -97,6 +97,9 @@ func (r Runner) approvedJob(name string) (job.Job, error) {
 	if err == nil && theJob.Name != name {
 		err = fmt.Errorf("the approved copy of %s has no job %s; correct the timers with: cook apply", r.Repo, name)
 	}
+	if err != nil {
+		err = BrokenError{Cause: NotApproved, Err: err}
+	}
 	return theJob, err
 }
 
@@ -116,7 +119,6 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 		fresh bool // nothing was done for this start yet
 		last  Work // that this start took
 		over  bool
-		why   error // it is over, if that isn't how a shift should end
 	)
 	for {
 		unlock, err := lockNote(path)
@@ -133,23 +135,30 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 			fmt.Fprintf(r.Out, "Start time %d (%s) is in force.\n", start.Entry, start.Limits.At)
 		}
 		if over {
-			return why // and the lock stays
+			return nil // and the lock stays
 		}
 		unlock()
 		if fresh {
 			r.cleanUp(ctx, jobName)
 			fresh = false
 		}
+		var why error
 		last, over, why = r.next(ctx, jobName, start, last)
+		if why != nil && ctx.Err() == nil {
+			err = r.failed(ctx, jobName, start.At, why)
+		}
 		if ctx.Err() != nil {
 			fmt.Fprintln(r.Out, "The shift was ended from outside.")
 			return nil
 		}
+		if err != nil {
+			return err // which has systemd start the crash reporter
+		}
 	}
 }
 
-// next makes one run and returns what it took, or says that the shift is over. The
-// last work is what the run before had.
+// next makes one run and returns what it took, or says that the shift is over, and why
+// if that isn't how a shift should end. The last work is what the run before had.
 func (r Runner) next(ctx context.Context, jobName string, start note, last Work) (took Work, over bool, why error) {
 	if stop, set := stopAfter(start.At.Local(), start.Limits.Stop); set && !r.Clock.Now().Before(stop) {
 		fmt.Fprintln(r.Out, "The stop time has passed.")
@@ -159,6 +168,9 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 		return last, true, err
 	}
 	if paused, err := r.paused(ctx, jobName); paused || err != nil {
+		return last, true, err
+	}
+	if err := r.lookAtSetup(ctx, jobName); err != nil {
 		return last, true, err
 	}
 	choice, err := r.Pick(ctx)
@@ -176,6 +188,7 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 	switch {
 	case work.Number == 0:
 		fmt.Fprintln(r.Out, "Nothing is left to do.")
+		r.worked(ctx, jobName)
 		return last, true, nil
 	case work.same(last):
 		// Its run changed nothing, so another one now would most likely end the same way.
@@ -189,8 +202,17 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 	if errors.Is(err, errClaimed) {
 		return last, false, nil // by a run by hand, since it was picked
 	}
+	if ctx.Err() != nil {
+		return work, true, err
+	}
+	if brokenBy(err).Cause != "" {
+		return work, true, fmt.Errorf("the run of %s ended: %w", work, err)
+	}
 	if err != nil {
 		fmt.Fprintf(r.Out, "The run of %s ended: %v\n", work, err)
+	}
+	if showsTheJobWorks(err) {
+		r.worked(ctx, jobName)
 	}
 	return work, false, nil
 }

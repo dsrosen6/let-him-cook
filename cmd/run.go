@@ -115,22 +115,29 @@ func newCarryOutCmd(outside Outside) *cobra.Command {
 }
 
 func runner(outside Outside, repo string, out io.Writer) (run.Runner, error) {
+	r, err := crashReporter(outside, repo, out)
+	if err != nil {
+		return run.Runner{}, err
+	}
+	if r.Claude, err = claude.Program(); err != nil {
+		return run.Runner{}, err
+	}
+	_, err = limit.NewCheck(jobunit.TokenPath())
+	return r, err
+}
+
+// crashReporter is a runner that can only say what is wrong, so it does without what a
+// run needs and may be what is missing.
+func crashReporter(outside Outside, repo string, out io.Writer) (run.Runner, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return run.Runner{}, err
 	}
-	claudeCode, err := claude.Program()
-	if err != nil {
-		return run.Runner{}, err
-	}
-	check, err := limit.NewCheck(jobunit.TokenPath())
-	if err != nil {
-		return run.Runner{}, err
-	}
+	// Without the Claude token, the check lets nothing through.
+	check, _ := limit.NewCheck(jobunit.TokenPath())
 	return run.Runner{
 		Home:     home,
 		Repo:     repo,
-		Claude:   claudeCode,
 		Tracker:  outside.GitHub.Repo(repo, check, token.GitHubPath(home, repo)),
 		Sessions: claude.Code{},
 		Clock:    outside.Clock,

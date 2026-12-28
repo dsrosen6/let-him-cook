@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -42,6 +43,22 @@ func newShiftCmd(outside Outside) *cobra.Command {
 				return err
 			}
 			return r.Shift(cmd.Context(), args[1])
+		},
+	}
+}
+
+func newReportCrashCmd(outside Outside) *cobra.Command {
+	return &cobra.Command{
+		Use:    "report-crash REPO JOB",
+		Short:  "Record that the runner of a job crashed, and report it on GitHub",
+		Hidden: true,
+		Args:   cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			r, err := crashReporter(outside, args[0], cmd.OutOrStdout())
+			if err != nil {
+				return err
+			}
+			return r.ReportCrash(cmd.Context(), args[1], os.Getenv("MONITOR_SERVICE_RESULT"))
 		},
 	}
 }

@@ -54,7 +54,10 @@ type fakeGitHub struct {
 	refusals  []string       // the logins that it didn't accept
 	changes   []string       // of issues, in order
 	fails     map[string]int // how often it fails at what, see failing
-	beforeGit func()         // called once, before the next request of git, if it is set
+	noLabels  []string       // labels that the repo doesn't have
+	issuesOff bool
+	opened    int    // issues that cook opened
+	beforeGit func() // called once, before the next request of git, if it is set
 }
 
 // gitHubToken is the only one that the fake GitHub knows. Everything needs it.
@@ -168,7 +171,8 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 	mux.HandleFunc("GET /api/repos/owner/repo", func(w http.ResponseWriter, _ *http.Request) { respond(w, http.StatusOK, map[string]string{}) })
 	mux.HandleFunc("GET /api/repos/owner/other", func(w http.ResponseWriter, _ *http.Request) { notFound(w) })
 	mux.HandleFunc("POST /api/repos/owner/repo/git/refs", g.empty("Contents"))
-	mux.HandleFunc("POST /api/repos/owner/repo/issues", g.empty("Issues"))
+	mux.HandleFunc("POST /api/repos/owner/repo/issues", g.openIssue)
+	mux.HandleFunc("PATCH /api/repos/owner/repo/issues/{number}", g.changeIssue)
 	mux.HandleFunc("PUT /api/repos/owner/repo/contents/.github/workflows/{name}", g.empty("Workflows"))
 	g.handleHandover(mux)
 	mux.HandleFunc("/", g.unknown)

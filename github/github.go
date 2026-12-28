@@ -119,6 +119,12 @@ type refusal struct {
 
 func (r *refusal) Error() string { return fmt.Sprintf("GitHub answered %s: %s", r.text, r.reason) }
 
+// lacksPermission tells a permission that the token doesn't have from other refusals with
+// the same status, such as too many requests.
+func (r *refusal) lacksPermission() bool {
+	return strings.HasPrefix(r.reason, "Resource not accessible")
+}
+
 // request makes one request to GitHub's API and reads the answer into got. Every
 // request with something from a run in it is made here, so none gets past the check.
 func (r Repo) request(ctx context.Context, method, address string, send, got any) error {
@@ -137,8 +143,13 @@ func (r Repo) request(ctx context.Context, method, address string, send, got any
 		return err
 	}
 	answer, err := ask(ctx, token, method, address, body)
-	if no, ok := errors.AsType[*refusal](err); ok && no.status == http.StatusUnauthorized {
-		return fmt.Errorf("%w; the GitHub token of %s ended or was revoked, so replace it with: cook token github", err, r.name)
+	if no, ok := errors.AsType[*refusal](err); ok {
+		switch {
+		case no.status == http.StatusUnauthorized:
+			return refused(fmt.Errorf("%w; the GitHub token of %s ended or was revoked, so replace it with: cook token github", err, r.name))
+		case no.lacksPermission():
+			return refused(fmt.Errorf("%w; the GitHub token of %s lacks a permission, so replace it with: cook token github", err, r.name))
+		}
 	}
 	if err != nil {
 		return err

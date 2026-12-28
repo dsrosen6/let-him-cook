@@ -74,6 +74,22 @@ func (t tracker) RemoveLabel(context.Context, int, string) error { return nil }
 // AddBlocker finds no other issue, because there is only the one.
 func (t tracker) AddBlocker(context.Context, int, int) error { return run.ErrCannotBlock }
 
+func (t tracker) Setup(context.Context, string, ...string) (run.Setup, error) {
+	return run.Setup{Issues: true, Base: true}, nil
+}
+
+func (t tracker) CheckToken(context.Context, bool) error { return nil }
+
+func (t tracker) FindIssue(context.Context, string) (int, error) { return 0, nil }
+
+func (t tracker) OpenIssue(context.Context, string, string, []string) (int, error) {
+	return 0, run.ErrNoAccess
+}
+
+func (t tracker) ReopenIssue(context.Context, int, string) error { return nil }
+
+func (t tracker) CloseIssue(context.Context, int) error { return nil }
+
 func (t tracker) Maintainer(context.Context) (workspace.Author, error) {
 	return workspace.Author{Name: "Maintainer", Email: "maintainer@example.com"}, nil
 }

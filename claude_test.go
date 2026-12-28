@@ -22,7 +22,7 @@ func fakeClaude(args []string) int {
 		fmt.Println(cmp.Or(os.Getenv("STANDIN_CLAUDE_VERSION"), "2.1.358 (Claude Code)"))
 		return 0
 	}
-	if os.Getenv("STANDIN_CLAUDE") == "" {
+	if !slices.Contains(args, "--json-schema") {
 		return fakeTokenCheck(args)
 	}
 	if i := slices.Index(args, "--json-schema"); i >= 0 && strings.Contains(args[i+1], `"asked"`) {
@@ -119,6 +119,9 @@ func fakeClaude(args []string) int {
 		}
 	}
 	appendTo("claude.sessions", kind+"\n")
+	if kind == "real" && strings.HasSuffix(os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"), "oat01-ended") {
+		return fakeTokenCheck(args) // it ends the same way
+	}
 	undo := func() { fakeClaudeGit("revert", "--no-edit", "HEAD") }
 	token := func() string {
 		return os.Getenv("CLAUDE_CODE_OAUTH_TOKEN")
