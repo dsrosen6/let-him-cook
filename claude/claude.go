@@ -59,6 +59,27 @@ func (Code) Version(ctx context.Context, program string) (string, error) {
 
 // Build starts or continues a session in the workspace and waits for its answer.
 func (Code) Build(ctx context.Context, s run.Session) (run.Answer, workspace.Work, error) {
+	var out output
+	exit, work, err := s.Workspace.Session(ctx, command(s, prompt.BuilderForm), files(s), &out)
+	if err != nil {
+		return run.Answer{}, work, err
+	}
+	answer, err := out.answer(exit)
+	return answer, work, err
+}
+
+// Review starts a session in the workspace and waits for its review.
+func (Code) Review(ctx context.Context, s run.Session) (run.Review, error) {
+	var out output
+	exit, err := s.Workspace.ThrowawaySession(ctx, command(s, prompt.ReviewerForm), files(s), &out)
+	if err != nil {
+		return run.Review{}, err
+	}
+	return out.review(exit)
+}
+
+// command returns the command line of a session that answers with the form.
+func command(s run.Session, form prompt.Form) []string {
 	command := []string{jobunit.Claude, "--print", "--output-format", "json",
 		"--model", s.Model.Name, "--effort", s.Model.Effort}
 	// What Claude Code keeps of a session is in its home folder, which is the
@@ -71,24 +92,22 @@ func (Code) Build(ctx context.Context, s run.Session) (run.Answer, workspace.Wor
 	command = append(command,
 		"--max-budget-usd", strconv.FormatFloat(s.USD, 'f', -1, 64),
 		"--append-system-prompt", s.Prompt,
-		"--json-schema", prompt.BuilderForm.String(),
+		"--json-schema", form.String(),
 		// Nobody can answer, and the job unit is what holds a session back.
 		"--permission-mode", "bypassPermissions")
 	if s.StandIn {
 		command = append([]string{jobunit.Cook, "stand-in"}, command...)
 	}
+	return command
+}
+
+// files returns what a session finds in jobunit.Inside.
+func files(s run.Session) map[string][]byte {
 	// Linux allows 128 KiB for one argument, and an issue with its comments can be
 	// longer. So the message is what Claude Code reads.
 	files := map[string][]byte{jobunit.Input: []byte(s.Message)}
 	maps.Copy(files, s.Files)
-
-	var out output
-	exit, work, err := s.Workspace.Session(ctx, command, files, &out)
-	if err != nil {
-		return run.Answer{}, work, err
-	}
-	answer, err := out.answer(exit)
-	return answer, work, err
+	return files
 }
 
 // result is the message that ends a session's output.
@@ -138,30 +157,47 @@ func (o *output) endLine() {
 	o.line, o.tooLong = nil, false
 }
 
-// answer returns the session's answer, or an error that says why there is none.
+// answer returns the builder's answer, or an error that says why there is none.
+func (o *output) answer(exit int) (answer run.Answer, err error) {
+	err = o.form(exit, func(form jsontext.Value) (err error) {
+		answer, err = read(form)
+		return err
+	})
+	return answer, err
+}
+
+// review returns a reviewer's answer, or an error that says why there is none.
+func (o *output) review(exit int) (review run.Review, err error) {
+	err = o.form(exit, func(form jsontext.Value) (err error) {
+		review, err = readReview(form)
+		return err
+	})
+	return review, err
+}
+
+// form reads the form that the session filled in, or says why there is none.
 // The result message decides. The exit code only helps to explain a missing one.
-func (o *output) answer(exit int) (run.Answer, error) {
+func (o *output) form(exit int, read func(jsontext.Value) error) error {
 	o.endLine()
-	problem := func(what string) (run.Answer, error) {
+	problem := func(what string) error {
 		if len(bytes.TrimSpace(o.end)) == 0 {
-			return run.Answer{}, fmt.Errorf("%s, and it printed nothing", what)
+			return fmt.Errorf("%s, and it printed nothing", what)
 		}
 		end := strings.ToValidUTF8(string(bytes.TrimSpace(o.end)), "?")
-		return run.Answer{}, fmt.Errorf("%s; the end of what it printed:\n%s", what, job.Printable(end))
+		return fmt.Errorf("%s; the end of what it printed:\n%s", what, job.Printable(end))
 	}
 	var r result
 	unreadable := o.last != nil && json.Unmarshal(o.last, &r) != nil
 	switch {
 	case r.Subtype == overBudget:
-		return run.Answer{}, errors.New("it used up its budget, the usd in session_limit")
+		return errors.New("it used up its budget, the usd in session_limit")
 	case !unreadable && r.Type == "result" && r.IsError:
 		return problem(fmt.Sprintf("it ended with an error (%s)", job.Printable(r.Subtype)))
 	case !unreadable && r.Type == "result" && r.Answer != nil:
-		answer, err := read(r.Answer)
-		if err != nil {
+		if err := read(r.Answer); err != nil {
 			return problem("its answer can't be used, because " + job.Printable(err.Error()))
 		}
-		return answer, nil
+		return nil
 	case exit != 0:
 		return problem(fmt.Sprintf("it ended with exit code %d", exit))
 	case unreadable:
@@ -193,4 +229,20 @@ func read(form jsontext.Value) (run.Answer, error) {
 		return run.Answer{}, errors.New("the issue that blocks this one is missing")
 	}
 	return a.Answer, nil
+}
+
+// readReview returns a review that fits the form and says something.
+func readReview(form jsontext.Value) (run.Review, error) {
+	if err := prompt.ReviewerForm.Check(form); err != nil {
+		return run.Review{}, err
+	}
+	var r run.Review
+	if err := json.Unmarshal(form, &r); err != nil {
+		return run.Review{}, err
+	}
+	// Otherwise a session that read nothing could pass for one that found nothing.
+	if len(r.Asked) == 0 {
+		return run.Review{}, errors.New("it places no point of the request")
+	}
+	return r, nil
 }

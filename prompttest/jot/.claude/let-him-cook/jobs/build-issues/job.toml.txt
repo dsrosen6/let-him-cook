@@ -1,0 +1,16 @@
+# The models, efforts and fix rounds are the defaults for every repo.
+kind = "issue"
+lift = []
+max_open_pull_requests = 5
+build = { model = "opus", effort = "medium" }
+review = { model = "opus", effort = "high" }
+fix_rounds = 1
+session_limit = { time = "30m", usd = 5 }
+checks_limit = "10m"
+keep_logs_days = 30
+
+[[schedule]]
+start = "*:0/15"
+stop = "none"
+max_5h = 60
+max_week = 75

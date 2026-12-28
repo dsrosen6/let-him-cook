@@ -1,6 +1,8 @@
 package claude
 
 import (
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,12 +58,49 @@ func TestAnswer(t *testing.T) {
 			}
 			got, err := o.answer(tt.exit)
 			if tt.want == "" {
-				if err != nil || got != (run.Answer{Outcome: run.Built, Title: "Add it"}) {
+				if err != nil || got.Outcome != run.Built || got.Title != "Add it" || !slices.Equal(got.Choices, []string{"Named it so"}) {
 					t.Errorf("%s, in pieces of %d: got %+v, %v", tt.name, size, got, err)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("%s, in pieces of %d: got the error %v, want %q", tt.name, size, err, tt.want)
 			}
+		}
+	}
+}
+
+func TestReview(t *testing.T) {
+	t.Parallel()
+	const good = `{"type":"result","is_error":false,"structured_output":{"asked":[{"point":"CSV","where":"export.go:3"}],` +
+		`"findings":[{"severity":"must fix","where":"export.go:9","problem":"It is empty."}],` +
+		`"earlier":[{"number":1,"result":"open","note":"Still so."}],"decisions":[{"text":"Keep it?","choice":2}],"skipped":[]}}`
+	for _, tt := range []struct{ name, printed, want string }{
+		{"a review", good, ""},
+		{"nothing", "", "printed nothing"},
+		{"a builder's answer", `{"type":"result","structured_output":{"outcome":"built"}}`, "the answer has no asked"},
+		{"an unknown severity", strings.Replace(good, "must fix", "nit", 1), `severity is "nit"`},
+		{"an unknown result", strings.Replace(good, `"open"`, `"solved"`, 1), `result is "solved"`},
+		{"no point of the request", strings.Replace(good, `{"point":"CSV","where":"export.go:3"}`, "", 1), "places no point"},
+	} {
+		var o output
+		if _, err := o.Write([]byte(tt.printed)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := o.review(0)
+		if tt.want != "" {
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("%s: got the error %v, want %q", tt.name, err, tt.want)
+			}
+			continue
+		}
+		want := run.Review{
+			Asked:     []run.Asked{{Point: "CSV", Where: "export.go:3"}},
+			Findings:  []run.Finding{{Severity: run.MustFix, Where: "export.go:9", Problem: "It is empty."}},
+			Earlier:   []run.Reply{{Number: 1, Result: "open", Note: "Still so."}},
+			Decisions: []run.Decision{{Text: "Keep it?", Choice: 2}},
+			Skipped:   []string{},
+		}
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %+v, %v", tt.name, got, err)
 		}
 	}
 }

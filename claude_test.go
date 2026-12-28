@@ -22,6 +22,9 @@ func fakeClaude(args []string) int {
 		fmt.Println(cmp.Or(os.Getenv("STANDIN_CLAUDE_VERSION"), "2.1.358 (Claude Code)"))
 		return 0
 	}
+	if i := slices.Index(args, "--json-schema"); i >= 0 && strings.Contains(args[i+1], `"asked"`) {
+		return fakeReviewer(args)
+	}
 	asked, err := json.Marshal(args)
 	if err != nil {
 		panic(err)
@@ -35,6 +38,13 @@ func fakeClaude(args []string) int {
 		panic("Input must be provided") // as the real one says
 	}
 	write("claude.message", string(message))
+	if log := regexp.MustCompile("is in `(/[^`]*)`").FindStringSubmatch(string(message)); log != nil {
+		content, err := os.ReadFile(log[1])
+		if err != nil {
+			panic(err)
+		}
+		write("claude.log", string(content))
+	}
 	// A session that goes on also remembers what it was told before.
 	told := string(message)
 	if slices.Contains(args, "--resume") {
@@ -212,8 +222,12 @@ func fakeClaude(args []string) int {
 		fmt.Println(`{"type":"result","structured_output":{"outcome":"bui`)
 	default:
 		if states, ok := strings.CutPrefix(does, "leaves "); ok {
-			leaveStates(args, strings.Split(states, ", "))
-			answer(built)
+			if leaveStates(args, strings.Split(states, ", ")) == "asks" {
+				answer(`{"outcome":"question","title":"","question":"Which list?",` + rest)
+				return 0
+			}
+			answer(`{"outcome":"built","title":"Add an export","decisions":[],"choices":["Named it so"],"how_to_try":"","missing":[],"skipped":[],"findings":` +
+				replies(string(message)) + `}`)
 			return 0
 		}
 		panic("the fake claude can't do this: " + does)

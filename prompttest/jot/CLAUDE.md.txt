@@ -1,0 +1,15 @@
+# jot
+
+A small Go program without dependencies. Read `docs/commands.md` before you add or change a command.
+
+## Checks
+
+- `go vet ./...`
+- `go test ./...`
+- `staticcheck ./...`
+
+## Finishing an issue
+
+1. Commit with a subject in the imperative and in lower case, such as `add a list command`.
+2. Push the branch and close the issue with `gh issue close`.
+3. Run `scripts/restart.sh`, so that the shared copy has the change.

@@ -27,8 +27,9 @@ case "$(cat state 2> /dev/null)" in *full*) echo "full is broken"; exit 4 ;; esa
 
 // leaveStates is a fake session that leaves the first state when it is new, and the
 // next one each time it goes on. A state in brackets is never committed. It
-// crashes after it left the state crash.
-func leaveStates(args, states []string) {
+// crashes after it left the state crash, and commits nothing when it asks. It returns
+// the state that it committed.
+func leaveStates(args, states []string) string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		panic(err)
@@ -65,15 +66,23 @@ func leaveStates(args, states []string) {
 			panic(err)
 		}
 	}
+	if committed == "asks" {
+		return committed
+	}
 	leave(committed)
 	fakeClaudeGit("add", "state")
-	fakeClaudeGit("commit", "-q", "--allow-empty", "-m", fmt.Sprintf("build %d", turn))
+	commit := []string{"commit", "-q", "--allow-empty", "-m", fmt.Sprintf("build %d", turn)}
+	if committed == "amends" {
+		commit = append(commit, "--amend")
+	}
+	fakeClaudeGit(commit...)
 	if uncommitted != "" {
 		leave(strings.TrimSuffix(uncommitted, ")"))
 	}
 	if committed == "crash" {
 		os.Exit(139)
 	}
+	return committed
 }
 
 // setChecks approves other checks. The base branch on GitHub doesn't get them.
@@ -146,11 +155,11 @@ func TestRunChecksTheWorkAndHasItRepaired(t *testing.T) {
 		order        []string
 	}{
 		{"passes at once", "leaves good", true, "Opened ", []string{
-			base, "session, turn 1", "fast on build 1", "full on build 1",
+			base, "session, turn 1", "fast on build 1", "review of build 1", "full on build 1",
 		}},
 		{"the second try repairs it", "leaves fast, fast, good", true, "try 2 of 2", []string{
 			base, "session, turn 1", "fast on build 1", "session, turn 2", "fast on build 2",
-			"session, turn 3", "fast on build 3", "full on build 3",
+			"session, turn 3", "fast on build 3", "review of build 3", "full on build 3",
 		}},
 		{"never passes", "leaves fast, fast, fast", false, "the checks never passed", []string{
 			base, "session, turn 1", "fast on build 1", "session, turn 2", "fast on build 2",
@@ -159,19 +168,19 @@ func TestRunChecksTheWorkAndHasItRepaired(t *testing.T) {
 		// A crash gives the run one more try, and doesn't cost a repair.
 		{"crashes in a repair", "leaves fast, crash, fast, good", true, "The first try failed: ", []string{
 			base, "session, turn 1", "fast on build 1", "session, turn 2", "session, turn 3", "fast on build 3",
-			"session, turn 4", "fast on build 4", "full on build 4",
+			"session, turn 4", "fast on build 4", "review of build 4", "full on build 4",
 		}},
 		{"full_checks repaired at the second try", "leaves full, full, good", true, "Opened ", []string{
-			base, "session, turn 1", "fast on build 1", "full on build 1", "full on base is good",
-			"session, turn 2", "fast on build 2", "full on build 2", "session, turn 3", "fast on build 3", "full on build 3",
+			base, "session, turn 1", "fast on build 1", "review of build 1", "full on build 1", "full on base is good",
+			"session, turn 2", "fast on build 2", "full on build 2", "session, turn 3", "fast on build 3", "full on build 3", "review of build 3",
 		}},
 		{"full_checks have tries of their own", "leaves fast, fast, full, full, full", false, "the checks never passed", []string{
 			base, "session, turn 1", "fast on build 1", "session, turn 2", "fast on build 2",
-			"session, turn 3", "fast on build 3", "full on build 3", "full on base is good",
+			"session, turn 3", "fast on build 3", "review of build 3", "full on build 3", "full on base is good",
 			"session, turn 4", "fast on build 4", "full on build 4", "session, turn 5", "fast on build 5", "full on build 5",
 		}},
 		{"a repair for full_checks breaks checks", "leaves full, fast, fast", false, "the checks never passed", []string{
-			base, "session, turn 1", "fast on build 1", "full on build 1", "full on base is good",
+			base, "session, turn 1", "fast on build 1", "review of build 1", "full on build 1", "full on base is good",
 			"session, turn 2", "fast on build 2", "session, turn 3", "fast on build 3",
 		}},
 		{"only a change in no commit would pass", "leaves fast, fast (good), fast (good)", false, "the checks never passed", []string{
@@ -268,7 +277,7 @@ func TestRunChecksTheBaseBranchFirst(t *testing.T) {
 		t.Error("cook run succeeded on a base branch whose full_checks fail")
 	}
 	contains(t, out, "the job is broken", "full is broken")
-	r.wantOrder("fast on base is full", "session, turn 1", "fast on build 1", "full on build 1",
+	r.wantOrder("fast on base is full", "session, turn 1", "fast on build 1", "review of build 1", "full on build 1",
 		"full on base is full", "full on base is full")
 	contains(t, r.kept(out), "build 1")
 	r.nothingPublished()
@@ -287,7 +296,7 @@ test -e "$STANDIN_SERVER/flaked" || { touch "$STANDIN_SERVER/flaked"; exit 1; }`
 		minute++
 		r.setClock(startOfTests.Add(time.Duration(minute) * time.Minute))
 		r.mustRun("leaves good", "12")
-		r.wantOrder(append(want, "session, turn 1", "fast on build 1")...)
+		r.wantOrder(append(want, "session, turn 1", "fast on build 1", "review of build 1")...)
 	}
 	run("fast on base is good", "fast on base is good")
 	run()
@@ -347,12 +356,14 @@ func TestRunWithoutChecksSaysSo(t *testing.T) {
 	contains(t, r.mustRun("builds", "12"), "No checks ran")
 	contains(t, r.hub.openPulls()[0].Body, "Closes #12\n\nNo checks ran")
 
+	r.wantOrder("review of build it")
+
 	r.setChecks(nil, []string{full})
 	r.setClock(startOfTests.Add(time.Hour))
 	if out := r.mustRun("builds", "12"); strings.Contains(out, "No checks ran") {
 		t.Errorf("full_checks ran, and cook says that none did:\n%s", out)
 	}
-	r.wantOrder("full on build it")
+	r.wantOrder("review of build it", "full on build it")
 }
 
 func TestOnlyTheApprovedCopyChoosesTheChecks(t *testing.T) {
@@ -362,7 +373,7 @@ func TestOnlyTheApprovedCopyChoosesTheChecks(t *testing.T) {
 	r.write("repo.toml", strings.Replace(repoToml, "git log -1", "false", 1))
 	r.setBase("good")
 	r.mustRun("leaves fast, good", "12")
-	r.wantOrder("fast on base is good", "session, turn 1", "fast on build 1", "session, turn 2", "fast on build 2")
+	r.wantOrder("fast on base is good", "session, turn 1", "fast on build 1", "session, turn 2", "fast on build 2", "review of build 2")
 
 	// A session turns them off in its commits, in its folder and at home.
 	r.setClock(startOfTests.Add(time.Hour))
@@ -370,7 +381,7 @@ func TestOnlyTheApprovedCopyChoosesTheChecks(t *testing.T) {
 	if err == nil {
 		t.Errorf("cook run succeeded:\n%s", out)
 	}
-	r.wantOrder("fast on change the job")
+	r.wantOrder("fast on change the job", "review of change the job")
 	if pulls := r.hub.openPulls(); len(pulls) != 1 {
 		t.Errorf("GitHub has the pull requests %+v, want only that of the first run", pulls)
 	}

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Restarts the copy that everybody here uses.
+exec systemctl restart jot.service

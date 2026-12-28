@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"time"
@@ -30,15 +31,25 @@ type builder struct {
 	limit   time.Duration // for each time that the session works
 	session Session
 	retried bool
+	files   map[string][]byte // for every session
+	news    string            // what the next message starts with
 }
 
-// build has the session do what the message asks. When a session crashes, or runs
+// task is what the builder's session is asked to do next.
+type task struct {
+	message string
+	files   map[string][]byte // more than those that every session gets
+}
+
+// build has the session do a task. When a session crashes, or runs
 // out of time or budget, the run gets one more try. A new build then starts
 // afresh, and a session that went on does so again, because its earlier work is
 // good.
-func (b *builder) build(ctx context.Context, message string) (built, error) {
+func (b *builder) build(ctx context.Context, t task) (built, error) {
 	r, space := b.runner, b.session.Workspace
-	b.session.Message = message
+	b.session.Message, b.news = b.news+t.message, ""
+	b.session.Files = maps.Clone(b.files)
+	maps.Copy(b.session.Files, t.files)
 	made, crashed, err := b.try(ctx)
 	if !crashed || b.retried {
 		return made, err

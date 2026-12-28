@@ -23,6 +23,11 @@ import (
 // real API.
 type onlyStandIns struct{ claude.Code }
 
+func (c onlyStandIns) Review(ctx context.Context, s run.Session) (run.Review, error) {
+	s.StandIn = true
+	return c.Code.Review(ctx, s)
+}
+
 func (c onlyStandIns) Build(ctx context.Context, s run.Session) (run.Answer, workspace.Work, error) {
 	s.StandIn = true
 	return c.Code.Build(ctx, s)
@@ -69,19 +74,23 @@ func TestSystemdStandInSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// One session tries the version, and the other one is the run's.
-	contains(t, said, "is new here", "Opened ")
-	if strings.Contains(said, "The first try failed") {
+	// One session tries the version. The run's own session builds and goes on for a
+	// fix round, and each version has a reviewer.
+	contains(t, said, "is new here", "1 that must be fixed", "Fix round 1 of 1.", "0 that must be fixed", "Opened ")
+	if strings.Contains(said, "The first try failed") || strings.Contains(said, "can't be used") {
 		t.Error("a session failed")
 	}
 	pulls := r.hub.openPulls()
 	if len(pulls) != 1 || pulls[0].Title != "Stand-in session" {
 		t.Fatalf("the pull requests are %+v", pulls)
 	}
-	if got := r.hub.git(r.hub.repo, "log", "--format=%s", "main.."+pulls[0].Head); got != "Stand-in session" {
+	if got := r.hub.git(r.hub.repo, "log", "--format=%s", "main.."+pulls[0].Head); got != "Stand-in session\nStand-in session" {
 		t.Errorf("the branch adds the commits %q", got)
 	}
-	contains(t, r.hub.git(r.hub.repo, "show", pulls[0].Head+":stand-in.txt"), "A stand-in session was here.")
+	// A line for each of the builder's turns, and none for a reviewer's.
+	if got := strings.Count(r.hub.git(r.hub.repo, "show", pulls[0].Head+":stand-in.txt"), "A stand-in session was here."); got != 2 {
+		t.Errorf("the pull request has %d lines from stand-in sessions, want 2", got)
+	}
 }
 
 // The session that tries the version has a budget of its own. The run's session

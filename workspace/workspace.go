@@ -39,6 +39,9 @@ type Workspace struct {
 	Clone  string // the runner's own clone of the repo
 	Folder string // where the bundle is kept
 	Start  string // the full id of the commit that the run starts from
+	// Also is one more commit that Make puts into the copy, if it is set. It need not
+	// be in the history of the start.
+	Also string
 	// Hosts are the internet hosts granted to the run's sessions and checks.
 	Hosts []string
 	// Env is set for the run's sessions and checks.
@@ -63,8 +66,15 @@ type Work struct {
 
 // Make creates the workspace at the start commit.
 func (w Workspace) Make(ctx context.Context) error {
+	refs := []string{w.ref("start")}
 	if _, err := w.git(ctx, "update-ref", w.ref("start"), w.Start); err != nil {
 		return err
+	}
+	if w.Also != "" {
+		refs = append(refs, w.ref("also"))
+		if _, err := w.git(ctx, "update-ref", w.ref("also"), w.Also); err != nil {
+			return err
+		}
 	}
 	// The unit waits only a minute for its files, so the slow part comes before.
 	if err := os.MkdirAll(w.Folder, 0o700); err != nil {
@@ -72,7 +82,7 @@ func (w Workspace) Make(ctx context.Context) error {
 	}
 	bundle := filepath.Join(w.Folder, startBundle)
 	defer os.Remove(bundle)
-	if _, err := w.git(ctx, "bundle", "create", "--quiet", "--version=2", bundle, w.ref("start")); err != nil {
+	if _, err := w.git(ctx, append([]string{"bundle", "create", "--quiet", "--version=2", bundle}, refs...)...); err != nil {
 		return err
 	}
 	handIn := func(folder string) error {
@@ -86,21 +96,29 @@ func (w Workspace) Make(ctx context.Context) error {
 // back also when the session was killed or ctx ended, beside the error. The files
 // are in jobunit.Inside for as long as the session goes on, and it can't change
 // them. The one named jobunit.Input is its standard input.
+func (w Workspace) Session(ctx context.Context, command []string, files map[string][]byte, out io.Writer) (exit int, work Work, err error) {
+	exit, err = w.ThrowawaySession(ctx, command, files, out)
+	if errors.Is(err, ErrNotStarted) {
+		return 0, Work{}, err
+	}
+	// A new start of the unit, so nothing that the session left running is there.
+	work, fetchErr := w.Fetch(context.WithoutCancel(ctx))
+	return exit, work, errors.Join(err, fetchErr)
+}
+
+// ThrowawaySession is Session without the work, which stays in the workspace.
 //
 // It tests the job unit from inside first. If anything is in reach that must not
 // be, the error is ErrNotStarted. No session starts in any other way.
-func (w Workspace) Session(ctx context.Context, command []string, files map[string][]byte, out io.Writer) (exit int, work Work, err error) {
+func (w Workspace) ThrowawaySession(ctx context.Context, command []string, files map[string][]byte, out io.Writer) (exit int, err error) {
 	home, err := os.UserHomeDir()
 	if err == nil {
 		err = w.unit(jobunit.Cook).Closed(ctx, w.Run, home)
 	}
 	if err != nil {
-		return 0, Work{}, fmt.Errorf("%w: %w", ErrNotStarted, err)
+		return 0, fmt.Errorf("%w: %w", ErrNotStarted, err)
 	}
-	exit, err = w.do(ctx, jobunit.Session, command, files, out, jobunit.Cook, jobunit.Claude)
-	// A new start of the unit, so nothing that the session left running is there.
-	work, fetchErr := w.Fetch(context.WithoutCancel(ctx))
-	return exit, work, errors.Join(err, fetchErr)
+	return w.do(ctx, jobunit.Session, command, files, out, jobunit.Cook, jobunit.Claude)
 }
 
 // Check carries out command in the workspace, with the restrictions of a check.
@@ -211,6 +229,26 @@ func (w Workspace) fetch(ctx context.Context) (Work, error) {
 		return Work{}, nil
 	}
 	return work, os.Rename(file.Name(), kept)
+}
+
+// Reset puts the workspace back to a commit that a session made there, and fetches
+// the work as it is then. Files that git ignores stay, and so does what Claude Code
+// knows of its sessions.
+func (w Workspace) Reset(ctx context.Context, commit string) (Work, error) {
+	if err := w.cook(ctx, nil, nil, "reset", commit); err != nil {
+		return Work{}, err
+	}
+	return w.Fetch(ctx)
+}
+
+// SameFiles says whether two commits in the runner's clone hold the same files.
+func (w Workspace) SameFiles(ctx context.Context, a, b string) (bool, error) {
+	tree, err := w.git(ctx, "rev-parse", "--verify", a+"^{tree}")
+	if err != nil {
+		return false, err
+	}
+	other, err := w.git(ctx, "rev-parse", "--verify", b+"^{tree}")
+	return tree == other, err
 }
 
 // checkPack lets git check every object in the bundle's pack, which starts at the

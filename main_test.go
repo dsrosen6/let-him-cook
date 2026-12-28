@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/dsrosen6/let-him-cook/cmd"
 	"github.com/dsrosen6/let-him-cook/jobunit"
+	"github.com/dsrosen6/let-him-cook/prompttest"
 )
 
 // The tests run cook as a process of its own, the way a person or systemd does.
@@ -59,6 +61,11 @@ func TestMain(m *testing.M) {
 		}
 	case name == "cook":
 		os.Exit(cook())
+	case name == "prompt-test":
+		if err := prompttest.Run(context.Background(), os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case standIns[name] != nil:
 		os.Exit(standIns[name](os.Args[1:]))
 	default:
@@ -261,7 +268,7 @@ func newServer(t *testing.T, systemd, unit string) madeUpServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"cook"}
+	names := []string{"cook", "prompt-test"}
 	for name := range standIns {
 		names = append(names, name)
 	}

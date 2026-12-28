@@ -4,6 +4,7 @@
 package prompt
 
 import (
+	"cmp"
 	_ "embed"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -25,6 +26,20 @@ var (
 	build string
 	//go:embed builder.schema.json
 	builderForm string
+	//go:embed checks-failed.md
+	checksFailed string
+	//go:embed fix-round.md
+	fixRound string
+	//go:embed fix-dropped.md
+	fixDropped string
+	//go:embed reviewer.md
+	reviewer string
+	//go:embed review.md
+	review string
+	//go:embed review-again.md
+	reviewAgain string
+	//go:embed reviewer.schema.json
+	reviewerForm string
 )
 
 // Builder returns the fixed text for the builder's sessions, which is added to
@@ -41,15 +56,31 @@ func Builder(repo job.Repo, j job.Job) string {
 	if !slices.Contains(j.Lift, job.CIWorkflows) {
 		locked = append(locked, ".github/workflows")
 	}
-	instructions := strings.TrimSpace(j.Instructions)
-	if instructions == "" {
-		instructions = "There are none."
-	}
 	return fill(builder,
 		"MUST_FIX", strings.TrimSpace(mustFix),
 		"CHECKS", checks,
 		"LOCKED", "anything in "+code(locked),
-		"INSTRUCTIONS", instructions)
+		"INSTRUCTIONS", instructions(j))
+}
+
+// Reviewer returns the fixed text for a reviewer's session. The commands are those
+// that passed on the commit that it reviews.
+func Reviewer(repo job.Repo, j job.Job, passed []string) string {
+	checks := "this repo has none that ran on this commit."
+	if len(passed) > 0 {
+		checks = "the runner ran these on this commit, and they passed: " + code(passed) + "."
+	}
+	if len(repo.FullChecks) > 0 && len(passed) <= len(repo.Checks) {
+		checks += " Before the pull request opens, the runner also runs " + code(repo.FullChecks) + "."
+	}
+	return fill(reviewer,
+		"MUST_FIX", strings.TrimSpace(mustFix),
+		"CHECKS_RESULT", checks,
+		"INSTRUCTIONS", instructions(j))
+}
+
+func instructions(j job.Job) string {
+	return cmp.Or(strings.TrimSpace(j.Instructions), "There are none.")
 }
 
 // Build returns the start of the message for the first build of an issue. The
@@ -57,6 +88,45 @@ func Builder(repo job.Repo, j job.Job) string {
 func Build(number int, base, mark string) string {
 	return fill(build, "N", strconv.Itoa(number), "BASE", base, "MARK", mark)
 }
+
+// ReviewTask is what a review is about.
+type ReviewTask struct {
+	What    string // such as "issue 12"
+	Base    string // the commit that the change starts from
+	Request string // copied, in tags of its own
+	Answer  string // the builder's
+	// Seen is the commit up to which an earlier reviewer read the change, and Earlier
+	// holds the findings that are still open. Seen is empty for the first review.
+	Seen, Earlier string
+	Mark          string // the end of each tag's name
+}
+
+// Review returns the message for a review.
+func Review(t ReviewTask) string {
+	again := ""
+	if t.Seen != "" {
+		again = fill(reviewAgain, "SEEN", t.Seen, "EARLIER", cmp.Or(t.Earlier, "None is open."), "MARK", t.Mark) + "\n"
+	}
+	return fill(review, "WHAT", t.What, "BASE", t.Base, "AGAIN", again, "REQUEST", t.Request, "ANSWER", t.Answer, "MARK", t.Mark)
+}
+
+// ChecksFailed returns the message about a failed check. How says what happened,
+// such as "ended with exit code 1". The log is a file with more of the output, and
+// all of it if whole is set.
+func ChecksFailed(command, how, output, log string, whole bool) string {
+	all := "all of it is"
+	if !whole {
+		all = "a longer part of it is"
+	}
+	return fill(checksFailed, "HOW", how, "COMMAND", strings.ReplaceAll(command, "\n", "\n    "),
+		"ALL", all, "LOG", log, "OUTPUT", cmp.Or(output, "It printed nothing."))
+}
+
+// FixRound returns the message that sends the work back with a reviewer's findings.
+func FixRound(findings string) string { return fill(fixRound, "FINDINGS", findings) }
+
+// FixDropped returns what the builder is told first after its fix was dropped.
+func FixDropped(commit string) string { return fill(fixDropped, "COMMIT", commit) }
 
 // fill puts values in the places of their names. What is in a value stays as it
 // is, also when it looks like a place.
@@ -102,8 +172,12 @@ type schema struct {
 	Closed *bool `json:"additionalProperties"`
 }
 
-// BuilderForm is what the builder answers with.
-var BuilderForm = newForm(builderForm)
+var (
+	// BuilderForm is what the builder answers with.
+	BuilderForm = newForm(builderForm)
+	// ReviewerForm is what a reviewer answers with.
+	ReviewerForm = newForm(reviewerForm)
+)
 
 func newForm(text string) Form {
 	form := Form{}

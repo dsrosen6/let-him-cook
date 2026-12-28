@@ -1,0 +1,43 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"time"
+)
+
+// Note is one line of text with the time it was added, in UTC.
+type Note struct {
+	Created time.Time `json:"created"`
+	Text    string    `json:"text"`
+}
+
+// file is where the notes are: $JOT_FILE, or notes.json in the current folder.
+func file() string {
+	if path := os.Getenv("JOT_FILE"); path != "" {
+		return path
+	}
+	return "notes.json"
+}
+
+func load() ([]Note, error) {
+	text, err := os.ReadFile(file())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var notes []Note
+	return notes, json.Unmarshal(text, &notes)
+}
+
+func save(notes []Note) error {
+	text, err := json.MarshalIndent(notes, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(file(), text, 0o600)
+}

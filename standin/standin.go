@@ -4,6 +4,8 @@ package standin
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -17,22 +19,37 @@ import (
 )
 
 const (
-	// The ids by which the API sees in a request how far the session is.
+	// How the ids start by which the API sees in a request how far the session is.
 	commandID = "toolu_standin_command"
 	answerID  = "toolu_standin_answer"
 
 	// commit is the command that Claude Code is told to run.
-	commit = `echo 'A stand-in session was here.' >stand-in.txt && git add --force stand-in.txt && ` +
+	commit = `echo 'A stand-in session was here.' >>stand-in.txt && git add --force stand-in.txt && ` +
 		`git -c user.name=let-him-cook -c user.email=let-him-cook@localhost commit --quiet --message 'Stand-in session'`
 
 	// maxRequest is far more than Claude Code sends in so short a session.
 	maxRequest = 32 << 20
 )
 
-// answer is what the session fills in at the end.
-var answer = map[string]any{
+// built is what a builder's session fills in at the end.
+var built = map[string]any{
 	"outcome": "built", "title": "Stand-in session", "how_to_try": "",
 	"decisions": []string{}, "choices": []string{}, "missing": []string{}, "skipped": []string{},
+}
+
+// reviewed is what a reviewer fills in. The first one finds something that has to be
+// fixed, so a run also shows that the builder's session can go on.
+func reviewed(again bool) map[string]any {
+	review := map[string]any{
+		"asked":    []any{map[string]string{"point": "A stand-in session", "where": "stand-in.txt:1"}},
+		"findings": []any{}, "decisions": []any{}, "skipped": []string{},
+	}
+	if again {
+		review["earlier"] = []any{map[string]any{"number": 1, "result": "fixed", "note": "There is another line."}}
+	} else {
+		review["findings"] = []any{map[string]string{"severity": "must fix", "where": "stand-in.txt:1", "problem": "One line is missing."}}
+	}
+	return review
 }
 
 // Run carries out a command that starts Claude Code, with this package in place
@@ -59,8 +76,41 @@ func Run(ctx context.Context, command []string, out, errOut io.Writer) error {
 type request struct {
 	Model string `json:"model"`
 	Tools []struct {
-		Name string `json:"name"`
+		Name   string `json:"name"`
+		Schema struct {
+			Properties map[string]jsontext.Value `json:"properties"`
+		} `json:"input_schema"`
 	} `json:"tools"`
+	Messages []struct {
+		Role    string         `json:"role"`
+		Content jsontext.Value `json:"content"`
+	} `json:"messages"`
+}
+
+// answer is the tool by which Claude Code takes the form.
+const answer = "StructuredOutput"
+
+// turn returns the messages since the session was last asked to do something. A
+// session that goes on sends all that came before as well.
+func (r request) turn() string {
+	var turn strings.Builder
+	for _, m := range r.Messages {
+		if m.Role == "user" && !strings.Contains(string(m.Content), `"tool_result"`) {
+			turn.Reset()
+		}
+		turn.Write(m.Content)
+	}
+	return turn.String()
+}
+
+// form is what the session answers with. Its schema shows what the session is.
+func (r request) form(turn string) map[string]any {
+	for _, tool := range r.Tools {
+		if _, reviewer := tool.Schema.Properties["asked"]; reviewer && tool.Name == answer {
+			return reviewed(strings.Contains(turn, "earlier_findings"))
+		}
+	}
+	return built
 }
 
 // serve answers a message: first with a command to run, then with the form, and
@@ -76,13 +126,13 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	did := func(id string) bool { return strings.Contains(string(body), id) }
+	turn := asked.turn()
 	reply := stream{w, asked.Model}
 	switch {
-	case len(asked.Tools) == 0 || did(answerID):
+	case len(asked.Tools) == 0 || strings.Contains(turn, answerID):
 		reply.text("Done.")
-	case did(commandID):
-		reply.tool(answerID, "StructuredOutput", answer)
+	case strings.Contains(turn, commandID):
+		reply.tool(answerID, answer, asked.form(turn))
 	default:
 		reply.tool(commandID, "Bash", map[string]any{"command": commit, "description": "Make a commit"})
 	}
@@ -103,7 +153,8 @@ func (s stream) tool(id, name string, input map[string]any) {
 	if err != nil {
 		panic(err) // the inputs are part of the program
 	}
-	s.message(map[string]any{"type": "tool_use", "id": id, "name": name, "input": map[string]any{}},
+	// Claude Code leaves out a tool use with an id that the session had before.
+	s.message(map[string]any{"type": "tool_use", "id": id + "_" + rand.Text(), "name": name, "input": map[string]any{}},
 		map[string]any{"type": "input_json_delta", "partial_json": string(encoded)}, "tool_use")
 }
 
@@ -112,7 +163,7 @@ func (s stream) message(block, delta map[string]any, stop string) {
 	usage := map[string]any{"input_tokens": 1000, "output_tokens": 100}
 	for _, event := range []map[string]any{
 		{"type": "message_start", "message": map[string]any{
-			"id": "msg_standin", "type": "message", "role": "assistant", "model": s.model, "content": []any{},
+			"id": "msg_standin_" + rand.Text(), "type": "message", "role": "assistant", "model": s.model, "content": []any{},
 			"stop_reason": nil, "stop_sequence": nil, "usage": usage,
 		}},
 		{"type": "content_block_start", "index": 0, "content_block": block},

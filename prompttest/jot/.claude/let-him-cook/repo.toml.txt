@@ -1,0 +1,12 @@
+format = 1
+tracker = "github"
+base = "main"
+checks = ["go vet ./...", "go test ./..."]
+full_checks = []
+hosts = []
+env = { PATH = "{{PATH}}", GOTOOLCHAIN = "local" }
+
+[labels]
+ready = "ready-for-agent"
+in_progress = "in-progress"
+waiting = "needs-maintainer"

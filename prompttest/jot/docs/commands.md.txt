@@ -1,0 +1,6 @@
+# Commands
+
+- Every command has an example in the README and a line in the usage text.
+- Times are stored in UTC and shown in local time.
+- A command that writes a file never replaces one that is there, unless the person passes `--force`.
+- An error says what went wrong and ends with exit code 1.
