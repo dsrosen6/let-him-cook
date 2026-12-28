@@ -16,7 +16,7 @@ import (
 // This file is the part of the fake GitHub that reads issues. Its answers have the
 // shape that GitHub's had on 2026-12-27.
 
-// queryIssue answers the one GraphQL query that cook makes. Anything else is a
+// queryIssue answers the GraphQL queries that cook makes. Anything else is a
 // request that the fake doesn't know, above all a mutation.
 func (g *fakeGitHub) queryIssue(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
@@ -26,21 +26,30 @@ func (g *fakeGitHub) queryIssue(w http.ResponseWriter, r *http.Request) {
 	var asked struct {
 		Query     string `json:"query"`
 		Variables struct {
+			Label  string  `json:"label"`
 			Owner  string  `json:"owner"`
 			Name   string  `json:"name"`
 			Number int     `json:"number"`
 			After  *string `json:"after"`
 		} `json:"variables"`
 	}
-	if err := json.Unmarshal(body, &asked); err != nil ||
-		!strings.Contains(asked.Query, "issue(number: $number)") || strings.Contains(asked.Query, "mutation") {
+	err = json.Unmarshal(body, &asked)
+	v := asked.Variables
+	known := err == nil && !strings.Contains(asked.Query, "mutation")
+	switch {
+	case known && strings.Contains(asked.Query, "pullRequests(states: OPEN"):
+		g.queryPulls(w, v.After)
+		return
+	case known && strings.Contains(asked.Query, "issues(states: OPEN"):
+		g.queryMarked(w, v.Label, v.After)
+		return
+	case !known || !strings.Contains(asked.Query, "issue(number: $number)"):
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		g.unknown(w, r)
 		return
 	}
-	v := asked.Variables
 	if strings.Contains(asked.Query, "closedByPullRequestsReferences") {
-		g.queryStanding(w, v.Number, v.After)
+		g.queryStanding(w, v.Number)
 		return
 	}
 	g.mu.Lock()

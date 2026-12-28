@@ -61,6 +61,10 @@ type fakeIssue struct {
 	labels    []string
 	blockedBy []int
 	comments  []fakeText
+	assignees []string
+	// markedBy and markedAt say who last added the ready label and when, which is the
+	// maintainer an hour before any edit unless they say otherwise.
+	markedBy, markedAt string
 }
 
 // fakeText names accounts. A name in brackets is a bot's, and an empty one in

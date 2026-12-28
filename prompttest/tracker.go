@@ -51,6 +51,10 @@ func (t tracker) Standing(context.Context, int) (run.Standing, error) {
 	return run.Standing{State: run.State{Open: true}}, nil
 }
 
+func (t tracker) Marked(context.Context, string) ([]run.Marked, error) { return nil, nil }
+
+func (t tracker) OwnPulls(context.Context) ([]run.OwnPull, error) { return nil, nil }
+
 func (t tracker) AddLabel(context.Context, int, string) error { return nil }
 
 func (t tracker) RemoveLabel(context.Context, int, string) error { return nil }

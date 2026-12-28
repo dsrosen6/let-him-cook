@@ -18,7 +18,7 @@ import (
 
 // queryStanding answers the query about whether an issue can be built. The answer has
 // the shape that GitHub's had on 2026-12-27.
-func (g *fakeGitHub) queryStanding(w http.ResponseWriter, number int, after *string) {
+func (g *fakeGitHub) queryStanding(w http.ResponseWriter, number int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	issue, ok := g.issues[fmt.Sprintf("owner/repo#%d", number)]
@@ -30,13 +30,20 @@ func (g *fakeGitHub) queryStanding(w http.ResponseWriter, number int, after *str
 		})
 		return
 	}
+	respond(w, http.StatusOK, map[string]any{"data": map[string]any{
+		"repository": map[string]any{"issue": g.standing(number, issue)},
+	}})
+}
+
+// standing is what an answer holds about whether an issue can be built.
+func (g *fakeGitHub) standing(number int, issue fakeIssue) map[string]any {
 	state := func(closed bool) string {
 		if closed {
 			return "CLOSED"
 		}
 		return "OPEN"
 	}
-	labels, blockers, closers, pulls := []any{}, []any{}, []any{}, []any{}
+	labels, blockers, closers := []any{}, []any{}, []any{}
 	for _, name := range issue.labels {
 		labels = append(labels, map[string]string{"name": name})
 	}
@@ -45,11 +52,41 @@ func (g *fakeGitHub) queryStanding(w http.ResponseWriter, number int, after *str
 			"repository": map[string]string{"nameWithOwner": "owner/repo"}})
 	}
 	for _, p := range g.pulls {
+		if !p.closed && strings.HasPrefix(p.Body, fmt.Sprintf("Closes #%d\n", number)) {
+			closers = append(closers, map[string]string{"url": p.Address})
+		}
+	}
+	return map[string]any{
+		"title": issue.title, "state": state(issue.closed),
+		"labels":                         map[string]any{"nodes": labels},
+		"blockedBy":                      map[string]any{"nodes": blockers},
+		"subIssuesSummary":               map[string]any{"total": issue.subIssues},
+		"closedByPullRequestsReferences": map[string]any{"nodes": closers[:min(1, len(closers))]},
+	}
+}
+
+// onePage returns a page of a list as GraphQL has it.
+func onePage(all []any, after *string) map[string]any {
+	const page = 2
+	start := 0
+	if after != nil {
+		start, _ = strconv.Atoi(*after)
+	}
+	end := min(start+page, len(all))
+	return map[string]any{
+		"nodes":    all[start:end],
+		"pageInfo": map[string]any{"hasNextPage": end < len(all), "endCursor": strconv.Itoa(end)},
+	}
+}
+
+// queryPulls answers the query for the open pull requests.
+func (g *fakeGitHub) queryPulls(w http.ResponseWriter, after *string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pulls := []any{}
+	for _, p := range g.pulls {
 		if p.closed {
 			continue
-		}
-		if strings.HasPrefix(p.Body, fmt.Sprintf("Closes #%d\n", number)) {
-			closers = append(closers, map[string]string{"url": p.Address})
 		}
 		var head any = map[string]string{"nameWithOwner": "owner/repo"}
 		if p.fork {
@@ -57,27 +94,9 @@ func (g *fakeGitHub) queryStanding(w http.ResponseWriter, number int, after *str
 		}
 		pulls = append(pulls, map[string]any{"url": p.Address, "body": p.Body, "author": account(cmp.Or(p.by, "maintainer")), "headRepository": head})
 	}
-	const page = 2
-	start := 0
-	if after != nil {
-		start, _ = strconv.Atoi(*after)
-	}
-	end := min(start+page, len(pulls))
 	respond(w, http.StatusOK, map[string]any{"data": map[string]any{
-		"viewer": map[string]any{"login": "maintainer"},
-		"repository": map[string]any{
-			"issue": map[string]any{
-				"title": issue.title, "state": state(issue.closed),
-				"labels":                         map[string]any{"nodes": labels},
-				"blockedBy":                      map[string]any{"nodes": blockers},
-				"subIssuesSummary":               map[string]any{"total": issue.subIssues},
-				"closedByPullRequestsReferences": map[string]any{"nodes": closers[:min(1, len(closers))]},
-			},
-			"pullRequests": map[string]any{
-				"nodes":    pulls[start:end],
-				"pageInfo": map[string]any{"hasNextPage": end < len(pulls), "endCursor": strconv.Itoa(end)},
-			},
-		},
+		"viewer":     map[string]any{"login": "maintainer"},
+		"repository": map[string]any{"pullRequests": onePage(pulls, after)},
 	}})
 }
 

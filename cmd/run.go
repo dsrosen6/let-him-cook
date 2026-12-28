@@ -26,8 +26,8 @@ type Outside struct {
 
 func newRunCmd(outside Outside) *cobra.Command {
 	return &cobra.Command{
-		Use:   "run ISSUE",
-		Short: "Build an issue in the background and open a pull request for it",
+		Use:   "run [ISSUE]",
+		Short: "Build an issue in the background and open a pull request for it, or show what would be picked next",
 		Long: `Build an issue in the background and open a pull request for it.
 
 Run it in a clone of the repo. A session builds the issue in a workspace of its
@@ -35,13 +35,19 @@ own, which starts from the newest commit of the base branch on GitHub. Your clon
 isn't used. The settings are those of the approved copy, which cook apply updates.
 
 The terminal follows the run. Ctrl-C or closing the terminal ends only that.
-The issue needs no ready label and can be assigned to anyone.`,
-		Example: "  cook run 12",
-		Args:    cobra.ExactArgs(1),
+The issue needs no ready label and can be assigned to anyone.
+
+Without an issue, it shows which one would be picked next, and why every other ready
+issue is passed over. That starts nothing and changes nothing on GitHub.`,
+		Example: "  cook run 12\n  cook run",
+		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			number, err := numberOf(args[0], "cook run")
-			if err != nil {
-				return err
+			number := 0
+			if len(args) > 0 {
+				var err error
+				if number, err = numberOf(args[0], "cook run"); err != nil {
+					return err
+				}
 			}
 			repo, err := job.CurrentRepo(cmd.Context())
 			if err != nil {
@@ -51,8 +57,35 @@ The issue needs no ready label and can be assigned to anyone.`,
 			if err != nil {
 				return err
 			}
-			return r.ByHand(cmd.Context(), number, cmd.InOrStdin())
+			if len(args) > 0 {
+				return r.ByHand(cmd.Context(), number, cmd.InOrStdin())
+			}
+			choice, err := r.Pick(cmd.Context())
+			if err != nil {
+				return err
+			}
+			writeChoice(cmd.OutOrStdout(), repo, choice)
+			return nil
 		},
+	}
+}
+
+func writeChoice(out io.Writer, repo string, choice run.Choice) {
+	next := choice.Next
+	switch {
+	case next.Number > 0:
+		fmt.Fprintf(out, "Next in %s is %s: %s\nNothing was started. To start it now, run: cook run %d\n",
+			repo, next, job.Printable(next.Title), next.Number)
+	case len(choice.Skipped) > 0:
+		fmt.Fprintf(out, "Nothing in %s would be picked now.\n", repo)
+	default:
+		fmt.Fprintf(out, "Nothing in %s would be picked now, because no open issue has the ready label.\n", repo)
+	}
+	if len(choice.Skipped) > 0 {
+		fmt.Fprintln(out, "\nPassed over:")
+	}
+	for _, skipped := range choice.Skipped {
+		fmt.Fprintf(out, "  %d: %s\n     %s\n", skipped.Number, job.Printable(skipped.Title), job.Printable(skipped.Why))
 	}
 }
 

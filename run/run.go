@@ -29,6 +29,10 @@ type Tracker interface {
 	CanWrite(ctx context.Context, account string) (bool, error)
 	// Standing returns what decides whether an issue can be built now.
 	Standing(ctx context.Context, number int) (Standing, error)
+	// Marked returns the open issues with a label, in any order.
+	Marked(ctx context.Context, label string) ([]Marked, error)
+	// OwnPulls returns the open pull requests that the runner opened.
+	OwnPulls(ctx context.Context) ([]OwnPull, error)
 	Image(ctx context.Context, image Image) ([]byte, error)
 	// Fetch brings a branch into the clone and returns its newest commit.
 	Fetch(ctx context.Context, clone, branch string) (commit string, err error)

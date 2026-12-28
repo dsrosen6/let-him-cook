@@ -23,8 +23,8 @@ import (
 	"github.com/dsrosen6/let-him-cook/token"
 )
 
-// scheduledRun is cook run 12 the way that a start time will set it off. No command
-// does so yet.
+// scheduledRun is cook run 12 the way that a start time will set it off, and without
+// the number what a start does before any run. No command does so yet.
 func scheduledRun() int {
 	program, err := claude.Program()
 	if err != nil {
@@ -34,7 +34,7 @@ func scheduledRun() int {
 	if err != nil {
 		panic(err)
 	}
-	err = run.Runner{
+	r := run.Runner{
 		Home:      os.Getenv("HOME"),
 		Repo:      "owner/repo",
 		Claude:    program,
@@ -43,7 +43,15 @@ func scheduledRun() int {
 		Clock:     outside.Clock,
 		Out:       os.Stdout,
 		Scheduled: true,
-	}.Build(context.Background(), 12)
+	}
+	if len(os.Args) > 2 {
+		err = r.Build(context.Background(), 12)
+	} else {
+		var choice run.Choice
+		if choice, err = r.Pick(context.Background()); err == nil {
+			err = r.HandBack(context.Background(), choice)
+		}
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "cook:", err)
 		return 1

@@ -28,6 +28,8 @@ const (
 	gaveUpTag = hiddenTag + " gave up -->"
 	// blockedTag starts the one that names an issue to be built first.
 	blockedTag = hiddenTag + " blocked -->"
+	// editedTag starts the one that says who edited an issue after it was marked ready.
+	editedTag = hiddenTag + " edited -->"
 )
 
 // Ref names an issue.
@@ -174,22 +176,27 @@ func (r reader) part(ctx context.Context, ref Ref) (part, error) {
 // access to the job's repo, also when the text is in another repo.
 func (r reader) counts(ctx context.Context, t Text) (bool, error) {
 	for _, account := range append([]Account{t.Author}, t.Editors...) {
-		if !account.Person {
-			return false, nil
-		}
-		can, known := r.canWrite[account.Name]
-		if !known {
-			var err error
-			if can, err = r.CanWrite(ctx, account.Name); err != nil {
-				return false, fmt.Errorf("asking whether %s has write access: %w", account.Name, err)
-			}
-			r.canWrite[account.Name] = can
-		}
-		if !can {
-			return false, nil
+		if trusted, err := r.trusts(ctx, account); err != nil || !trusted {
+			return false, err
 		}
 	}
 	return true, nil
+}
+
+// trusts says whether an account is a person with write access to the job's repo.
+func (r reader) trusts(ctx context.Context, account Account) (bool, error) {
+	if !account.Person {
+		return false, nil
+	}
+	can, known := r.canWrite[account.Name]
+	if !known {
+		var err error
+		if can, err = r.CanWrite(ctx, account.Name); err != nil {
+			return false, fmt.Errorf("asking whether %s has write access: %w", account.Name, err)
+		}
+		r.canWrite[account.Name] = can
+	}
+	return can, nil
 }
 
 func (t Text) byRunner() bool   { return t.Author.Own && strings.HasPrefix(t.Body, hiddenTag) }

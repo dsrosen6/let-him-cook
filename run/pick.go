@@ -1,0 +1,254 @@
+package run
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/prompt"
+)
+
+// Marked is an open issue with the ready label, and what decides whether it is picked.
+type Marked struct {
+	Number int
+	// Standing names only a pull request that would close the issue. Those that the
+	// runner opened come from OwnPulls.
+	Standing
+	Assignees []string
+	ReadyBy   Account // who last added the label
+	ReadyAt   time.Time
+	Edits     []Edit // of the title and the body, in any order
+}
+
+// Edit is one change of a text.
+type Edit struct {
+	By Account
+	At time.Time
+}
+
+// OwnPull is an open pull request that the runner opened.
+type OwnPull struct {
+	Issue   int // that it was opened for
+	Address string
+}
+
+// Kind is what a run would do. The kinds are in the order in which work is picked.
+type Kind int
+
+const (
+	// FollowUp continues a pull request that the runner opened. Nothing looks for
+	// those yet.
+	FollowUp Kind = iota
+	// Build builds a ready issue.
+	Build
+)
+
+// Work is something that a run could take.
+type Work struct {
+	Kind   Kind
+	Number int
+	Title  string
+}
+
+func (w Work) String() string {
+	if w.Kind == FollowUp {
+		return fmt.Sprintf("pull request %d", w.Number)
+	}
+	return fmt.Sprintf("issue %d", w.Number)
+}
+
+// Choice is what would be picked next, and why nothing else is.
+type Choice struct {
+	Next    Work      // its number is 0 when there is nothing to pick
+	Skipped []Skipped // lowest number first
+}
+
+// Skipped is work that isn't picked.
+type Skipped struct {
+	Work
+	Why string // a sentence that ends with the smallest fix
+	// Edit is there when somebody without write access changed the issue after it was
+	// marked ready.
+	Edit *Edit
+}
+
+// candidates is all that a choice depends on.
+type candidates struct {
+	followUps []Work
+	issues    []Marked
+	building  map[int]bool    // issues that a run has
+	writers   map[string]bool // whether an account has write access
+	pulls     []OwnPull
+	mostPulls int // 0 when there is no limit
+	ready     string
+}
+
+// Pick chooses the next work. It only reads.
+func (r Runner) Pick(ctx context.Context) (Choice, error) {
+	repo, theJob, err := r.approved()
+	if err != nil {
+		return Choice{}, err
+	}
+	issues, err := r.Tracker.Marked(ctx, repo.Labels.Ready)
+	if err != nil {
+		return Choice{}, fmt.Errorf("reading the issues with the label %s: %w", repo.Labels.Ready, err)
+	}
+	c := candidates{
+		issues: issues, building: map[int]bool{}, writers: map[string]bool{},
+		mostPulls: theJob.MaxOpenPullRequests, ready: repo.Labels.Ready,
+	}
+	access := reader{r.Tracker, c.writers}
+	for _, issue := range issues {
+		if _, c.building[issue.Number], err = holderOf(r.Home, r.Repo, issue.Number); err != nil {
+			return Choice{}, fmt.Errorf("looking whether issue %d is being built: %w", issue.Number, err)
+		}
+		accounts := []Account{issue.ReadyBy}
+		for _, edit := range issue.laterEdits() {
+			accounts = append(accounts, edit.By)
+		}
+		for _, account := range accounts {
+			if _, err := access.trusts(ctx, account); err != nil {
+				return Choice{}, err
+			}
+		}
+	}
+	// Only now, because a run that just ended opened its pull request before that.
+	if c.pulls, err = r.Tracker.OwnPulls(ctx); err != nil {
+		return Choice{}, fmt.Errorf("reading the open pull requests: %w", err)
+	}
+	return c.choose(r.Repo), nil
+}
+
+func (c candidates) choose(repo string) Choice {
+	var choice Choice
+	order := slices.Clone(c.followUps)
+	for _, issue := range c.issues {
+		work := Work{Build, issue.Number, issue.Title}
+		if why, edit := c.objection(issue, repo); why != "" {
+			choice.Skipped = append(choice.Skipped, Skipped{work, why, edit})
+			continue
+		}
+		order = append(order, work)
+	}
+	slices.SortFunc(order, func(a, b Work) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Number, b.Number))
+	})
+	for _, work := range order {
+		why := ""
+		switch {
+		case work.Kind == Build && c.mostPulls > 0 && len(c.pulls) >= c.mostPulls:
+			why = fmt.Sprintf("The number of open pull requests that the runner opened is %d, and max_open_pull_requests is %d, so merge or close one.",
+				len(c.pulls), c.mostPulls)
+		case choice.Next.Number == 0:
+			choice.Next = work
+			continue
+		default:
+			why = fmt.Sprintf("It comes after %s, so wait, or start it now with: cook run %d", choice.Next, work.Number)
+		}
+		choice.Skipped = append(choice.Skipped, Skipped{Work: work, Why: why})
+	}
+	slices.SortFunc(choice.Skipped, func(a, b Skipped) int { return cmp.Compare(a.Number, b.Number) })
+	return choice
+}
+
+// objection says why an issue can't be picked whatever the others are, or nothing. The
+// edit is there when it is the reason.
+func (c candidates) objection(issue Marked, repo string) (why string, edit *Edit) {
+	if c.building[issue.Number] {
+		return fmt.Sprintf("A run has it already, so follow that with: cook status %d", issue.Number), nil
+	}
+	if !c.trusts(issue.ReadyBy) {
+		return fmt.Sprintf("The label %s was last added by %s, so take it off and add it again.", c.ready, outsider(issue.ReadyBy)), nil
+	}
+	for _, e := range issue.laterEdits() {
+		if !c.trusts(e.By) && (edit == nil || e.At.After(edit.At)) {
+			edit = &e
+		}
+	}
+	if edit != nil {
+		return fmt.Sprintf("Its title or text was edited after it was marked ready, by %s, so read it, then take the label %s off and add it again.",
+			outsider(edit.By), c.ready), edit
+	}
+	pull := issue.PullRequest
+	if i := slices.IndexFunc(c.pulls, func(p OwnPull) bool { return p.Issue == issue.Number }); pull == "" && i >= 0 {
+		pull = c.pulls[i].Address
+	}
+	switch {
+	case pull != "":
+		return "It already has an open pull request, so merge or close that first: " + pull, nil
+	case len(issue.BlockedBy) == 1:
+		return fmt.Sprintf("It is blocked by %s, which is still open, so finish and close that one first.", issue.blockers(repo)), nil
+	case len(issue.BlockedBy) > 1:
+		return fmt.Sprintf("It is blocked by %s, which are still open, so finish and close those first.", issue.blockers(repo)), nil
+	case issue.SubIssues > 0:
+		return fmt.Sprintf("It is split into sub-issues (%d), so mark those ready instead, or build it as a whole with: cook run %d",
+			issue.SubIssues, issue.Number), nil
+	case len(issue.Assignees) > 0:
+		return fmt.Sprintf("It is assigned to %s, so unassign it to have it built.", strings.Join(issue.Assignees, ", ")), nil
+	}
+	return "", nil
+}
+
+func (c candidates) trusts(a Account) bool { return a.Person && c.writers[a.Name] }
+
+// outsider names an account whose mark or edit doesn't count.
+func outsider(a Account) string {
+	switch {
+	case a.Name == "":
+		return "an account that GitHub doesn't name"
+	case !a.Person:
+		return "the bot " + a.Name
+	default:
+		return a.Name + ", who has no write access"
+	}
+}
+
+// laterEdits returns those that the ready mark doesn't cover. GitHub's times are in
+// whole seconds, so one in the same second may have come after the mark.
+func (m Marked) laterEdits() []Edit {
+	return slices.DeleteFunc(slices.Clone(m.Edits), func(e Edit) bool { return e.At.Before(m.ReadyAt) })
+}
+
+// HandBack has a person read each issue that somebody without write access edited after
+// it was marked ready: ready comes off, the waiting mark goes on, and a comment says
+// who and when. Only a start of the schedule does so.
+func (r Runner) HandBack(ctx context.Context, choice Choice) error {
+	repo, _, err := r.approved()
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for _, skipped := range choice.Skipped {
+		if skipped.Edit == nil {
+			continue
+		}
+		if err := r.handBack(ctx, skipped.Number, *skipped.Edit, repo.Labels); err != nil {
+			failed = append(failed, fmt.Errorf("handing issue %d back after an edit: %w", skipped.Number, err))
+		}
+	}
+	return errors.Join(failed...)
+}
+
+func (r Runner) handBack(ctx context.Context, number int, edit Edit, labels job.Labels) error {
+	by := "an account that GitHub doesn't name"
+	if edit.By.Name != "" {
+		by = prompt.Code(edit.By.Name)
+	}
+	// While ready is on, the next start tries again, and it would comment again.
+	if err := r.Tracker.RemoveLabel(ctx, number, labels.Ready); err != nil {
+		return err
+	}
+	ctx = context.WithoutCancel(ctx)
+	return errors.Join(
+		r.Tracker.AddLabel(ctx, number, labels.Waiting),
+		r.comment(ctx, number, editedTag, fmt.Sprintf("The title or text of this issue was edited after it was marked ready, "+
+			"by %s on %s. That account isn't a person with write access to this repo, so the issue isn't built.\n\n"+
+			"Read the issue as it is now. To accept it, add the %s label.",
+			by, edit.At.UTC().Format("2006-01-02 at 15:04 UTC"), prompt.Code(labels.Ready))),
+	)
+}
