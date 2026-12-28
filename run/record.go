@@ -50,6 +50,7 @@ type Record struct {
 	Said      string    `json:"said,omitzero"` // the error that it ended with
 	Next      string    `json:"next,omitzero"` // what a person can do
 	Link      string    `json:"link,omitzero"` // to the pull request
+	Reviewed  bool      `json:"reviewed"`      // the work in the pull request that it opened
 	// InProgress says that the issue may still have the in progress label from this
 	// run, and WasWaiting that the waiting mark has to go back on when that comes off.
 	InProgress bool `json:"in_progress"`
@@ -150,7 +151,13 @@ func records(home, repo string, want func(number int) bool) ([]Record, error) {
 // Runs returns the runs of an issue or pull request, oldest first. Only one that is
 // going has no End.
 func Runs(home, repo string, number int) ([]Record, error) {
-	all, err := records(home, repo, func(n int) bool { return n == number })
+	return runsOf(home, repo, func(n int) bool { return n == number })
+}
+
+// runsOf returns the runs that are wanted, oldest first. Only one that is going has no
+// End.
+func runsOf(home, repo string, want func(number int) bool) ([]Record, error) {
+	all, err := records(home, repo, want)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +165,7 @@ func Runs(home, repo string, number int) ([]Record, error) {
 		if all[i].End != "" {
 			continue
 		}
-		h, claimed, err := holderOf(home, repo, number)
+		h, claimed, err := holderOf(home, repo, all[i].Number)
 		if err != nil {
 			return nil, err
 		}

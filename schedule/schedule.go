@@ -82,6 +82,14 @@ func unitName(repo, jobName string) (string, error) {
 	return jobunit.JoinName(owner, name, jobName)
 }
 
+// prefixOf is what the names of all jobs of a repo start with in a unit's name, and
+// those of no other repo.
+func prefixOf(repo string) (string, error) {
+	owner, name, _ := strings.Cut(strings.ToLower(repo), "/")
+	ofRepo, err := jobunit.JoinName(owner, name)
+	return ofRepo + "-", err
+}
+
 // execPath writes the path of cook for ExecStart=, which then names the process cook
 // whatever its file is called.
 func execPath(program string) string {
@@ -91,18 +99,9 @@ func execPath(program string) string {
 // SetUp writes the timers of a repo's jobs, and removes those that the jobs no longer
 // have. A schedule that is off stays off, and one that is on follows the new times.
 func SetUp(ctx context.Context, home, repo string, jobs []job.Job, out io.Writer) error {
-	account, err := user.Current()
-	if err != nil {
-		return fmt.Errorf("looking for the name of this account: %w", err)
-	}
-	lingers, err := lingering(ctx, account.Uid)
-	if err != nil {
+	// First, because without lingering there may be no systemd to talk to.
+	if err := warnOfLingering(ctx, out); err != nil {
 		return err
-	}
-	if !lingers {
-		// First, because without it there may be no systemd to talk to.
-		fmt.Fprintf(out, "Lingering is off for this account, so nothing would start while nobody is logged in. "+
-			"Turn it on with: loginctl enable-linger %s\n", account.Username)
 	}
 	program, err := os.Executable()
 	if err != nil {
@@ -121,6 +120,11 @@ func SetUp(ctx context.Context, home, repo string, jobs []job.Job, out io.Writer
 		}
 		targets[j.Name] = targetOf(name)
 	}
+	unlock, err := lock(ctx, home, repo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	have, err := installed(home, repo)
 	if err != nil {
 		return err
@@ -128,7 +132,11 @@ func SetUp(ctx context.Context, home, repo string, jobs []job.Job, out io.Writer
 
 	var on []string
 	for _, target := range targets {
-		if _, found := have[target]; found && exec.CommandContext(ctx, "systemctl", "--user", "is-enabled", "--quiet", target).Run() == nil {
+		if _, found := have[target]; !found {
+			continue
+		}
+		// An error is no reason to stop, because without lingering systemd may be gone.
+		if enabled, err := isEnabled(ctx, target); err == nil && enabled {
 			on = append(on, target)
 		}
 	}
@@ -146,11 +154,11 @@ func SetUp(ctx context.Context, home, repo string, jobs []job.Job, out io.Writer
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(targets)) {
-		state := "off, so nothing starts by itself"
+		state := "off, so nothing starts by itself. Turn it on with: cook resume"
 		if slices.Contains(on, targets[name]) {
-			state = "on"
+			state = "on."
 		}
-		fmt.Fprintf(out, "The schedule of the job %s is %s.\n", name, state)
+		fmt.Fprintf(out, "The schedule of the job %s is %s\n", name, state)
 	}
 	return nil
 }
@@ -181,10 +189,7 @@ func replace(ctx context.Context, home string, have, want map[string]string) err
 			}
 		}
 	}
-	if said, err := exec.CommandContext(ctx, "systemctl", "--user", "daemon-reload").CombinedOutput(); err != nil {
-		return fmt.Errorf("systemctl --user daemon-reload: %w: %s", err, strings.TrimSpace(string(said)))
-	}
-	return nil
+	return manage(ctx, "daemon-reload")
 }
 
 // installed returns the units that a repo has, by file name.
@@ -197,14 +202,13 @@ func installed(home, repo string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	owner, name, _ := strings.Cut(strings.ToLower(repo), "/")
-	ofRepo, err := jobunit.JoinName(owner, name)
+	ofRepo, err := prefixOf(repo)
 	if err != nil {
 		return nil, err
 	}
 	for _, entry := range entries {
 		if !slices.ContainsFunc([]string{startPrefix, shiftPrefix, targetPrefix}, func(prefix string) bool {
-			return strings.HasPrefix(entry.Name(), prefix+ofRepo+"-")
+			return strings.HasPrefix(entry.Name(), prefix+ofRepo)
 		}) || !entry.Type().IsRegular() {
 			continue
 		}
@@ -215,6 +219,23 @@ func installed(home, repo string) (map[string]string, error) {
 		files[entry.Name()] = string(text)
 	}
 	return files, nil
+}
+
+// warnOfLingering says how to turn lingering on for this account, if it is off.
+func warnOfLingering(ctx context.Context, out io.Writer) error {
+	account, err := user.Current()
+	if err != nil {
+		return fmt.Errorf("looking for the name of this account: %w", err)
+	}
+	lingers, err := lingering(ctx, account.Uid)
+	if err != nil {
+		return err
+	}
+	if !lingers {
+		fmt.Fprintf(out, "Lingering is off for this account, so nothing would start while nobody is logged in. "+
+			"Turn it on with: loginctl enable-linger %s\n", account.Username)
+	}
+	return nil
 }
 
 // lingering says whether this account's own systemd runs while nobody is logged in.
@@ -234,9 +255,14 @@ func systemctl(ctx context.Context, verb string, units ...string) error {
 	if len(units) == 0 {
 		return nil
 	}
-	said, err := exec.CommandContext(ctx, "systemctl", append([]string{"--user", verb, "--now"}, units...)...).CombinedOutput()
+	return manage(ctx, append([]string{verb, "--now"}, units...)...)
+}
+
+// manage has the maintainer's own systemd do something.
+func manage(ctx context.Context, args ...string) error {
+	said, err := exec.CommandContext(ctx, "systemctl", append([]string{"--user"}, args...)...).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("systemctl --user %s: %w: %s", verb, err, strings.TrimSpace(string(said)))
+		return fmt.Errorf("systemctl --user %s: %w: %s", args[0], err, strings.TrimSpace(string(said)))
 	}
 	return nil
 }

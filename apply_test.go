@@ -309,7 +309,7 @@ func TestApplyKeepsTheCopyPerRepoForThisAccountOnly(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !entry.IsDir() {
+		if !entry.IsDir() && filepath.Ext(path) != ".lock" {
 			files++
 		}
 		info, err := entry.Info()

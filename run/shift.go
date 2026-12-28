@@ -153,12 +153,19 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 	if _, err := r.approvedJob(jobName); err != nil {
 		return last, true, err
 	}
+	if paused, err := r.paused(ctx, jobName); paused || err != nil {
+		return last, true, err
+	}
 	choice, err := r.Pick(ctx)
 	if err != nil {
 		return last, true, err
 	}
 	if err := r.HandBack(ctx, choice); err != nil {
 		fmt.Fprintln(r.Out, err) // those issues aren't picked, so the others go on
+	}
+	// Once more, because all of that takes a while.
+	if paused, err := r.paused(ctx, jobName); paused || err != nil {
+		return last, true, err
 	}
 	work := choice.Next
 	switch {

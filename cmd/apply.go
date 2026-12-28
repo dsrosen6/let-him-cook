@@ -18,7 +18,7 @@ server. Scheduled work follows only the approved copy, so a change to the files
 does nothing until it is applied.
 
 It also writes the start times of the schedule as timers of your own systemd. A
-schedule that is off stays off.`,
+schedule that is off stays off until cook resume.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			home, err := os.UserHomeDir()

@@ -343,6 +343,7 @@ func TestRunIsCancelled(t *testing.T) {
 			var out string
 			var err error
 			if tt.scheduled {
+				r.mustResume()
 				out = r.shift(tt.claude)
 			} else {
 				out, err = r.run(tt.claude, "12")
