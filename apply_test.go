@@ -150,6 +150,9 @@ func inTerminal(t *testing.T, cmd *exec.Cmd, answer func(code string) string) (s
 // pause in what is typed is a moment in which nothing is.
 const pause = "\x00"
 
+// hangUp in place of an answer closes the terminal.
+const hangUp = "\x00hang up"
+
 // converse runs a command with a new terminal as its own. Each time it prints
 // something, next gets all that came since the last answer, and returns what to
 // type, if anything.
@@ -197,6 +200,10 @@ func converse(t *testing.T, cmd *exec.Cmd, next func(said string) string) (strin
 		said.Write(buffer[:n])
 		if answer := next(said.String()[answered:]); answer != "" {
 			answered = said.Len()
+			if answer == hangUp {
+				keyboard.Close()
+				return said.String(), cmd.Wait()
+			}
 			for part := range strings.SplitSeq(answer, pause) {
 				if _, err := keyboard.WriteString(part); err != nil {
 					t.Fatal(err)

@@ -300,6 +300,7 @@ test -e "$STANDIN_SERVER/flaked" || { touch "$STANDIN_SERVER/flaked"; exit 1; }`
 	run := func(want ...string) {
 		t.Helper()
 		minute++
+		r.hub.closePulls()
 		r.setClock(startOfTests.Add(time.Duration(minute) * time.Minute))
 		r.mustRun("leaves good", "12")
 		r.wantOrder(append(want, "session, turn 1", "fast on build 1", "review of build 1")...)
@@ -316,7 +317,7 @@ test -e "$STANDIN_SERVER/flaked" || { touch "$STANDIN_SERVER/flaked"; exit 1; }`
 func TestRunEndsChecksThatHang(t *testing.T) {
 	t.Parallel()
 	for _, interrupt := range []bool{false, true} {
-		t.Run(fmt.Sprintf("Ctrl-C %v", interrupt), func(t *testing.T) {
+		t.Run(fmt.Sprintf("interrupted %v", interrupt), func(t *testing.T) {
 			t.Parallel()
 			r := newChecked(t, []string{fast}, nil)
 			cmd := r.start("leaves hang, good", "12")
@@ -329,9 +330,7 @@ func TestRunEndsChecksThatHang(t *testing.T) {
 			ended := make(chan error, 1)
 			go func() { ended <- cmd.Wait() }()
 			if interrupt {
-				if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
-					t.Fatal(err)
-				}
+				r.signal(12, syscall.SIGTERM)
 				if err := <-ended; err == nil {
 					t.Error("cook run succeeded")
 				}
@@ -365,6 +364,7 @@ func TestRunWithoutChecksSaysSo(t *testing.T) {
 	r.wantOrder("review of build it")
 
 	r.setChecks(nil, []string{full})
+	r.hub.closePulls()
 	r.setClock(startOfTests.Add(time.Hour))
 	if out := r.mustRun("builds", "12"); strings.Contains(out, "No checks ran") {
 		t.Errorf("full_checks ran, and cook says that none did:\n%s", out)
@@ -382,6 +382,7 @@ func TestOnlyTheApprovedCopyChoosesTheChecks(t *testing.T) {
 	r.wantOrder("fast on base is good", "session, turn 1", "fast on build 1", "session, turn 2", "fast on build 2", "review of build 2")
 
 	// A session turns them off in its commits, in its folder and at home.
+	r.hub.closePulls()
 	r.setClock(startOfTests.Add(time.Hour))
 	out, err := r.run("turns the checks off", "12")
 	if err == nil {

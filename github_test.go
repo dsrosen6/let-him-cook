@@ -56,6 +56,7 @@ type fakeIssue struct {
 	fakeText
 	renamedBy []string
 	parent    string // such as owner/repo#3
+	subIssues int
 	closed    bool
 	labels    []string
 	blockedBy []int
@@ -80,6 +81,9 @@ type fakePull struct {
 	Address string `json:"html_url"`
 	Draft   bool   `json:"draft"`
 	labels  []string
+	closed  bool
+	by      string // the maintainer unless it says otherwise
+	fork    bool   // its branch is in another repo
 }
 
 // gitHubAt returns the addresses of a fake GitHub.

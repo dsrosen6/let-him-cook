@@ -347,7 +347,7 @@ func TestFindingsCannotActOnGitHub(t *testing.T) {
 func TestReviewThatHangsOrIsInterrupted(t *testing.T) {
 	t.Parallel()
 	for _, interrupt := range []bool{false, true} {
-		t.Run(fmt.Sprintf("Ctrl-C %v", interrupt), func(t *testing.T) {
+		t.Run(fmt.Sprintf("interrupted %v", interrupt), func(t *testing.T) {
 			t.Parallel()
 			r := newReviewed(t, 1, "hangs")
 			cmd := r.start("leaves good", "12")
@@ -358,9 +358,7 @@ func TestReviewThatHangsOrIsInterrupted(t *testing.T) {
 			}
 			r.waitFor("hanging")
 			if interrupt {
-				if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
-					t.Fatal(err)
-				}
+				r.signal(12, syscall.SIGTERM)
 				if err := cmd.Wait(); err == nil {
 					t.Error("cook run succeeded")
 				}

@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -118,7 +119,7 @@ func (c checks) on(ctx context.Context, what, commit string, commands []string) 
 	// One part more than any run's own name has.
 	space.Run += "-checks"
 	space.Start = commit
-	fmt.Fprintf(c.runner.Out, "Checking %s, for %s at most.\n", what, c.limit)
+	c.runner.step("Checking %s, for %s at most.", what, c.limit)
 	defer func() {
 		if deleteErr := space.Delete(context.WithoutCancel(ctx)); deleteErr != nil {
 			err = errors.Join(err, fmt.Errorf("deleting the workspace of the checks: %w", deleteErr))
@@ -133,7 +134,8 @@ func (c checks) on(ctx context.Context, what, commit string, commands []string) 
 	defer cancel()
 	for _, command := range commands {
 		var out tail
-		exit, err := space.Check(limited, []string{"sh", "-c", command}, &out)
+		fmt.Fprintf(c.runner.kept, "$ %s\n", command)
+		exit, err := space.Check(limited, []string{"sh", "-c", command}, io.MultiWriter(&out, c.runner.kept))
 		switch {
 		case err == nil && exit == 0:
 		case err == nil:
@@ -206,7 +208,7 @@ func (c checks) repair(ctx context.Context, b built, failed *failure, commands [
 		if try > repairs {
 			return b, neverPassed(*failed)
 		}
-		fmt.Fprintf(c.runner.Out, "The check %q %s. The session gets try %d of %d to repair it.\n",
+		c.runner.step("The check %q %s. The session gets try %d of %d to repair it.",
 			job.Printable(failed.command), failed.how, try, repairs)
 		next, err := reviews.build(ctx, c.repairTask(*failed))
 		if errors.Is(err, workspace.ErrNotStarted) {

@@ -47,6 +47,10 @@ func (t tracker) Comment(context.Context, int, string) error { return nil }
 
 func (t tracker) State(context.Context, int) (run.State, error) { return run.State{Open: true}, nil }
 
+func (t tracker) Standing(context.Context, int) (run.Standing, error) {
+	return run.Standing{State: run.State{Open: true}}, nil
+}
+
 func (t tracker) AddLabel(context.Context, int, string) error { return nil }
 
 func (t tracker) RemoveLabel(context.Context, int, string) error { return nil }

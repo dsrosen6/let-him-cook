@@ -158,7 +158,7 @@ func (r *reviews) rounds(ctx context.Context, b built) (built, error) {
 	}
 	mustFix := func(f finding) bool { return f.Severity == MustFix }
 	for round := 1; round <= r.job.FixRounds && !r.missing && slices.ContainsFunc(r.open, mustFix); round++ {
-		fmt.Fprintf(out, "Fix round %d of %d.\n", round, r.job.FixRounds)
+		r.checks.runner.step("Fix round %d of %d.", round, r.job.FixRounds)
 		next, err := r.build(ctx, task{message: prompt.FixRound(r.listed())})
 		same := false
 		if err == nil {
@@ -267,9 +267,10 @@ func (r *reviews) review(ctx context.Context, b built, passed []string) error {
 		Message:   r.message(jobunit.Inside(space.Run), answer),
 		Files:     r.request.files,
 		USD:       r.job.SessionUSD,
+		Log:       runner.kept,
 	}
 	for try := 1; try <= 2; try++ {
-		fmt.Fprintln(runner.Out, "Having the work reviewed.")
+		runner.step("Having the work reviewed.")
 		review, failed, err := r.ask(ctx, s)
 		if err != nil {
 			return err

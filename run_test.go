@@ -22,7 +22,8 @@ const madeUpToken = "sk-ant-oat01-made-up_token"
 // runnable is a clone whose job files are approved, with issue 12 on a fake GitHub.
 type runnable struct {
 	clone
-	hub *fakeGitHub
+	hub    *fakeGitHub
+	answer string // to what cook run asks
 }
 
 func newRunnable(t *testing.T) runnable {
@@ -31,10 +32,11 @@ func newRunnable(t *testing.T) runnable {
 	c.link("env", "sh")
 	c.installUnits()
 	c.mustApply()
-	r := runnable{c, newGitHub(t, c.dir)}
+	r := runnable{clone: c, hub: newGitHub(t, c.dir)}
 	r.env = append(r.env, "STANDIN_GITHUB="+r.hub.url)
 	r.putGitHubToken()
 	r.hub.addIssue(12, "Export the list", "As CSV, please.")
+	t.Cleanup(r.endAll)
 	return r
 }
 
@@ -76,6 +78,7 @@ func (r runnable) start(claude string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(r.t.Context(), filepath.Join(r.madeUpServer.dir, "bin", "cook"), append([]string{"run"}, args...)...)
 	cmd.Dir = r.dir
 	cmd.Env = append(slices.Clone(r.env), "STANDIN_CLAUDE="+claude)
+	cmd.Stdin = strings.NewReader(r.answer)
 	return cmd
 }
 
@@ -340,6 +343,7 @@ func TestSessionGetsTheBuildersPrompt(t *testing.T) {
 	r.write("repo.toml", strings.NewReplacer(`["git log -1"]`, "[]", "full_checks = []", `full_checks = ["echo a", "echo b"]`).Replace(repoToml))
 	r.commit()
 	r.mustApply()
+	r.hub.closePulls()
 	r.setClock(startOfTests.Add(time.Hour))
 	r.mustRun("builds", "12")
 	prompt = option("--append-system-prompt")
@@ -373,6 +377,7 @@ func TestNewClaudeCodeIsTriedInAStandInSession(t *testing.T) {
 	} {
 		r.setClock(startOfTests.Add(time.Duration(hour) * time.Hour))
 		hour++
+		r.hub.closePulls()
 		before := len(r.hub.openPulls())
 		out, err := runWith(tt.version, tt.standIn)
 		if got := r.left("claude.sessions"); got != tt.sessions {
@@ -440,11 +445,7 @@ func TestRunEndsASessionThatHangs(t *testing.T) {
 			}
 			r.setClock(startOfTests.Add(4 * time.Hour))
 		}, "it took longer than 2h0m0s, the time in session_limit"},
-		{"at Ctrl-C", func(r runnable, cmd *exec.Cmd, _ <-chan error) {
-			if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
-				r.t.Fatal(err)
-			}
-		}, "the session was interrupted"},
+		{"at a shutdown", func(r runnable, _ *exec.Cmd, _ <-chan error) { r.signal(12, syscall.SIGTERM) }, "the session was interrupted"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -27,6 +27,8 @@ type Tracker interface {
 	Issue(ctx context.Context, ref Ref) (Issue, error)
 	// CanWrite says whether an account has write access to the repo.
 	CanWrite(ctx context.Context, account string) (bool, error)
+	// Standing returns what decides whether an issue can be built now.
+	Standing(ctx context.Context, number int) (Standing, error)
 	Image(ctx context.Context, image Image) ([]byte, error)
 	// Fetch brings a branch into the clone and returns its newest commit.
 	Fetch(ctx context.Context, clone, branch string) (commit string, err error)
@@ -88,6 +90,8 @@ type Session struct {
 	// StandIn makes it a stand-in session, which ignores the message, makes a
 	// commit and answers that it built something.
 	StandIn bool
+	// Log gets all that the session prints.
+	Log io.Writer
 }
 
 // Outcome is how a session says that it ended.
@@ -151,18 +155,33 @@ type Runner struct {
 	// Scheduled says that a start time set the run off. Such a run needs the ready
 	// mark, so taking it off cancels the run.
 	Scheduled bool
+
+	kept *keeping // of the run that is going
 }
 
 // Build has a session build an issue, pushes the work as a new branch and opens
-// a pull request for it.
+// a pull request for it. It does all of that in this process.
 func (r Runner) Build(ctx context.Context, number int) error {
-	repo, theJob, err := r.approved()
+	repo, _, err := r.approved()
 	if err != nil {
 		return err
 	}
-	// The time keeps apart the runs of one issue, and the branches that they push.
-	id := fmt.Sprintf("%d-%s", number, r.Clock.Now().UTC().Format(runTime))
-	folder := filepath.Join(runsFolder(r.Home, r.Repo), id)
+	claim, err := takeClaim(r.Home, r.Repo, number)
+	if err != nil {
+		return fmt.Errorf("claiming issue %d: %w", number, err)
+	}
+	defer claim.Close()
+	r.correctLabels(ctx, repo.Labels, number)
+	record, err := r.newRun(number, "")
+	if err != nil {
+		return fmt.Errorf("making the record of the run: %w", err)
+	}
+	return r.CarryOut(ctx, record.Run, claim)
+}
+
+// build is the run with this name, once the issue is claimed and marked.
+func (r Runner) build(ctx context.Context, number int, id string, repo job.Repo, theJob job.Job) error {
+	folder := runFolder(r.Home, r.Repo, id)
 	programs := filepath.Join(folder, "programs")
 	if err := jobunit.KeepPrograms(programs, r.Claude); err != nil {
 		return fmt.Errorf("putting the programs into the run's own folder: %w", err)
@@ -207,11 +226,13 @@ func (r Runner) Build(ctx context.Context, number int) error {
 		Model:     theJob.Build,
 		Prompt:    prompt.Builder(repo, theJob),
 		USD:       theJob.SessionUSD,
+		Log:       r.kept,
 	}}
 	reviews := &reviews{checks: checks, builder: builder, request: request, job: theJob}
 	var b built
 	err = r.standIn(ctx, builder.session)
 	if err == nil {
+		r.step("Having a session build it.")
 		b, err = builder.build(ctx, task{message: request.message(jobunit.Inside(space.Run), repo.Base)})
 	}
 	if err == nil {
@@ -227,6 +248,7 @@ func (r Runner) Build(ctx context.Context, number int) error {
 		if len(repo.Checks)+len(repo.FullChecks) == 0 {
 			fmt.Fprintln(r.Out, noChecks)
 		}
+		r.step("Publishing the work.")
 		err = r.publish(ctx, reviews, built{answer, work}, maintainer, "let-him-cook/"+id)
 	}
 	err = r.handOver(ctx, number, repo.Labels, work != (workspace.Work{}), err)
@@ -310,6 +332,7 @@ func (r Runner) session(ctx context.Context, limit time.Duration, s Session) (an
 // timed waits for a session, for no longer than the limit, and says why it failed.
 func (r Runner) timed(ctx context.Context, limit time.Duration, s Session, work func(context.Context) error) error {
 	fmt.Fprintf(r.Out, "Starting a session, for %s at most.\n", limit)
+	fmt.Fprintf(r.kept, "It is told:\n%s\n\nWhat it prints:\n", s.Message)
 	tooLong := fmt.Errorf("it took longer than %s, %w", limit, errTime)
 	if s.StandIn {
 		tooLong = fmt.Errorf("it took longer than %s", limit)
@@ -404,13 +427,16 @@ func (r Runner) publish(ctx context.Context, reviews *reviews, b built, maintain
 	}); err != nil {
 		return fmt.Errorf("pushing the branch %s, so no pull request was opened: %w", p.Head, err)
 	}
+	// Once GitHub has the request, nobody could tell whether it was carried out. And
+	// after it, an end would leave the issue ready to be built again.
+	ctx = context.WithoutCancel(ctx)
 	opened, err := r.Tracker.OpenPullRequest(ctx, p)
 	if err != nil {
 		return fmt.Errorf("opening a pull request for the branch %s, which is pushed: %w", p.Head, err)
 	}
 	fmt.Fprintf(r.Out, "Opened %s\n", job.Printable(opened.Address))
-	// Ctrl-C now would leave the issue ready to be built again.
-	ctx = context.WithoutCancel(ctx)
+	r.kept.Link = opened.Address
+	r.save()
 	if err := errors.Join(
 		os.WriteFile(filepath.Join(space.Folder, published), nil, 0o600),
 		r.Tracker.AddLabel(ctx, opened.Number, repo.Labels.Waiting),

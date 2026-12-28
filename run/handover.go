@@ -98,9 +98,15 @@ func (r Runner) look(ctx context.Context, number int, labels job.Labels) error {
 	case err != nil:
 		return fmt.Errorf("looking whether issue %d is still to be built: %w", number, err)
 	case !state.Open:
-		return fmt.Errorf("the run was cancelled, because issue %d was closed", number)
+		return cancelledError{fmt.Errorf("the run was cancelled, because issue %d was closed", number)}
 	case r.Scheduled && !hasLabel(state, labels.Ready):
-		return fmt.Errorf("the run was cancelled, because the label %s was taken off issue %d", labels.Ready, number)
+		return cancelledError{fmt.Errorf("the run was cancelled, because the label %s was taken off issue %d", labels.Ready, number)}
+	case !hasLabel(state, labels.InProgress):
+		r.kept.InProgress = true
+		r.save()
+		if err := r.Tracker.AddLabel(ctx, number, labels.InProgress); err != nil {
+			fmt.Fprintf(r.Out, "Issue %d doesn't show that it is being built: %v\n", number, err)
+		}
 	}
 	return nil
 }
@@ -131,6 +137,7 @@ func (r Runner) handOver(ctx context.Context, number int, labels job.Labels, kep
 	if e.blockedBy != 0 {
 		switch blockErr := r.Tracker.AddBlocker(ctx, number, e.blockedBy); {
 		case blockErr == nil:
+			r.settled(fmt.Sprintf("Finish and close issue %d, then run: cook run %d", e.blockedBy, number))
 			return errors.Join(err, r.saidBlocked(ctx, number, e.blockedBy, labels))
 		case !errors.Is(blockErr, ErrCannotBlock):
 			return errors.Join(err, fmt.Errorf("marking issue %d as blocked by %d: %w", number, e.blockedBy, blockErr))
@@ -142,6 +149,7 @@ func (r Runner) handOver(ctx context.Context, number int, labels job.Labels, kep
 		}
 	}
 
+	r.settled(fmt.Sprintf("%s add the %s label, or run: cook run %d", e.next, labels.Ready, number))
 	text := e.why
 	if kept {
 		text += "\n\nThe work so far is kept on the server, where `cook unfinished` lists it."

@@ -1,0 +1,432 @@
+package run
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/dsrosen6/let-him-cook/job"
+	"golang.org/x/sys/unix"
+)
+
+// Standing is what decides whether an issue can be built now.
+type Standing struct {
+	State
+	Title       string
+	BlockedBy   []Ref  // only open ones
+	SubIssues   int    // open or closed
+	PullRequest string // the address of an open one that would close it, or that the runner opened for it
+}
+
+const (
+	// stopSignal has a run end as cook stop means it. The others that end it, such as
+	// that of a shutdown, say nothing about the issue.
+	stopSignal = unix.SIGUSR1
+
+	// lookAgain is how often a file or a claim is looked at while waiting.
+	lookAgain = 100 * time.Millisecond
+)
+
+// errStopped is the cause of a context that ended with cook stop.
+var errStopped = errors.New("the run was stopped with cook stop")
+
+// cancelledError is the error of a run that a person cancelled through the issue.
+type cancelledError struct{ error }
+
+// ByHand starts a run for an issue in the background and follows it, until it ends or
+// ctx does. The run ignores the ready mark and who the issue is assigned to. The
+// person is asked, through in, about an issue that is blocked or split.
+func (r Runner) ByHand(ctx context.Context, number int, in io.Reader) error {
+	repo, _, err := r.approved()
+	if err != nil {
+		return err
+	}
+	claim, err := takeClaim(r.Home, r.Repo, number)
+	if errors.Is(err, errClaimed) {
+		return fmt.Errorf("issue %d is being built already\nSee where it is with: cook status %d\nEnd it with: cook stop %d", number, number, number)
+	}
+	if err != nil {
+		return fmt.Errorf("claiming issue %d: %w", number, err)
+	}
+	defer claim.Close()
+	r.correctLabels(ctx, repo.Labels, number)
+	standing, err := r.Tracker.Standing(ctx, number)
+	if err != nil {
+		return fmt.Errorf("reading issue %d: %w", number, err)
+	}
+	switch {
+	case !standing.Open:
+		return fmt.Errorf("issue %d is closed; reopen it to have it built", number)
+	case standing.PullRequest != "":
+		return fmt.Errorf("issue %d already has an open pull request; merge or close it first: %s", number, job.Printable(standing.PullRequest))
+	}
+	if why := standing.doubts(number, r.Repo); why != "" {
+		if err := confirm(ctx, in, r.Out, why+"\nBuild it anyway? [y/N] "); err != nil {
+			return err
+		}
+	}
+
+	record, err := r.newRun(number, standing.Title)
+	if err != nil {
+		return fmt.Errorf("making the record of the run: %w", err)
+	}
+	ended, err := r.background(claim, record.Run)
+	if err != nil {
+		record.End, record.Ended, record.Said = EndFailed, r.Clock.Now().UTC(), "it couldn't be started: "+err.Error()
+		return errors.Join(fmt.Errorf("starting the run in the background: %w", err), record.save(r.Home, r.Repo))
+	}
+	claim.Close() // the run has it now
+	fmt.Fprintf(r.Out, "The run goes on in the background, also after Ctrl-C or when this terminal is closed.\n"+
+		"  cook status %d   shows where it is\n  cook stop %d     ends it\n\n", number, number)
+	if err := r.follow(ctx, record.Run, ended); err != nil {
+		if ctx.Err() == nil {
+			return fmt.Errorf("following the run, which goes on: %w", err)
+		}
+		fmt.Fprintf(r.Out, "\nThe run of issue %d goes on in the background. See where it is with: cook status %d\n", number, number)
+		return nil
+	}
+
+	if record, err = readRecord(r.Home, r.Repo, record.Run); err != nil {
+		return err
+	}
+	if record.End == "" {
+		record.killed()
+		return fmt.Errorf("%s\nIts log may say more: cook logs %d", record.Said, number)
+	}
+	if record.Said != "" {
+		return errors.New(record.Said)
+	}
+	return nil
+}
+
+// doubts says why a person has to confirm that an issue is to be built, or nothing.
+func (s Standing) doubts(number int, repo string) string {
+	var why []string
+	if len(s.BlockedBy) > 0 {
+		var names []string
+		for _, ref := range s.BlockedBy {
+			name := ref.String()
+			if strings.EqualFold(ref.Repo, repo) {
+				name = fmt.Sprintf("#%d", ref.Number)
+			}
+			names = append(names, name)
+		}
+		why = append(why, fmt.Sprintf("Issue %d is blocked by %s, which is still open.", number, strings.Join(names, ", ")))
+		if len(names) > 1 {
+			why[0] = fmt.Sprintf("Issue %d is blocked by %s, which are still open.", number, strings.Join(names, ", "))
+		}
+	}
+	if s.SubIssues > 0 {
+		why = append(why, fmt.Sprintf("Issue %d is split into sub-issues (%d), so it may be too big for one run.", number, s.SubIssues))
+	}
+	return strings.Join(why, "\n")
+}
+
+// confirm returns nil after a yes.
+func confirm(ctx context.Context, in io.Reader, out io.Writer, question string) error {
+	fmt.Fprint(out, question)
+	said := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(in).ReadString('\n') // without an answer it is empty
+		said <- strings.ToLower(strings.TrimSpace(line))
+	}()
+	select {
+	case answer := <-said:
+		if answer == "y" || answer == "yes" {
+			return nil
+		}
+	case <-ctx.Done():
+	}
+	fmt.Fprintln(out)
+	return errors.New("nothing was started")
+}
+
+// background starts cook again as a process that carries out the run. Its session of
+// its own is what keeps Ctrl-C and the end of the terminal away from it. The channel
+// is closed once it ended.
+func (r Runner) background(claim *Claim, run string) (ended <-chan struct{}, err error) {
+	if err := claim.hold(holder{Run: run}); err != nil {
+		return nil, err
+	}
+	// Its own output is only that of a crash.
+	log, err := os.OpenFile(LogPath(r.Home, r.Repo, run), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer log.Close()
+	cmd := exec.Command("/proc/self/exe", "carry-out", r.Repo, run)
+	cmd.Args[0] = "cook"
+	cmd.Dir = r.Home // the clone may be deleted
+	cmd.Stdout, cmd.Stderr = log, log
+	cmd.ExtraFiles = []*os.File{claim.file}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	over := make(chan struct{})
+	go func() {
+		defer close(over)
+		_ = cmd.Wait() // the record says how it ended
+	}()
+	return over, nil
+}
+
+// follow copies what a run says until it ended.
+func (r Runner) follow(ctx context.Context, run string, ended <-chan struct{}) error {
+	progress, err := os.Open(progressPath(r.Home, r.Repo, run))
+	if err != nil {
+		return err
+	}
+	defer progress.Close()
+	for over := false; ; {
+		if _, err := io.Copy(r.Out, progress); err != nil {
+			return err
+		}
+		if over {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ended:
+			over = true // and once more, for the last lines
+		case <-time.After(lookAgain):
+		}
+	}
+}
+
+// CarryOut carries out a run that ByHand started. How it ended is in its record.
+func (r Runner) CarryOut(ctx context.Context, run string, claim *Claim) error {
+	defer claim.Close()
+	kept, err := r.keep(run)
+	if err != nil {
+		return fmt.Errorf("opening the log of the run %s: %w", run, err)
+	}
+	defer kept.close()
+	r.kept = kept
+	r.Out = io.MultiWriter(r.Out, kept.progress, kept.log)
+
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	stopped := make(chan os.Signal, 1)
+	signal.Notify(stopped, stopSignal)
+	defer signal.Stop(stopped)
+	go func() {
+		select {
+		case <-stopped:
+			stop(errStopped)
+		case <-ctx.Done():
+		}
+	}()
+	if err := claim.hold(holder{Run: run, PID: os.Getpid()}); err != nil {
+		return fmt.Errorf("noting which process carries out the run: %w", err)
+	}
+
+	repo, theJob, err := r.approved()
+	if err != nil {
+		return r.finish(context.WithoutCancel(ctx), repo.Labels, err) // without labels it can't be handed over
+	}
+	err = r.mark(ctx, repo.Labels)
+	if err == nil {
+		err = r.build(ctx, kept.Number, run, repo, theJob)
+	}
+	return r.finish(ctx, repo.Labels, err)
+}
+
+// mark shows on the issue that a run has it. It no longer waits for a person then.
+// The labels only show that, so a run goes on without them.
+func (r Runner) mark(ctx context.Context, labels job.Labels) error {
+	number := r.kept.Number
+	standing, err := r.Tracker.Standing(ctx, number)
+	if err != nil {
+		return fmt.Errorf("reading issue %d: %w", number, err)
+	}
+	r.kept.Title, r.kept.WasWaiting = standing.Title, hasLabel(standing.State, labels.Waiting)
+	r.kept.InProgress = true // before it is, in case the run is killed
+	r.save()
+	if r.kept.WasWaiting {
+		err = r.Tracker.RemoveLabel(ctx, number, labels.Waiting)
+	}
+	if !hasLabel(standing.State, labels.InProgress) {
+		err = errors.Join(err, r.Tracker.AddLabel(ctx, number, labels.InProgress))
+	}
+	if err != nil {
+		fmt.Fprintf(r.Out, "Issue %d doesn't show that it is being built: %v\n", number, err)
+	}
+	return nil
+}
+
+// unmark takes off what mark put on. If that fails, the record says so, and the next
+// run or cook stop tries again.
+func (r Runner) unmark(ctx context.Context, record *Record, labels job.Labels) {
+	err := r.Tracker.RemoveLabel(ctx, record.Number, labels.InProgress)
+	if err == nil && record.WasWaiting {
+		err = r.Tracker.AddLabel(ctx, record.Number, labels.Waiting)
+	}
+	if err != nil {
+		fmt.Fprintf(r.Out, "The labels of issue %d are still those of a run that is going. The next cook run or cook stop corrects that: %v\n", record.Number, err)
+		return
+	}
+	record.InProgress, record.WasWaiting = false, false
+}
+
+// correctLabels takes the in progress label off issues whose run was killed, or
+// couldn't reach GitHub at its end. The caller has the claim on the issue mine.
+func (r Runner) correctLabels(ctx context.Context, labels job.Labels, mine int) {
+	all, err := records(r.Home, r.Repo, func(int) bool { return true })
+	if err != nil {
+		fmt.Fprintf(r.Out, "The labels of earlier runs couldn't be checked: %v\n", err)
+		return
+	}
+	for _, record := range all {
+		if record.InProgress {
+			r.correctLabel(ctx, record.Run, record.Number, labels, mine)
+		}
+	}
+}
+
+func (r Runner) correctLabel(ctx context.Context, run string, number int, labels job.Labels, mine int) {
+	if number != mine {
+		claim, err := takeClaim(r.Home, r.Repo, number)
+		if err != nil {
+			return // it is going, or else the next one tries again
+		}
+		defer claim.Close()
+	}
+	// Only now nobody else changes it.
+	record, err := readRecord(r.Home, r.Repo, run)
+	if err != nil || !record.InProgress {
+		return
+	}
+	if r.unmark(ctx, &record, labels); record.End == "" {
+		record.killed()
+	}
+	if err := record.save(r.Home, r.Repo); err != nil {
+		fmt.Fprintf(r.Out, "The record of the run %s couldn't be written: %v\n", run, err)
+	}
+}
+
+// finish hands the issue to a person if the run was stopped, takes the in progress
+// label off, and writes down how the run ended.
+func (r Runner) finish(ctx context.Context, labels job.Labels, err error) error {
+	k := r.kept
+	open := context.WithoutCancel(ctx)
+	_, cancelled := errors.AsType[cancelledError](err)
+	stopped := context.Cause(ctx) == errStopped && k.Link == "" && !k.handed && !cancelled
+	if stopped {
+		fmt.Fprintf(k.log, "The run was stopped at: %v\n", err)
+		err = r.stopped(open, labels)
+		_, cancelled = errors.AsType[cancelledError](err)
+	}
+	again := fmt.Sprintf("start it again with: cook run %d", k.Number)
+	switch {
+	case k.Link != "":
+		k.End, k.Next = EndOpened, "Read the pull request, then merge or close it."
+	case cancelled:
+		k.End, k.Next = EndCancelled, fmt.Sprintf("To have it built after all, reopen the issue if it is closed, then run: cook run %d", k.Number)
+	case stopped:
+		k.End = EndStopped
+		if k.Next == "" { // the issue couldn't be told
+			k.Next = "Take the ready label off the issue, or " + again
+		}
+	case k.handed:
+		k.End = EndHandedOver
+	case ctx.Err() != nil:
+		k.End, k.Next = EndInterrupted, "The issue is as it was. To have it built, "+again
+	default:
+		k.End, k.Next = EndFailed, "The issue is as it was. Once the cause is fixed, "+again
+	}
+	if k.InProgress {
+		k.WasWaiting = k.WasWaiting && k.Link == ""
+		r.unmark(open, &k.Record, labels)
+	}
+	k.Ended = r.Clock.Now().UTC()
+	if err != nil {
+		k.Said = err.Error()
+		fmt.Fprintln(k.log, k.Said)
+	}
+	r.save()
+	return err
+}
+
+// stopped hands the issue of a stopped run to a person.
+func (r Runner) stopped(ctx context.Context, labels job.Labels) error {
+	made, err := bundles(runFolder(r.Home, r.Repo, r.kept.Run))
+	stop := errStopped
+	if len(made) > 0 {
+		stop = fmt.Errorf("%w; the work so far is kept, and cook unfinished lists it", errStopped)
+	}
+	return errors.Join(r.handOver(ctx, r.kept.Number, labels, len(made) > 0, ending{
+		err:  stop,
+		tag:  gaveUpTag,
+		why:  "No pull request was opened, because this run was stopped by hand.",
+		next: buildAgain,
+	}), err)
+}
+
+// Stop ends the run of an issue or pull request, waits until it handed the work to a
+// person, and returns its record. Without a run that is going, found is false.
+func Stop(ctx context.Context, home, repo string, number int, out io.Writer) (record Record, found bool, err error) {
+	has, claimed, err := holderOf(home, repo, number)
+	if err != nil || !claimed {
+		return Record{}, false, err
+	}
+	if has.PID == 0 {
+		return Record{}, true, fmt.Errorf("the run of %d is only being started; try again in a moment", number)
+	}
+	process, err := os.FindProcess(has.PID)
+	if err != nil {
+		return Record{}, true, err
+	}
+	defer process.Release()
+	// Now that it can't be mistaken for a later one with its number: is it still that?
+	if now, claimed, err := holderOf(home, repo, number); err != nil || !claimed || now != has {
+		return Record{}, false, err
+	}
+	if err := process.Signal(stopSignal); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return Record{}, true, fmt.Errorf("stopping the process %d: %w", has.PID, err)
+	}
+	fmt.Fprintf(out, "Stopping the run of issue %d, and keeping its work.\n", number)
+	for {
+		now, claimed, err := holderOf(home, repo, number)
+		if err != nil {
+			return Record{}, true, err
+		}
+		if !claimed || now.Run != has.Run {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return Record{}, true, fmt.Errorf("the run is still ending; see how it ended with: cook status %d", number)
+		case <-time.After(lookAgain):
+		}
+	}
+	all, err := Runs(home, repo, number)
+	if err != nil {
+		return Record{}, true, err
+	}
+	i := slices.IndexFunc(all, func(r Record) bool { return r.Run == has.Run })
+	if i < 0 {
+		return Record{}, true, fmt.Errorf("the record of the run %s is gone", has.Run)
+	}
+	return all[i], true, nil
+}
+
+// CorrectLabels takes off what killed runs left on their issues.
+func (r Runner) CorrectLabels(ctx context.Context) error {
+	repo, _, err := r.approved()
+	if err != nil {
+		return err
+	}
+	r.correctLabels(ctx, repo.Labels, 0)
+	return nil
+}

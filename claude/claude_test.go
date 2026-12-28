@@ -20,6 +20,7 @@ func TestAnswer(t *testing.T) {
 		want          string // in the error, or none
 	}{
 		{"an answer", good + "\n", 0, ""},
+		{"another message after it", good + "\n" + `{"type":"system","subtype":"hook"}` + "\n", 0, ""},
 		{"no line break at the end", good, 0, ""},
 		{"warnings around it", "Warning: x\n" + good + "\nbye\n", 0, ""},
 		{"a line that is too long before it", strings.Repeat("{", maxLine+1) + "\n" + good + "\n", 0, ""},
