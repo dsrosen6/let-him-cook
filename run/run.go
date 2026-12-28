@@ -204,6 +204,12 @@ func (r Runner) build(ctx context.Context, number int, id string, repo job.Repo,
 	if err != nil {
 		return err
 	}
+	// Only now, because the text can change until it is copied.
+	if r.Scheduled {
+		if err := r.stillPicked(ctx, number, repo.Labels); err != nil {
+			return err
+		}
+	}
 	maintainer, err := r.Tracker.Maintainer(ctx)
 	if err != nil {
 		return fmt.Errorf("asking whose commits the work will be: %w", err)

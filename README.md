@@ -19,7 +19,7 @@ Its only way to the internet is a proxy in `cook`, which lets HTTPS through to t
 
 `cook token github` and `cook token claude` replace one later. The Claude token lasts a year, and Claude Code doesn't say when one ends, so `cook` counts from the day that you enter it and shows that date. A session can read the Claude token and could send it to any host that you grant.
 
-`cook apply`, run in a clone, reads the job files in the last commit under `.claude/let-him-cook/`, shows what changed since the approved copy, and updates that copy after a printed code is typed back.
+`cook apply`, run in a clone, reads the job files in the last commit under `.claude/let-him-cook/`, shows what changed since the approved copy, and updates that copy after a printed code is typed back. It also writes the job's start times as timers of your own systemd, which doesn't turn them on.
 
 Inside, the program can also give a run a workspace: a copy of the repo at one commit, in the job unit. The session's commits come back to the runner's own clone as a git bundle, and changes that were never committed come as a separate commit that is never published. The runner never runs git in a workspace, because the git settings and hooks there belong to the session.
 
@@ -35,14 +35,26 @@ The run goes on in the background, and the terminal only follows it: Ctrl-C or c
 
 `cook run 12` refuses an issue that is closed, is being built, or has an open pull request that would close it or that the runner opened for it. It asks before it builds one that is blocked by an open issue or split into sub-issues.
 
-`cook run` without a number shows which issue would be picked next, and gives one reason and the smallest fix for every other ready one. It starts nothing and changes nothing on GitHub. The schedule, which doesn't exist yet, will make the same choice. An issue counts as ready when the account that last added `ready` is a person with write access. The lowest number goes first, and these are passed over:
+`cook run` without a number shows which issue would be picked next, and gives one reason and the smallest fix for every other ready one. It starts nothing and changes nothing on GitHub. The schedule makes the same choice. An issue counts as ready when the account that last added `ready` is a person with write access. The lowest number goes first, and these are passed over:
 
 - one that a run has already, or that has an open pull request which would close it or which the runner opened for it
 - one that is blocked by an open issue, split into sub-issues, or assigned to anyone
-- one whose title or text was edited after `ready` was added, by anyone but a person with write access. `cook run` only says so. A scheduled start will take `ready` off, add `waiting` and comment with who edited it and when. Adding `ready` again accepts the new text.
+- one whose title or text was edited after `ready` was added, by anyone but a person with write access. `cook run` only says so. A scheduled start takes `ready` off, adds `waiting` and comments with who edited it and when. Adding `ready` again accepts the new text.
 - every issue, while as many pull requests that the runner opened are open as `max_open_pull_requests` says
 
-A lock on the server keeps two runs off the same issue. The label `in_progress` only shows that, and `waiting` comes off for as long as the issue is built. When a run is killed or can't reach GitHub at its end, the next `cook run` or `cook stop` of the repo puts the labels right. It never touches an `in_progress` label that no run put on.
+Each `[[schedule]]` entry in `job.toml` is a timer in `~/.config/systemd/user`. No command turns the timers on yet, and `cook apply` leaves them as they are: off for a new job, and on with the new times for one whose schedule is on. They start the `cook` that `cook apply` was run with, so keep it in the same place, or run `cook apply` again. When lingering is off for your account, nothing would start while you aren't logged in, and `cook apply` prints the command that turns it on.
+
+A start time sets off a shift, which takes one run after another:
+
+- It ends when nothing is left, or when the entry's `stop` has passed, which is the first such time after the start. No new run starts then, but the current one finishes.
+- There is never more than one shift of a job. An entry that starts during one puts its own `stop` in force from the next run on. Of two in the same minute, the later one in the file wins. A run started by hand can go beside a shift.
+- With nothing to do, it ends without a Claude session. A start that was missed, such as while the server was off, isn't made up for.
+- Once the text of an issue is copied, a scheduled run checks again that it can be picked. So an edit by an outsider in the last moment is noticed too.
+- When a run ends and its issue is still the next one, such as after a lost network or a failed check on the base branch, the shift ends. The next start tries again.
+
+`max_5h` and `max_week` have no effect yet. What the shifts did is in `journalctl --user -u 'let-him-cook-shift-*'`, and `cook status 12` shows the runs.
+
+A lock on the server keeps two runs off the same issue. The label `in_progress` only shows that, and `waiting` comes off for as long as the issue is built. When a run is killed or can't reach GitHub at its end, the next run or `cook stop` of the repo puts the labels right. It never touches an `in_progress` label that no run put on.
 
 The logs and one short record of each run are kept for each repo in `~/.local/state/let-him-cook/repos/`, where only your account can read them. Fields are only ever added to a record, and a reader ignores what it doesn't know, so an older `cook` can read those of a newer one. A log holds at most 256 MiB of what sessions and checks print. Nothing deletes logs yet.
 
@@ -98,7 +110,7 @@ Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake 
 |---|---|
 | `make build` | Builds `cook`, which is one file |
 | `make test` | The everyday tests. They need no root, no GitHub token and no Claude usage. |
-| `make systemd-test` | Installs the real job unit in an LXD container, attacks it and has stand-in sessions in it, then deletes the container. It copies your Claude Code there without a login, and never touches your own systemd. |
+| `make systemd-test` | Installs the real job unit and real timers in an LXD container, attacks the unit and has stand-in sessions in it, then deletes the container. It copies your Claude Code there without a login, and never touches your own systemd. |
 | `make prompt-test` | A trial of the prompts with real sessions, which spend Claude usage. It asks before it starts. |
 | `make vet` | `go vet` and `shellcheck` |
 
@@ -113,7 +125,7 @@ CI runs all of them on every push, the systemd tests on GitHub's own Ubuntu 26.0
 
 Run `make prompt-test` when the wording of a prompt in `prompt/` or the default model setting changes, and only then. It needs a server on which `cook install` has run, and Go outside your home folder, because the job unit can't see in there. A builder builds an issue of a made-up repo, and a reviewer then reads another change to it, with planted faults. The builder fixes what it finds, and a second reviewer reads the fix. It keeps each session's message, answer and change in a new folder under `~/.local/state/let-him-cook/prompt-tests/`, where `report.md` lists the planted faults and what the reviewers found. It doesn't say whether that is good enough: a person or an agent reads it and decides. CI never runs it. The made-up repo and its default models are in `prompttest/`.
 
-Most tests run `cook` as a person would, with stand-ins for what is outside it: a fake `claude` (`claude_test.go`), a fake GitHub with a local git repo (`github_test.go`), a plain process for the job unit, and a clock that the test sets. The fake GitHub fails any test in which it receives a merge, an approval, a force-push, a push to the base branch, or a request that it doesn't know.
+Most tests run `cook` as a person would, with stand-ins for what is outside it: a fake `claude` (`claude_test.go`), a fake GitHub with a local git repo (`github_test.go`), a plain process for the job unit, an imitation of your own systemd that never starts anything by itself (`shift_test.go`), and a clock that the test sets. The fake GitHub fails any test in which it receives a merge, an approval, a force-push, a push to the base branch, or a request that it doesn't know.
 
 A setting in the job unit comes with an attack in `jobunit/attacks.go` that fails without it, and a line in `TestSystemdRunInAWeakenedUnit` that shows so.
 

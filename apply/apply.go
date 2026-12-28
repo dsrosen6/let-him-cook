@@ -17,11 +17,12 @@ import (
 	"strings"
 
 	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/schedule"
 	"golang.org/x/term"
 )
 
 // Run shows what the last commit changes in the approved copy, and updates the
-// copy once the person has typed back a code.
+// copy and the timers once the person has typed back a code.
 func Run(ctx context.Context, in io.Reader, out io.Writer, home string) error {
 	if os.Getuid() == 0 {
 		return errors.New("cook apply was started as root; start it from your own account, which keeps the approved copy")
@@ -58,7 +59,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, home string) error {
 		fmt.Fprintf(out, "The approved copy of %s is damaged, so everything is shown as new:\n\n", repo)
 	case same(approved, files):
 		fmt.Fprintf(out, "Nothing to apply. The approved copy of %s is the same as the last commit.\n", repo)
-		return nil
+		return setUpTimers(ctx, out, home, repo, now)
 	default:
 		fmt.Fprintf(out, "Changes since the approved copy of %s:\n\n", repo)
 	}
@@ -85,6 +86,15 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, home string) error {
 		return fmt.Errorf("saving the approved copy: %w", err)
 	}
 	fmt.Fprintf(out, "Applied. This is now the approved copy of %s.\n", repo)
+	return setUpTimers(ctx, out, home, repo, now)
+}
+
+// setUpTimers also runs when there is nothing to apply, to repair what is missing.
+func setUpTimers(ctx context.Context, out io.Writer, home, name string, repo job.Repo) error {
+	if err := schedule.SetUp(ctx, home, name, repo.Jobs, out); err != nil {
+		return fmt.Errorf("the approved copy is up to date, but its start times couldn't be set up: %w; "+
+			"fix that and run cook apply again", err)
+	}
 	return nil
 }
 

@@ -1,0 +1,9 @@
+# The start times of a job of let-him-cook. While this is enabled, its schedule is on.
+# Written by `cook apply`, which replaces it.
+
+[Unit]
+Description=Start times of the job {{job}} of {{repo}}
+Wants={{timers}}
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,224 @@
+package run
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/dsrosen6/let-him-cook/job"
+	"golang.org/x/sys/unix"
+)
+
+// note is what a start time leaves for the shift of its job.
+type note struct {
+	At    time.Time `json:"at"`    // in UTC
+	Entry int       `json:"entry"` // its number in the schedule, from 1
+	// Limits is that entry as it was approved at the time.
+	Limits job.Start `json:"limits"`
+}
+
+func (n note) is(other note) bool { return n.Entry == other.Entry && n.At.Equal(other.At) }
+
+func notePath(home, repo, jobName string) string {
+	return filepath.Join(job.StateFolder(home, repo), "starts", jobName+".json")
+}
+
+// lockNote waits until nobody else has the note of a job. The lock ends with unlock or
+// with this process.
+func lockNote(path string) (unlock func(), err error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	// Not an os.File, which would be closed once nothing refers to it.
+	fd, err := unix.Open(path+".lock", unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("opening %s.lock: %w", path, err)
+	}
+	for {
+		if err = unix.Flock(fd, unix.LOCK_EX); err == nil {
+			return func() { unix.Close(fd) }, nil
+		}
+		if !errors.Is(err, unix.EINTR) {
+			unix.Close(fd)
+			return nil, fmt.Errorf("locking %s.lock: %w", path, err)
+		}
+	}
+}
+
+func readNote(path string) (note, error) {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return note{}, err
+	}
+	var n note
+	if err := json.Unmarshal(text, &n); err != nil {
+		return note{}, fmt.Errorf("reading %s: %w", path, err)
+	}
+	return n, nil
+}
+
+// NoteStart writes down for the shift of a job which entry of its schedule starts now.
+// Of two that start in the same minute, the later one in the file stays.
+func (r Runner) NoteStart(jobName string, entry int) error {
+	theJob, err := r.approvedJob(jobName)
+	if err != nil {
+		return err
+	}
+	if entry < 1 || entry > len(theJob.Schedule) {
+		return fmt.Errorf("the approved copy of %s has no start time number %d; correct the timers with: cook apply", r.Repo, entry)
+	}
+	path := notePath(r.Home, r.Repo, jobName)
+	unlock, err := lockNote(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	n := note{At: r.Clock.Now().UTC(), Entry: entry, Limits: theJob.Schedule[entry-1]}
+	before, err := readNote(path)
+	if err == nil && before.At.Truncate(time.Minute).Equal(n.At.Truncate(time.Minute)) && before.Entry > entry {
+		return nil
+	}
+	text, err := json.Marshal(n)
+	if err != nil {
+		return err
+	}
+	return job.Keep(path, text)
+}
+
+// approvedJob is approved for a caller that was started for one job.
+func (r Runner) approvedJob(name string) (job.Job, error) {
+	_, theJob, err := r.approved()
+	if err == nil && theJob.Name != name {
+		err = fmt.Errorf("the approved copy of %s has no job %s; correct the timers with: cook apply", r.Repo, name)
+	}
+	return theJob, err
+}
+
+// Shift takes one run after another, until nothing is left or the stop time of the
+// last start has passed. After it returned, this process has to end: until then, a new
+// start waits, so that systemd doesn't take it for one during this shift.
+func (r Runner) Shift(ctx context.Context, jobName string) error {
+	r.Scheduled = true
+	// A cook stop that comes as its run ends must not end the shift.
+	stopped := make(chan os.Signal, 1)
+	signal.Notify(stopped, stopSignal)
+	defer signal.Stop(stopped)
+
+	path := notePath(r.Home, r.Repo, jobName)
+	var (
+		start note
+		last  Work // that this start took
+		over  bool
+		why   error // it is over, if that isn't how a shift should end
+	)
+	for {
+		unlock, err := lockNote(path)
+		if err != nil {
+			return err
+		}
+		now, err := readNote(path)
+		if err != nil {
+			unlock()
+			return fmt.Errorf("reading which start time set off this shift: %w", err)
+		}
+		if !now.is(start) {
+			start, last, over = now, Work{}, false
+			fmt.Fprintf(r.Out, "Start time %d (%s) is in force.\n", start.Entry, start.Limits.At)
+		}
+		if over {
+			return why // and the lock stays
+		}
+		unlock()
+		last, over, why = r.next(ctx, jobName, start, last)
+		if ctx.Err() != nil {
+			fmt.Fprintln(r.Out, "The shift was ended from outside.")
+			return nil
+		}
+	}
+}
+
+// next makes one run and returns what it took, or says that the shift is over. The
+// last work is what the run before had.
+func (r Runner) next(ctx context.Context, jobName string, start note, last Work) (took Work, over bool, why error) {
+	if stop, set := stopAfter(start.At.Local(), start.Limits.Stop); set && !r.Clock.Now().Before(stop) {
+		fmt.Fprintln(r.Out, "The stop time has passed.")
+		return last, true, nil
+	}
+	if _, err := r.approvedJob(jobName); err != nil {
+		return last, true, err
+	}
+	choice, err := r.Pick(ctx)
+	if err != nil {
+		return last, true, err
+	}
+	if err := r.HandBack(ctx, choice); err != nil {
+		fmt.Fprintln(r.Out, err) // those issues aren't picked, so the others go on
+	}
+	work := choice.Next
+	switch {
+	case work.Number == 0:
+		fmt.Fprintln(r.Out, "Nothing is left to do.")
+		return last, true, nil
+	case work.Kind == last.Kind && work.Number == last.Number:
+		// Its run changed nothing, so another one now would most likely end the same way.
+		return last, true, fmt.Errorf("%s is still to be done after its run, so the shift ends and the next start tries again", work)
+	case work.Kind != Build:
+		return last, true, fmt.Errorf("a shift can't take %s yet", work)
+	}
+	err = r.Build(ctx, work.Number)
+	if errors.Is(err, errClaimed) {
+		return last, false, nil // by a run by hand, since it was picked
+	}
+	if err != nil {
+		fmt.Fprintf(r.Out, "The run of %s ended: %v\n", work, err)
+	}
+	return work, false, nil
+}
+
+// stopAfter returns the first time after a start that a clock shows the stop time.
+func stopAfter(start time.Time, stop string) (at time.Time, set bool) {
+	clock, err := time.Parse("15:04", stop)
+	if err != nil {
+		return time.Time{}, false // there is none
+	}
+	at = time.Date(start.Year(), start.Month(), start.Day(), clock.Hour(), clock.Minute(), 0, 0, start.Location())
+	if !at.After(start) {
+		at = time.Date(start.Year(), start.Month(), start.Day()+1, clock.Hour(), clock.Minute(), 0, 0, start.Location())
+	}
+	return at, true
+}
+
+// stillPicked returns an error when an issue that the schedule picked can't be picked
+// any more. Its text has to be copied before, so that no edit comes in between.
+func (r Runner) stillPicked(ctx context.Context, number int, labels job.Labels) error {
+	issues, err := r.Tracker.Marked(ctx, labels.Ready)
+	if err != nil {
+		return fmt.Errorf("looking whether issue %d is still ready: %w", number, err)
+	}
+	i := slices.IndexFunc(issues, func(m Marked) bool { return m.Number == number })
+	if i < 0 {
+		return cancelledError{fmt.Errorf("the run was cancelled, because issue %d was closed or lost the label %s", number, labels.Ready)}
+	}
+	c := candidates{writers: map[string]bool{}, ready: labels.Ready}
+	if err := (reader{r.Tracker, c.writers}).know(ctx, issues[i]); err != nil {
+		return err
+	}
+	why, edit := c.objection(issues[i], r.Repo)
+	if edit != nil {
+		if err := r.handBack(ctx, number, *edit, labels); err != nil {
+			return fmt.Errorf("handing issue %d back after an edit: %w", number, err)
+		}
+		r.settled(fmt.Sprintf("Read the issue, then add the %s label, or run: cook run %d", labels.Ready, number))
+		return fmt.Errorf("issue %d was edited after it was picked, by %s", number, outsider(edit.By))
+	}
+	if why != "" {
+		return cancelledError{fmt.Errorf("the run was cancelled, because issue %d can't be picked any more. %s", number, why)}
+	}
+	return nil
+}

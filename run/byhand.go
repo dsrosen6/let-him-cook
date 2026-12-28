@@ -279,7 +279,7 @@ func (r Runner) unmark(ctx context.Context, record *Record, labels job.Labels) {
 		err = r.Tracker.AddLabel(ctx, record.Number, labels.Waiting)
 	}
 	if err != nil {
-		fmt.Fprintf(r.Out, "The labels of issue %d are still those of a run that is going. The next cook run or cook stop corrects that: %v\n", record.Number, err)
+		fmt.Fprintf(r.Out, "The labels of issue %d are still those of a run that is going. The next run or cook stop corrects that: %v\n", record.Number, err)
 		return
 	}
 	record.InProgress, record.WasWaiting = false, false

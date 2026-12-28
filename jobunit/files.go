@@ -12,6 +12,8 @@ import (
 )
 
 const (
+	// MaxUnitName is the length of the longest name that systemd accepts.
+	MaxUnitName = 255
 	// Account is the job account.
 	Account = "let-him-cook"
 	// UnitFolder is where the units are installed.
@@ -61,8 +63,7 @@ func (k Kind) Unit(run string) (string, error) {
 	if !runName.MatchString(run) {
 		return "", fmt.Errorf("the run %q can't be part of a unit's name", run)
 	}
-	// The longest name that systemd accepts.
-	if len(name) > 255 {
+	if len(name) > MaxUnitName {
 		return "", fmt.Errorf("the unit's name %s is longer than systemd allows; use a shorter name for the job", name)
 	}
 	return name, nil
@@ -80,15 +81,20 @@ var runName = regexp.MustCompile("^" + runPattern + "$")
 // RunName returns the name of a run of a job, which is unlike that of any run of
 // another job.
 func RunName(owner, repo, job, run string) (string, error) {
-	parts := []string{owner, repo, job, run}
+	return JoinName(owner, repo, job, run)
+}
+
+// JoinName joins names into a part of a unit's name that no other names give.
+func JoinName(parts ...string) (string, error) {
+	escaped := make([]string, len(parts))
 	for i, part := range parts {
 		// A hyphen separates the parts, so escape leaves none inside one.
 		if part == "" || strings.Contains(part, "/") {
 			return "", errors.New("the owner, repo, job and run each need a name without a slash")
 		}
-		parts[i] = escape(part)
+		escaped[i] = escape(part)
 	}
-	return strings.Join(parts, "-"), nil
+	return strings.Join(escaped, "-"), nil
 }
 
 // escape writes what a part can't have as an underscore and two hex digits. It

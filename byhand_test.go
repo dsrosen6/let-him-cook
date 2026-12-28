@@ -82,6 +82,13 @@ func onePage(all []any, after *string) map[string]any {
 // queryPulls answers the query for the open pull requests.
 func (g *fakeGitHub) queryPulls(w http.ResponseWriter, after *string) {
 	g.mu.Lock()
+	listed := g.listed
+	g.listed = nil
+	g.mu.Unlock()
+	if listed != nil {
+		listed()
+	}
+	g.mu.Lock()
 	defer g.mu.Unlock()
 	pulls := []any{}
 	for _, p := range g.pulls {
@@ -98,6 +105,14 @@ func (g *fakeGitHub) queryPulls(w http.ResponseWriter, after *string) {
 		"viewer":     map[string]any{"login": "maintainer"},
 		"repository": map[string]any{"pullRequests": onePage(pulls, after)},
 	}})
+}
+
+// whenPulls has f called when cook next lists the pull requests. When it picks work,
+// that comes after it read the issues.
+func (g *fakeGitHub) whenPulls(f func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.listed = f
 }
 
 // closePulls closes every pull request, so that its issue can be built again.

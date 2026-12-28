@@ -40,6 +40,8 @@ type fakeGitHub struct {
 	again     func()               // the same for each time after that
 	handedOut map[int]bool
 	looked    func(i *fakeIssue) // called before the state of issue 12 is, if it is set
+	listed    func()             // called before the pull requests are listed for the first time, if it is set
+	marked    int                // requests for the ready issues
 	pulls     []fakePull
 	forbidden []string
 	lacks     []string // permissions that the GitHub token doesn't have

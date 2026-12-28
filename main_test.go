@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -59,8 +60,6 @@ func TestMain(m *testing.M) {
 		if err := json.MarshalWrite(os.Stdout, held); err != nil {
 			panic(err)
 		}
-	case name == "cook" && len(os.Args) > 1 && os.Args[1] == "run" && os.Getenv("STANDIN_SCHEDULED") != "":
-		os.Exit(scheduledRun())
 	case name == "cook":
 		os.Exit(cook())
 	case name == "prompt-test":
@@ -142,8 +141,11 @@ var standIns = map[string]func(args []string) int{
 		return 0
 	},
 	"systemctl": func(args []string) int {
-		if args[0] == "--no-ask-password" {
+		switch args[0] {
+		case "--no-ask-password":
 			args = args[1:]
+		case "--user":
+			return userSystemctl(args[1:])
 		}
 		switch args[0] {
 		case "--version":
@@ -172,9 +174,21 @@ var standIns = map[string]func(args []string) int{
 	"claude": fakeClaude,
 	// The real one is asked in the systemd tests.
 	"systemd-analyze": func(args []string) int {
-		if !slices.Equal(args, []string{"calendar", "--", "*:0/15"}) {
+		if len(args) != 3 || !slices.Equal(args[:2], []string{"calendar", "--"}) || args[2] == "every night" {
 			return 1
 		}
+		return 0
+	},
+	"loginctl": func(args []string) int {
+		if want := fmt.Sprintf("show-user --property=Linger --value %d", os.Getuid()); strings.Join(args, " ") != want {
+			panic("loginctl doesn't get " + want)
+		}
+		lingers := cmp.Or(os.Getenv("STANDIN_LINGER"), "yes")
+		if lingers == "unknown" {
+			fmt.Fprintf(os.Stderr, "User ID %d is not logged in or lingering\n", os.Getuid())
+			return 1
+		}
+		fmt.Println(lingers)
 		return 0
 	},
 }

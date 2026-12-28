@@ -1,0 +1,13 @@
+# One start time of let-him-cook. Written by `cook apply`, which replaces it.
+
+[Unit]
+Description=Start time {{entry}} of the job {{job}} of {{repo}}
+# Only the target turns it on and off.
+PartOf={{target}}
+
+[Timer]
+OnCalendar={{at}}
+# systemd may otherwise start it up to a minute late, together with others.
+AccuracySec=1s
+# A missed start is skipped.
+Persistent=no
