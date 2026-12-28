@@ -40,6 +40,9 @@ type Tracker interface {
 	// there, and otherwise only adds commits. Without a commit it only checks the texts.
 	Push(ctx context.Context, p limit.Push) error
 	OpenPullRequest(ctx context.Context, p PullRequest) (Opened, error)
+	// PullFrom returns the newest pull request from a branch, open or not. Its number is
+	// 0 when there is none.
+	PullFrom(ctx context.Context, branch string) (Opened, error)
 	// OpenPulls returns all open pull requests of the repo.
 	OpenPulls(ctx context.Context) ([]OpenPull, error)
 	// PullEnd returns what became of a pull request, and where the branch ends now.
@@ -230,19 +233,11 @@ func (r Runner) carry(ctx context.Context, record Record) error {
 // build is the run that is going, once its issue or pull request is claimed and marked.
 func (r Runner) build(ctx context.Context, repo job.Repo, theJob job.Job) error {
 	folder := runFolder(r.Home, r.Repo, r.kept.Run)
-	programs := filepath.Join(folder, "programs")
-	if err := jobunit.KeepPrograms(programs, r.Claude); err != nil {
-		return fmt.Errorf("putting the programs into the run's own folder: %w", err)
-	}
-	defer func() {
-		os.RemoveAll(programs)
-		os.Remove(folder) // which fails when it holds the work
-	}()
-	unlock, err := lockRun(folder)
+	programs, end, err := r.begin(folder)
 	if err != nil {
-		return fmt.Errorf("locking the run's own folder: %w", err)
+		return err
 	}
-	defer unlock()
+	defer end()
 
 	for left := mostRestarts; ; left-- {
 		work, err := r.attempt(ctx, repo, theJob, folder, programs)
@@ -260,6 +255,9 @@ func (r Runner) build(ctx context.Context, repo job.Repo, theJob job.Job) error 
 			made, err := bundles(folder)
 			for _, bundle := range made {
 				err = errors.Join(err, os.Remove(bundle))
+			}
+			if removeErr := os.Remove(filepath.Join(folder, finishedFile)); !errors.Is(removeErr, fs.ErrNotExist) {
+				err = errors.Join(err, removeErr)
 			}
 			if err != nil {
 				return fmt.Errorf("dropping the work: %w", err)
@@ -318,8 +316,10 @@ func (r Runner) attempt(ctx context.Context, repo job.Repo, theJob job.Job, fold
 		return workspace.Work{}, err
 	}
 	if err := space.Make(ctx); err != nil {
+		r.kept.leftover = true // it may be half made
 		if ctx.Err() != nil {
-			err = errors.Join(err, space.Delete(context.WithoutCancel(ctx))) // it may be half made
+			r.kept.leftover = false
+			err = errors.Join(err, r.deleteSpace(ctx, space))
 		}
 		return workspace.Work{}, fmt.Errorf("making the workspace: %w", err)
 	}
@@ -349,7 +349,7 @@ func (r Runner) attempt(ctx context.Context, repo job.Repo, theJob job.Job, fold
 		b, err = checks.pass(ctx, b, reviews)
 	}
 	// The work is in the runner's clone by now, whatever became of the session.
-	deleteErr := space.Delete(context.WithoutCancel(ctx))
+	deleteErr := r.deleteSpace(ctx, space)
 	if err == nil && request.pull == nil { // update looks itself
 		err = r.look(ctx, repo.Labels)
 	}
@@ -358,11 +358,7 @@ func (r Runner) attempt(ctx context.Context, repo job.Repo, theJob job.Job, fold
 			fmt.Fprintln(r.Out, noChecks)
 		}
 		r.step("Publishing the work.")
-		if request.pull != nil {
-			err = r.update(ctx, reviews, b, authors)
-		} else {
-			err = r.publish(ctx, reviews, b, authors, "let-him-cook/"+r.kept.Run)
-		}
+		err = r.publishFinished(ctx, reviews, b, authors)
 	}
 	if deleteErr != nil {
 		err = errors.Join(err, fmt.Errorf("deleting the workspace: %w", deleteErr))
@@ -402,7 +398,7 @@ func (r Runner) workspace(ctx context.Context, repo job.Repo, jobName string, pu
 	if err != nil {
 		return failed(err)
 	}
-	clone := filepath.Join(job.StateFolder(r.Home, r.Repo), "clone.git")
+	clone := r.clone()
 	unlock, err := workspace.LockClone(ctx, clone)
 	if err != nil {
 		return failed(err)
@@ -507,58 +503,87 @@ func usable(ctx context.Context, space workspace.Workspace, answer Answer, work 
 }
 
 // publish pushes finished work to a new branch and opens the pull request. After
-// that the issue waits for nobody, and the pull request for a person.
-func (r Runner) publish(ctx context.Context, reviews *reviews, b built, authors Authors, branch string) error {
-	space, repo, issue := reviews.checks.space, reviews.checks.repo, reviews.request.issue
-	changed, err := r.changed(ctx, issue)
-	if err != nil {
-		return err
+// that the issue waits for nobody, and the pull request for a person. Every step can be
+// made again.
+func (r Runner) publish(ctx context.Context, repo job.Repo, theJob job.Job, f finished) error {
+	var opened Opened
+	var err error
+	if f.Sent { // it can be open, with only the answer lost
+		if opened, err = r.Tracker.PullFrom(ctx, f.Branch); err != nil {
+			return fmt.Errorf("looking for a pull request from the branch %s: %w", f.Branch, err)
+		}
 	}
-	body, whole, err := r.body(reviews.pullText(b.answer, written{}, changed), space.Run)
-	if err != nil {
-		return err
+	if opened.Number == 0 {
+		if opened, err = r.open(ctx, repo, theJob, f); err != nil {
+			return err
+		}
 	}
-	commit, err := r.writeAs(ctx, space, b.work.Commit, authors)
-	if err != nil {
-		return err
-	}
-	p := PullRequest{
-		Title: r.title(b.answer, space.Run),
-		Body:  body,
-		Head:  branch,
-		Base:  repo.Base,
-	}
-	if err := r.Tracker.Push(ctx, limit.Push{
-		Clone:  space.Clone,
-		Commit: commit,
-		Branch: p.Head,
-		Base:   p.Base,
-		Lift:   reviews.job.Lift,
-		// A token that was cut in half wouldn't be found in the other two.
-		Texts: []string{p.Title, p.Body, b.answer.Title, whole},
-	}); err != nil {
-		return fmt.Errorf("pushing the branch %s, so no pull request was opened: %w", p.Head, err)
-	}
-	// Once GitHub has the request, nobody could tell whether it was carried out. And
-	// after it, an end would leave the issue ready to be built again.
+	// After it, an end would leave the issue ready to be built again.
 	ctx = context.WithoutCancel(ctx)
-	opened, err := r.Tracker.OpenPullRequest(ctx, p)
-	if err != nil {
-		return fmt.Errorf("opening a pull request for the branch %s, which is pushed: %w", p.Head, err)
-	}
 	fmt.Fprintf(r.Out, "Opened %s\n", job.Printable(opened.Address))
-	r.kept.Link, r.kept.Reviewed = opened.Address, !reviews.missing
+	r.kept.Link, r.kept.Reviewed = opened.Address, f.Reviewed
 	r.save()
 	if err := errors.Join(
-		os.WriteFile(filepath.Join(space.Folder, published), nil, 0o600),
+		os.WriteFile(filepath.Join(runFolder(r.Home, r.Repo, r.kept.Run), published), nil, 0o600),
 		r.Tracker.AddLabel(ctx, opened.Number, repo.Labels.Waiting),
-		r.Tracker.RemoveLabel(ctx, issue.Number, repo.Labels.Ready),
-		r.Tracker.RemoveLabel(ctx, issue.Number, repo.Labels.InProgress),
+		r.Tracker.RemoveLabel(ctx, r.kept.Number, repo.Labels.Ready),
+		r.Tracker.RemoveLabel(ctx, r.kept.Number, repo.Labels.InProgress),
 	); err != nil {
-		return fmt.Errorf("the pull request is open, but not everything after that worked, such as its labels and those of issue %d: %w", issue.Number, err)
+		return fmt.Errorf("the pull request is open, but not everything after that worked, such as its labels and those of issue %d: %w", r.kept.Number, err)
 	}
 	return nil
 }
+
+// open pushes the branch of finished work and opens a pull request from it.
+func (r Runner) open(ctx context.Context, repo job.Repo, theJob job.Job, f finished) (Opened, error) {
+	number := r.kept.Number
+	if f.again {
+		state, err := r.Tracker.State(ctx, number)
+		if err != nil {
+			return Opened{}, fmt.Errorf("looking whether issue %d is still to be built: %w", number, err)
+		}
+		if err := r.stillWanted(state, repo.Labels.Ready); err != nil {
+			return Opened{}, err
+		}
+	}
+	changed, err := r.changed(ctx, f.Issue)
+	if err != nil {
+		return Opened{}, err
+	}
+	body, whole, err := r.body(f.Summary.with(written{}, changed), f.Space)
+	if err != nil {
+		return Opened{}, err
+	}
+	p := PullRequest{Title: r.title(f.Summary.Answer, f.Space), Body: body, Head: f.Branch, Base: f.Base}
+	f.Sent = true // before it is, in case the run is killed
+	if err := r.saveFinished(f); err != nil {
+		return Opened{}, err
+	}
+	if err := r.Tracker.Push(ctx, limit.Push{
+		Clone:  r.clone(),
+		Commit: f.Commit,
+		Branch: p.Head,
+		Base:   p.Base,
+		Lift:   theJob.Lift,
+		// A token that was cut in half wouldn't be found in the other two.
+		Texts: []string{p.Title, p.Body, f.Summary.Answer.Title, whole},
+	}); err != nil {
+		if notSent(err) {
+			f.Sent = false
+			err = errors.Join(err, r.saveFinished(f))
+		}
+		return Opened{}, fmt.Errorf("pushing the branch %s, so no pull request was opened: %w", p.Head, err)
+	}
+	// Once GitHub has the request, nobody could tell whether it was carried out.
+	opened, err := r.Tracker.OpenPullRequest(context.WithoutCancel(ctx), p)
+	if err != nil {
+		return Opened{}, fmt.Errorf("opening a pull request for the branch %s, which is pushed: %w", p.Head, err)
+	}
+	return opened, nil
+}
+
+// clone is the runner's own clone of the repo.
+func (r Runner) clone() string { return filepath.Join(job.StateFolder(r.Home, r.Repo), "clone.git") }
 
 // writeAs makes the run's commits the bot's.
 func (r Runner) writeAs(ctx context.Context, space workspace.Workspace, commit string, authors Authors) (string, error) {

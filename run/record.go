@@ -32,6 +32,8 @@ const (
 	EndInterrupted End = "interrupted" // such as by a shutdown
 	EndFailed      End = "failed"      // for a reason that isn't in the issue or the work
 	EndKilled      End = "killed"      // it never said how it ended
+	// EndWaits is the end of one whose work is finished and couldn't be published yet.
+	EndWaits End = "waits to be pushed"
 )
 
 // Record is the short record of a run, which stays until the job is removed. Any
@@ -236,6 +238,8 @@ type keeping struct {
 	ids  []string
 	// pushed says that its commits are on the pull request.
 	pushed bool
+	// leftover says that a workspace of the run couldn't be deleted.
+	leftover bool
 }
 
 // keep opens the logs of a run that newRun made.

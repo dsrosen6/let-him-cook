@@ -80,6 +80,10 @@ _Avoid_: Fake session, test session, rehearsal (which includes one)
 Changes a run made that never reached a pull request, because the run failed, was cancelled or gave up. They exist only on the server.
 _Avoid_: Leftovers, failed build (only one kind), draft
 
+**Finished work**:
+Changes a run made that passed everything and only have to be published. The runner keeps them until all of it is on GitHub or a person drops it.
+_Avoid_: Unfinished work (which never gets there by itself), pending push, queue
+
 **Broken**:
 The state of a job that can't work until a person fixes something other than an issue or pull request, such as an expired sign-in.
 _Avoid_: Failed (one run can fail in a job that works), waiting, down

@@ -34,6 +34,7 @@ const (
 	IssuesOff      Cause = "GitHub Issues"
 	NotApproved    Cause = "approved copy" // it can't be read, or has no such job
 	Crashed        Cause = "crash"         // the runner, twice in a row
+	PushRefused    Cause = "push"          // of finished work, by GitHub
 	// MayPass is anything else, such as the network. It counts only after a full day.
 	MayPass Cause = "may pass"
 )
@@ -81,9 +82,10 @@ type Setup struct {
 type trouble struct {
 	Cause   Cause     `json:"cause"`
 	Names   []string  `json:"names,omitempty"`
-	Since   time.Time `json:"since"`   // the first of the starts that failed
-	Said    string    `json:"said"`    // by the last of them
-	Crashes int       `json:"crashes"` // without a good start in between
+	Work    []int     `json:"work,omitempty"` // the issues and pull requests whose push is refused
+	Since   time.Time `json:"since"`          // the first of the starts that failed
+	Said    string    `json:"said"`           // by the last of them
+	Crashes int       `json:"crashes"`        // without a good start in between
 	// Asked says that GitHub was asked to open an issue. Its number is 0 as long as no
 	// answer came.
 	Asked bool   `json:"asked"`
@@ -153,6 +155,12 @@ func (r Runner) lookAtSetup(ctx context.Context, jobName string) error {
 	if err != nil || !found || t.Cause == Crashed || t.Cause == MayPass {
 		return err // only a run, or that there is nothing to do, shows that those are over
 	}
+	if t.Cause == PushRefused {
+		waiting, err := FinishedWork(r.Home, r.Repo)
+		if err != nil || len(waiting) > 0 {
+			return err // only another push shows whether that is over
+		}
+	}
 	if err := r.tryAgain(ctx, repo, theJob, t.Cause); err != nil {
 		return fmt.Errorf("the job is still broken, so nothing was started: %w", err)
 	}
@@ -181,17 +189,18 @@ func (r Runner) tryAgain(ctx context.Context, repo job.Repo, theJob job.Job, cau
 		return nil // looking at the repo was enough
 	}
 	// A name of its own each time, because one that was killed can have left something.
-	r.kept = &keeping{Record: Record{Run: "again-" + r.Clock.Now().UTC().Format(runTime)}}
+	r.kept = &keeping{Record: Record{Run: againName + r.Clock.Now().UTC().Format(runTime)}}
 	space, tip, _, err := r.workspace(ctx, repo, theJob.Name, nil)
 	if err != nil {
 		return err
 	}
 	space.Folder = runFolder(r.Home, r.Repo, r.kept.Run)
-	space.Programs = filepath.Join(space.Folder, "programs")
-	defer os.RemoveAll(space.Folder)
-	if err := jobunit.KeepPrograms(space.Programs, r.Claude); err != nil {
-		return fmt.Errorf("putting the programs into a folder of their own: %w", err)
+	programs, end, err := r.begin(space.Folder)
+	if err != nil {
+		return err
 	}
+	defer end()
+	space.Programs = programs
 	checks := checks{runner: r, space: space, tip: tip, repo: repo, limit: theJob.ChecksLimit}
 	switch cause {
 	case ChecksFail:
@@ -202,10 +211,11 @@ func (r Runner) tryAgain(ctx context.Context, repo job.Repo, theJob job.Job, cau
 		return space.Test(ctx)
 	}
 	if err := space.Make(ctx); err != nil {
+		r.kept.leftover = true
 		return fmt.Errorf("making the workspace: %w", err)
 	}
 	err = r.standIn(ctx, Session{Workspace: space, Model: theJob.Build, Prompt: prompt.Builder(repo, theJob), Log: r.kept})
-	return errors.Join(err, space.Delete(context.WithoutCancel(ctx)))
+	return errors.Join(err, r.deleteSpace(ctx, space))
 }
 
 // worked notes that the job works, and closes the issue that says otherwise. What fails
@@ -274,8 +284,17 @@ func (r Runner) failed(ctx context.Context, jobName string, at time.Time, why er
 		t.Crashes++
 	}
 	now := t
-	if now.Cause, now.Names = broken.Cause, broken.Names; now.Cause == "" {
+	if now.Cause, now.Names, now.Work = broken.Cause, broken.Names, nil; now.Cause == "" {
 		now.Cause = MayPass
+	}
+	if now.Cause == PushRefused {
+		waiting, err := FinishedWork(r.Home, r.Repo)
+		if err != nil {
+			return err
+		}
+		for _, record := range waiting {
+			now.Work = append(now.Work, record.Number)
+		}
 	}
 	// One that may pass says nothing about whether the clear one before it is fixed.
 	if now.isClear() || !t.isClear() {
@@ -404,6 +423,13 @@ func (t trouble) text(repo job.Repo, jobName string) string {
 	case BaseGone:
 		what = fmt.Sprintf("The base branch %s is gone.", base)
 		fix = "Bring it back, or correct `base` in `repo.toml`" + apply
+	case PushRefused:
+		what = "GitHub refuses the push of finished work, such as because of a rule of this repo."
+		fix = "Change what refuses it, often a ruleset in the repo's settings. The log on the server has GitHub's own words. "
+		if len(t.Work) > 0 {
+			what += fmt.Sprintf(" The work for %s is kept on the server, and no new session starts until it is pushed.", numbersOf(t.Work))
+			fix += fmt.Sprintf("Or drop the work with `cook stop %d`.", t.Work[0])
+		}
 	case Crashed:
 		what = "The runner crashed, was killed or ran out of time, and not for the first time since a start last worked."
 		fix = "Read the log on the server, which says what happened."

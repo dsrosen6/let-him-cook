@@ -43,6 +43,8 @@ func (t tracker) OpenPullRequest(_ context.Context, p run.PullRequest) (run.Open
 	return run.Opened{Address: path}, os.WriteFile(path, fmt.Appendf(nil, "# %s\n\n%s", p.Title, p.Body), 0o600)
 }
 
+func (t tracker) PullFrom(context.Context, string) (run.Opened, error) { return run.Opened{}, nil }
+
 func (t tracker) Pull(context.Context, int) (run.Pull, error) { return run.Pull{}, run.ErrNoAccess }
 
 func (t tracker) Rewrite(context.Context, int, string, string) error { return nil }

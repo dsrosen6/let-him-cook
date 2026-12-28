@@ -453,9 +453,19 @@ func TestFollowUpSaysWhatGitHubDoesNotHave(t *testing.T) {
 	r.hub.fail("rewrite", 100)
 	contains(t, r.mustFailOn("continues", "100"), "changing the text of pull request 100")
 	status := r.must("status", "100")
-	contains(t, status, "The new commits are on the pull request, but its new text or the reply isn't.", "cook logs 100")
+	contains(t, status, "not all of that is on GitHub yet", "cook stop 100")
 	lacks(t, status, "as it was")
 	contains(t, r.must("logs", "100"), "- **3.** New?", "And this reply:")
+
+	r.hub.fail("rewrite", 0)
+	before := r.sessions()
+	r.mustRun("continues", "100")
+	r.wantSessions(before, 0)
+	contains(t, r.hub.pull().Body, "- **3.** New?")
+	contains(t, r.lastComment("replied to", "C_0"), "Done.")
+	if got := r.subjects(); got != "build it, do more" {
+		t.Errorf("the branch adds %q", got)
+	}
 	lacks(t, r.unfinished(), "Pull request 100")
 }
 
@@ -646,10 +656,10 @@ func TestShiftEndsWhenAFollowUpChangedNothing(t *testing.T) {
 	r.hub.commentOnPull(comments("Add more.")...)
 	r.hub.addIssue(13, "Another", "")
 	r.answers(map[string]any{"reply": "Done."})
-	r.hub.refusePushes()
+	r.hub.fail("comment", 100)
 	before := r.sessions()
-	contains(t, r.shift("continues"), "pull request 100 is still to be done after its run, so the shift ends")
-	r.wantSessions(before, 1)
+	contains(t, r.shift("crashes"), "pull request 100 is still to be done after its run, so the shift ends")
+	r.wantSessions(before, 2) // with its one more try
 	r.wantBuilt(12)
 }
 

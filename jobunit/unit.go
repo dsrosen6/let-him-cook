@@ -200,8 +200,26 @@ func stop(ctx context.Context, unit string, ended <-chan struct{}) error {
 		}
 	default:
 	}
+	return stopUnit(context.WithoutCancel(ctx), unit)
+}
+
+// Stop ends the job units of a run whose runner is gone, if any still goes.
+func Stop(ctx context.Context, run string) error {
+	for _, kind := range Kinds() {
+		unit, err := kind.Unit(run)
+		if err != nil {
+			return err
+		}
+		if err := stopUnit(ctx, unit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func stopUnit(ctx context.Context, unit string) error {
 	// systemd kills a unit that hasn't stopped after 90 seconds.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if err := systemctl(exec.CommandContext(ctx, "systemctl", "--no-ask-password", "stop", unit)); err != nil {
 		return fmt.Errorf("stopping the job unit: %w", err)

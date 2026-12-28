@@ -573,6 +573,8 @@ func TestOnlyAPushOfWorkflowsMayChangeThem(t *testing.T) {
 	r.hub.closePulls()
 	r.setClock(startOfTests.Add(time.Hour))
 	contains(t, r.mustFail("changes a CI workflow"), "no write access to: Workflows")
+	r.waiting(1)
+	r.must("stop", "12") // otherwise the next run would push that first
 
 	r.hub.changeApp(workflowsToo)
 	r.setClock(startOfTests.Add(2 * time.Hour))

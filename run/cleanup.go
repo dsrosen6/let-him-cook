@@ -70,9 +70,10 @@ func (o openPulls) need(branch string) bool {
 	return slices.ContainsFunc(o, func(p OpenPull) bool { return p.Head == branch || p.Base == branch })
 }
 
-// cleanUp deletes what is no longer needed: the branch of each pull request that was
-// closed, old logs and old unfinished work. An issue that is still open after its pull
-// request closed gets the waiting mark. What fails is tried again at the next start.
+// cleanUp deletes what is no longer needed: what interrupted runs left behind, the
+// branch of each pull request that was closed, old logs and old unfinished work. An issue
+// that is still open after its pull request closed gets the waiting mark. What fails is
+// tried again at the next start.
 func (r Runner) cleanUp(ctx context.Context, jobName string) {
 	repo, theJob, err := r.approved()
 	if err != nil || theJob.Name != jobName {
@@ -83,6 +84,8 @@ func (r Runner) cleanUp(ctx context.Context, jobName string) {
 			fmt.Fprintf(r.Out, "Cleaning up: %v\n", err)
 		}
 	}
+	r.correctLabels(ctx, repo.Labels, 0)
+	say(r.endInterrupted(ctx))
 	// Nothing of an open pull request may go, so without this list nothing does.
 	listed, err := r.Tracker.OpenPulls(ctx)
 	if err != nil {
@@ -172,7 +175,7 @@ func (r Runner) settleBranch(ctx context.Context, branch string, pull PullEnd, o
 		fmt.Fprintf(r.Out, "The branch %s stays for now, because an open pull request needs it.\n", branch)
 		return false, nil
 	}
-	clone := filepath.Join(job.StateFolder(r.Home, r.Repo), "clone.git")
+	clone := r.clone()
 	if err := r.Tracker.DeleteBranch(ctx, clone, branch, pull.Commit); err != nil {
 		return false, fmt.Errorf("deleting the branch %s: %w", branch, err)
 	}
@@ -204,7 +207,7 @@ func (r Runner) dropLogs(record Record, open openPulls, days int) error {
 	if _, err := os.Stat(folder); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if !r.old(record.over(), days) || open.have(record) {
+	if !r.old(record.over(), days) || open.have(record) || isFinished(r.Home, r.Repo, record.Run) {
 		return nil
 	}
 	if _, claimed, err := holderOf(r.Home, r.Repo, record.Number); err != nil || claimed {
@@ -255,7 +258,7 @@ func (r Runner) dropWork(ctx context.Context, run string, u Unfinished, open ope
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if !r.old(over, KeepUnfinishedDays) || open.have(Record{Run: run, Number: u.Work.Number}) {
+	if u.Waits || !r.old(over, KeepUnfinishedDays) || open.have(Record{Run: run, Number: u.Work.Number}) {
 		return nil
 	}
 	folder := runFolder(r.Home, r.Repo, run)
@@ -265,7 +268,7 @@ func (r Runner) dropWork(ctx context.Context, run string, u Unfinished, open ope
 	}
 	defer unlock()
 	// A copy of the work is in the runner's clone.
-	clone := filepath.Join(job.StateFolder(r.Home, r.Repo), "clone.git")
+	clone := r.clone()
 	unlockClone, err := workspace.LockClone(ctx, clone)
 	if err != nil {
 		return err
@@ -278,7 +281,7 @@ func (r Runner) dropWork(ctx context.Context, run string, u Unfinished, open ope
 		return err
 	}
 	// A run that was killed left its programs, and maybe half a bundle.
-	if err := os.RemoveAll(filepath.Join(folder, "programs")); err != nil {
+	if err := os.RemoveAll(filepath.Join(folder, programsFolder)); err != nil {
 		return err
 	}
 	halves, err := filepath.Glob(filepath.Join(folder, ".work-*"))
