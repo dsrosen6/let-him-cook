@@ -24,6 +24,10 @@ const (
 	questionTag = hiddenTag + " question -->"
 	// refusedTag starts the one that says why nothing was published.
 	refusedTag = hiddenTag + " refused -->"
+	// gaveUpTag starts the one that hands an issue to a person.
+	gaveUpTag = hiddenTag + " gave up -->"
+	// blockedTag starts the one that names an issue to be built first.
+	blockedTag = hiddenTag + " blocked -->"
 )
 
 // Ref names an issue.

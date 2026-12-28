@@ -21,8 +21,8 @@ const (
 	repoFolder  = "repo"
 	startBundle = "start.bundle"
 
-	workRef       = "refs/let-him-cook/work"
-	unfinishedRef = "refs/let-him-cook/unfinished"
+	workRef       = BundleRefs + "work"
+	unfinishedRef = BundleRefs + "unfinished"
 
 	unfinishedMessage = "Unfinished work, never to be published\n\n" +
 		"These changes were in the workspace and in no commit when the session ended.\n"

@@ -37,10 +37,12 @@ type fakeGitHub struct {
 	access    map[string]string    // of accounts to the repo
 	files     map[string]string    // attached, by the id in their address
 	asked     func()               // called before an issue is handed out, if it is set
+	looked    func(i *fakeIssue)   // called before the state of issue 12 is, if it is set
 	pulls     []fakePull
 	forbidden []string
 	lacks     []string // permissions that the GitHub token doesn't have
 	refusals  []string // the logins that it didn't accept
+	changes   []string // of issues, in order
 }
 
 // gitHubToken is the only one that the fake GitHub knows. Everything needs it.
@@ -52,6 +54,9 @@ type fakeIssue struct {
 	fakeText
 	renamedBy []string
 	parent    string // such as owner/repo#3
+	closed    bool
+	labels    []string
+	blockedBy []int
 	comments  []fakeText
 }
 
@@ -131,6 +136,7 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 	mux.HandleFunc("POST /api/repos/owner/repo/git/refs", g.empty("Contents"))
 	mux.HandleFunc("POST /api/repos/owner/repo/issues", g.empty("Issues"))
 	mux.HandleFunc("PUT /api/repos/owner/repo/contents/.github/workflows/{name}", g.empty("Workflows"))
+	g.handleHandover(mux)
 	mux.HandleFunc("/", g.unknown)
 	server := httptest.NewServer(g.signedIn(mux))
 	g.url = server.URL
@@ -190,7 +196,7 @@ func (g *fakeGitHub) commentsOn(number int) []string {
 func (g *fakeGitHub) addIssue(number int, title, body string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.issues[fmt.Sprintf("owner/repo#%d", number)] = fakeIssue{title: title, fakeText: fakeText{body: body}}
+	g.issues[fmt.Sprintf("owner/repo#%d", number)] = fakeIssue{title: title, fakeText: fakeText{body: body}, labels: []string{"bug", "Ready-for-agent"}}
 }
 
 // set adds issues, or replaces them, by names such as owner/repo#12.
@@ -301,6 +307,7 @@ func (g *fakeGitHub) addComment(w http.ResponseWriter, r *http.Request) {
 	}
 	issue.comments = append(slices.Clone(issue.comments), fakeText{body: comment.Body})
 	g.issues[name] = issue
+	g.changes = append(g.changes, "comment")
 	respond(w, http.StatusCreated, comment)
 }
 

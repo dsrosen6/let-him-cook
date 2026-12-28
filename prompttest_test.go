@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,7 +12,7 @@ import (
 
 // promptTest starts the trial of the prompts with a fake claude, and with a go whose
 // checks always pass.
-func promptTest(t *testing.T, claude, reviews, answer string) (s madeUpServer, folder, out string, err error) {
+func promptTest(t *testing.T, claude, reviews, answer string, env ...string) (s madeUpServer, folder, out string, err error) {
 	t.Helper()
 	s = newServer(t, "259", "holds")
 	s.link("git", "sh", "env")
@@ -25,7 +27,7 @@ func promptTest(t *testing.T, claude, reviews, answer string) (s madeUpServer, f
 		}
 	}
 	cmd := exec.CommandContext(t.Context(), filepath.Join(s.dir, "bin/prompt-test"))
-	cmd.Env = append(s.env, "STANDIN_CLAUDE="+claude, "STANDIN_REVIEW="+reviews)
+	cmd.Env = append(append(s.env, "STANDIN_CLAUDE="+claude, "STANDIN_REVIEW="+reviews), env...)
 	cmd.Stdin = strings.NewReader(answer)
 	said, err := cmd.CombinedOutput()
 	folders, globErr := filepath.Glob(filepath.Join(s.dir, "home/.local/state/let-him-cook/prompt-tests/*"))
@@ -100,6 +102,33 @@ func TestPromptTestReportsARunThatEndsEarly(t *testing.T) {
 		t.Fatal(err)
 	}
 	contains(t, string(text), "The run ended early: ", "exit code 139", "There is no review that can be read", "[2-builder.md]")
+}
+
+// However the trial ends, its issue is only a made-up one.
+func TestPromptTestNeverReachesGitHub(t *testing.T) {
+	t.Parallel()
+	for claude, says := range map[string]string{
+		"crashes":                   "exit code 139",
+		"leaves good, crash, crash": "exit code 139",
+		"leaves good, asks":         "The fix is dropped",
+		"leaves good, blocked":      "The fix is dropped",
+	} {
+		t.Run(claude, func(t *testing.T) {
+			t.Parallel()
+			// Go and git both send HTTPS requests through this.
+			outside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("there was a request to %s", r.Host)
+				w.WriteHeader(http.StatusForbidden)
+			}))
+			defer outside.Close()
+			_, folder, out, err := promptTest(t, claude, "must fix", "y\n", "HTTPS_PROXY="+outside.URL, "https_proxy="+outside.URL)
+			contains(t, out, says, "Read "+folder+"/report.md")
+			if opened := says == "The fix is dropped"; (err == nil) != opened {
+				t.Errorf("it ended with %v:\n%s", err, out)
+			}
+			lacks(t, out, "handing issue 12 to a person:")
+		})
+	}
 }
 
 // The faults are only of use while the checks pass with them, and while they are

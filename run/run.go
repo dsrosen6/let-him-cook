@@ -36,6 +36,14 @@ type Tracker interface {
 	OpenPullRequest(ctx context.Context, p PullRequest) (address string, err error)
 	// Comment adds a comment to an issue or a pull request.
 	Comment(ctx context.Context, number int, text string) error
+	// State returns the state of an issue as it is now.
+	State(ctx context.Context, number int) (State, error)
+	AddLabel(ctx context.Context, number int, name string) error
+	// RemoveLabel does nothing when the issue doesn't have the label.
+	RemoveLabel(ctx context.Context, number int, name string) error
+	// AddBlocker marks an issue as blocked by another one, or returns
+	// ErrCannotBlock.
+	AddBlocker(ctx context.Context, number, blocker int) error
 }
 
 // PullRequest asks to merge the branch Head into the branch Base.
@@ -88,8 +96,11 @@ const (
 
 // Answer is what a session says about its work.
 type Answer struct {
-	Outcome   Outcome  `json:"outcome"`
-	Title     string   `json:"title"` // of the pull request
+	Outcome Outcome `json:"outcome"`
+	Title   string  `json:"title"` // of the pull request
+	// Question is there with the outcome Question, and BlockedBy with Blocked.
+	Question  string   `json:"question"`
+	BlockedBy int      `json:"blocked_by"`
 	Decisions []string `json:"decisions"`
 	Choices   []string `json:"choices"`
 	HowToTry  string   `json:"how_to_try"`
@@ -98,6 +109,12 @@ type Answer struct {
 	// Findings says what became of the findings that the session was given.
 	Findings []Reply `json:"findings"`
 }
+
+// ErrBudget is the error of a session that used up what it may cost.
+var ErrBudget = errors.New("it used up its budget, the usd in session_limit")
+
+// errTime is that of one that reached its time limit.
+var errTime = errors.New("the time in session_limit")
 
 // Clock tells the time. Tests have one that they set.
 type Clock interface {
@@ -123,6 +140,9 @@ type Runner struct {
 	Sessions Sessions
 	Clock    Clock
 	Out      io.Writer // says what is going on
+	// Scheduled says that a start time set the run off. Such a run needs the ready
+	// mark, so taking it off cancels the run.
+	Scheduled bool
 }
 
 // Build has a session build an issue, pushes the work as a new branch and opens
@@ -133,8 +153,8 @@ func (r Runner) Build(ctx context.Context, number int) error {
 		return err
 	}
 	// The time keeps apart the runs of one issue, and the branches that they push.
-	id := fmt.Sprintf("%d-%s", number, r.Clock.Now().UTC().Format("20060102T150405Z"))
-	folder := filepath.Join(job.StateFolder(r.Home, r.Repo), "runs", id)
+	id := fmt.Sprintf("%d-%s", number, r.Clock.Now().UTC().Format(runTime))
+	folder := filepath.Join(runsFolder(r.Home, r.Repo), id)
 	programs := filepath.Join(folder, "programs")
 	if err := jobunit.KeepPrograms(programs, r.Claude); err != nil {
 		return fmt.Errorf("putting the programs into the run's own folder: %w", err)
@@ -143,6 +163,11 @@ func (r Runner) Build(ctx context.Context, number int) error {
 		os.RemoveAll(programs)
 		os.Remove(folder) // which fails when it holds the work
 	}()
+	unlock, err := lockRun(folder)
+	if err != nil {
+		return fmt.Errorf("locking the run's own folder: %w", err)
+	}
+	defer unlock()
 
 	request, err := r.read(ctx, number)
 	if err != nil {
@@ -155,7 +180,7 @@ func (r Runner) Build(ctx context.Context, number int) error {
 		return err
 	}
 	space.Folder, space.Programs = folder, programs
-	checks := checks{runner: r, space: space, repo: repo, limit: theJob.ChecksLimit}
+	checks := checks{runner: r, issue: number, space: space, repo: repo, limit: theJob.ChecksLimit}
 	if err := checks.base(ctx, repo.Checks); err != nil {
 		return err
 	}
@@ -184,6 +209,9 @@ func (r Runner) Build(ctx context.Context, number int) error {
 	// The work is in the runner's clone by now, whatever became of the session.
 	deleteErr := space.Delete(context.WithoutCancel(ctx))
 	if err == nil {
+		err = r.look(ctx, number, repo.Labels)
+	}
+	if err == nil {
 		body := fmt.Sprintf("Closes #%d\n", number)
 		if len(repo.Checks)+len(repo.FullChecks) == 0 {
 			const none = "No checks ran, because the job has none."
@@ -197,12 +225,11 @@ func (r Runner) Build(ctx context.Context, number int) error {
 			Head:  "let-him-cook/" + id,
 			Base:  repo.Base,
 		}, theJob.Lift)
-	}
-	if refusal, ok := errors.AsType[limit.Refusal](err); ok {
-		if commentErr := r.Tracker.Comment(ctx, number, refusedTag+"\n"+refusal.Comment()); commentErr != nil {
-			err = errors.Join(err, fmt.Errorf("saying so on issue %d: %w", number, commentErr))
+		if err == nil {
+			err = os.WriteFile(filepath.Join(folder, published), nil, 0o600)
 		}
 	}
+	err = r.handOver(ctx, number, repo.Labels, work != (workspace.Work{}), err)
 	if deleteErr != nil {
 		err = errors.Join(err, fmt.Errorf("deleting the workspace: %w", deleteErr))
 	}
@@ -283,7 +310,7 @@ func (r Runner) session(ctx context.Context, limit time.Duration, s Session) (an
 // timed waits for a session, for no longer than the limit, and says why it failed.
 func (r Runner) timed(ctx context.Context, limit time.Duration, s Session, work func(context.Context) error) error {
 	fmt.Fprintf(r.Out, "Starting a session, for %s at most.\n", limit)
-	tooLong := fmt.Errorf("it took longer than %s, the time in session_limit", limit)
+	tooLong := fmt.Errorf("it took longer than %s, %w", limit, errTime)
 	if s.StandIn {
 		tooLong = fmt.Errorf("it took longer than %s", limit)
 	}
@@ -324,7 +351,7 @@ type unusableError struct{ error }
 // usable returns an error when a session ended without work to go on with.
 func usable(ctx context.Context, space workspace.Workspace, answer Answer, work workspace.Work) error {
 	if answer.Outcome != Built {
-		return unusableError{fmt.Errorf("the session built nothing, and its answer is %q", answer.Outcome)}
+		return notBuilt(answer)
 	}
 	if work.Commit == "" {
 		return errors.New("the session says that it built the issue, but it made no commit")
@@ -332,7 +359,12 @@ func usable(ctx context.Context, space workspace.Workspace, answer Answer, work 
 	if follows, err := space.FollowsStart(ctx, work.Commit); err != nil {
 		return err
 	} else if !follows {
-		return unusableError{errors.New("the session rewrote commits that were there before it, so its work can't be published")}
+		return ending{
+			err:  unusableError{errors.New("the session rewrote commits that were there before it, so its work can't be published")},
+			tag:  gaveUpTag,
+			why:  "No pull request was opened, because the session rewrote commits that were there before it.",
+			next: buildAgain,
+		}
 	}
 	return nil
 }

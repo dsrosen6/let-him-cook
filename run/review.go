@@ -214,9 +214,12 @@ func (r *reviews) build(ctx context.Context, t task) (built, error) {
 
 // review has a fresh session review the work. When its answer can't be read, another
 // one gets a try, and after that the work goes on without a review. The commands
-// passed on the work.
+// passed on the work. A run that was cancelled ends here, before it spends more.
 func (r *reviews) review(ctx context.Context, b built, passed []string) error {
 	runner, repo := r.checks.runner, r.checks.repo
+	if err := runner.look(ctx, r.checks.issue, repo.Labels); err != nil {
+		return err
+	}
 	space := r.checks.space
 	// One part more than any run's own name has.
 	space.Run += "-review"
