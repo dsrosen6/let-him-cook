@@ -1,0 +1,263 @@
+package run
+
+import (
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/dsrosen6/let-him-cook/job"
+)
+
+// maxLog bounds what the sessions and checks of one run can put on the maintainer's
+// disk by printing it.
+const maxLog = 256 << 20
+
+// End is how a run ended.
+type End string
+
+const (
+	EndOpened      End = "opened"      // its pull request
+	EndHandedOver  End = "handed over" // the issue says why
+	EndCancelled   End = "cancelled"   // through the issue
+	EndStopped     End = "stopped"     // with cook stop
+	EndInterrupted End = "interrupted" // such as by a shutdown
+	EndFailed      End = "failed"      // for a reason that isn't in the issue or the work
+	EndKilled      End = "killed"      // it never said how it ended
+)
+
+// Record is the short record of a run, which stays until the job is removed. Any
+// version of this program may read it. So fields are only ever added, never renamed
+// or given another meaning, and a reader ignores what it doesn't know.
+type Record struct {
+	Run       string    `json:"run"`    // such as 12-20261227T120000Z
+	Number    int       `json:"number"` // of the issue
+	Title     string    `json:"title"`
+	Scheduled bool      `json:"scheduled"` // and not started by hand
+	Started   time.Time `json:"started"`
+	Step      string    `json:"step"` // the last one
+	StepSince time.Time `json:"step_since"`
+	Ended     time.Time `json:"ended,omitzero"`
+	End       End       `json:"end,omitzero"`  // empty while it goes on
+	Said      string    `json:"said,omitzero"` // the error that it ended with
+	Next      string    `json:"next,omitzero"` // what a person can do
+	Link      string    `json:"link,omitzero"` // to the pull request
+	// InProgress says that the issue may still have the in progress label from this
+	// run, and WasWaiting that the waiting mark has to go back on when that comes off.
+	InProgress bool `json:"in_progress"`
+	WasWaiting bool `json:"was_waiting"`
+}
+
+func recordsFolder(home, repo string) string {
+	return filepath.Join(job.StateFolder(home, repo), "records")
+}
+
+func recordPath(home, repo, run string) string {
+	return filepath.Join(recordsFolder(home, repo), run+".json")
+}
+
+func logFolder(home, repo, run string) string {
+	return filepath.Join(job.StateFolder(home, repo), "logs", run)
+}
+
+// LogPath is the full log of a run: what it said, what its sessions were asked and
+// did, and what its checks printed.
+func LogPath(home, repo, run string) string {
+	return filepath.Join(logFolder(home, repo, run), "full")
+}
+
+// progressPath has only what the run said, for whoever follows it.
+func progressPath(home, repo, run string) string {
+	return filepath.Join(logFolder(home, repo, run), "progress")
+}
+
+func (r Record) save(home, repo string) error {
+	text, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	return job.Keep(recordPath(home, repo, r.Run), text)
+}
+
+func readRecord(home, repo, run string) (Record, error) {
+	path := recordPath(home, repo, run)
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return Record{}, err
+	}
+	var r Record
+	if err := json.Unmarshal(text, &r); err != nil {
+		return Record{}, fmt.Errorf("reading %s: %w", path, err)
+	}
+	return r, nil
+}
+
+// records returns those that are wanted, oldest first.
+func records(home, repo string, want func(number int) bool) ([]Record, error) {
+	entries, err := os.ReadDir(recordsFolder(home, repo))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var all []Record
+	for _, entry := range entries {
+		run, isRecord := strings.CutSuffix(entry.Name(), ".json")
+		before, _, _ := strings.Cut(run, "-")
+		number, err := strconv.Atoi(before)
+		if !isRecord || err != nil || !want(number) {
+			continue
+		}
+		r, err := readRecord(home, repo, run)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, r)
+	}
+	slices.SortStableFunc(all, func(a, b Record) int { return a.Started.Compare(b.Started) })
+	return all, nil
+}
+
+// Runs returns the runs of an issue or pull request, oldest first. Only one that is
+// going has no End.
+func Runs(home, repo string, number int) ([]Record, error) {
+	all, err := records(home, repo, func(n int) bool { return n == number })
+	if err != nil {
+		return nil, err
+	}
+	for i := range all {
+		if all[i].End != "" {
+			continue
+		}
+		h, claimed, err := holderOf(home, repo, number)
+		if err != nil {
+			return nil, err
+		}
+		if claimed && h.Run == all[i].Run {
+			continue
+		}
+		// It may have ended since its record was read.
+		if all[i], err = readRecord(home, repo, all[i].Run); err != nil {
+			return nil, err
+		}
+		if all[i].End == "" {
+			all[i].killed()
+		}
+	}
+	return all, nil
+}
+
+// killed says how a run ended that couldn't do so itself.
+func (r *Record) killed() {
+	r.End = EndKilled
+	r.Said = "The run ended without a word. It was killed, or the server went off. Its last step was: " + r.Step
+	r.Next = fmt.Sprintf("Start it again with: cook run %d", r.Number)
+}
+
+// newRun makes the record and the empty logs of a run that starts now. Its name
+// also keeps apart the branches that the runs of one issue push.
+func (r Runner) newRun(number int, title string) (Record, error) {
+	now := r.Clock.Now().UTC()
+	record := Record{
+		Number: number, Title: title, Scheduled: r.Scheduled,
+		Started: now, Step: "Reading the issue.", StepSince: now,
+	}
+	for at := now; ; at = at.Add(time.Second) {
+		record.Run = fmt.Sprintf("%d-%s", number, at.Format(runTime))
+		folder := logFolder(r.Home, r.Repo, record.Run)
+		if err := os.MkdirAll(filepath.Dir(folder), 0o700); err != nil {
+			return Record{}, err
+		}
+		err := os.Mkdir(folder, 0o700)
+		if errors.Is(err, fs.ErrExist) {
+			continue // two runs in one second
+		}
+		if err != nil {
+			return Record{}, err
+		}
+		break
+	}
+	for _, path := range []string{LogPath(r.Home, r.Repo, record.Run), progressPath(r.Home, r.Repo, record.Run)} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			return Record{}, err
+		}
+	}
+	return record, record.save(r.Home, r.Repo)
+}
+
+// keeping writes down what a run does while it goes on.
+type keeping struct {
+	Record
+	log, progress *os.File
+	left          int // of maxLog
+	// handed says that the issue was handed over, or that it was tried.
+	handed bool
+}
+
+// keep opens the logs of a run that newRun made.
+func (r Runner) keep(run string) (*keeping, error) {
+	record, err := readRecord(r.Home, r.Repo, run)
+	if err != nil {
+		return nil, err
+	}
+	open := func(path string) (*os.File, error) { return os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0) }
+	log, err := open(LogPath(r.Home, r.Repo, run))
+	if err != nil {
+		return nil, err
+	}
+	progress, err := open(progressPath(r.Home, r.Repo, run))
+	if err != nil {
+		log.Close()
+		return nil, err
+	}
+	return &keeping{Record: record, log: log, progress: progress, left: maxLog}, nil
+}
+
+func (k *keeping) close() {
+	k.log.Close()
+	k.progress.Close()
+}
+
+// Write adds what a session or a check printed to the full log. A log that can't be
+// written fails no run.
+func (k *keeping) Write(p []byte) (int, error) {
+	if k.left > 0 {
+		_, _ = k.log.Write(p[:min(len(p), k.left)])
+		if k.left -= len(p); k.left <= 0 {
+			fmt.Fprintf(k.log, "\nWhat sessions and checks print after this is left out, because it is more than %d MiB.\n", maxLog>>20)
+		}
+	}
+	return len(p), nil
+}
+
+// step says what the run does next, also in its record.
+func (r Runner) step(format string, args ...any) {
+	text := fmt.Sprintf(format, args...)
+	fmt.Fprintln(r.Out, text)
+	r.kept.Step, r.kept.StepSince = text, r.Clock.Now().UTC()
+	r.save()
+}
+
+// save writes the record. A run doesn't fail over it.
+func (r Runner) save() {
+	if err := r.kept.Record.save(r.Home, r.Repo); err != nil {
+		fmt.Fprintf(r.Out, "The record of this run couldn't be written: %v\n", err)
+	}
+}
+
+// settled notes that the issue now has the marks that it should have, but for the in
+// progress label. The next is what a person can do.
+func (r Runner) settled(next string) {
+	r.kept.handed, r.kept.WasWaiting, r.kept.Next = true, false, next
+	r.save()
+}
+
+var _ io.Writer = (*keeping)(nil)

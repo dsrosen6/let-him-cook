@@ -8,6 +8,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os/exec"
 	"strconv"
@@ -69,7 +70,7 @@ func (Code) Version(ctx context.Context, program string) (string, error) {
 
 // Build starts or continues a session in the workspace and waits for its answer.
 func (Code) Build(ctx context.Context, s run.Session) (run.Answer, workspace.Work, error) {
-	var out output
+	out := output{log: s.Log}
 	exit, work, err := s.Workspace.Session(ctx, command(s, prompt.BuilderForm), files(s), &out)
 	if err != nil {
 		return run.Answer{}, work, err
@@ -80,7 +81,7 @@ func (Code) Build(ctx context.Context, s run.Session) (run.Answer, workspace.Wor
 
 // Review starts a session in the workspace and waits for its review.
 func (Code) Review(ctx context.Context, s run.Session) (run.Review, error) {
-	var out output
+	out := output{log: s.Log}
 	exit, err := s.Workspace.ThrowawaySession(ctx, command(s, prompt.ReviewerForm), files(s), &out)
 	if err != nil {
 		return run.Review{}, err
@@ -90,7 +91,7 @@ func (Code) Review(ctx context.Context, s run.Session) (run.Review, error) {
 
 // command returns the command line of a session that answers with the form.
 func command(s run.Session, form prompt.Form) []string {
-	command := []string{jobunit.Claude, "--print", "--output-format", "json", "--settings", onlyTheToken,
+	command := []string{jobunit.Claude, "--print", "--output-format", "stream-json", "--verbose", "--settings", onlyTheToken,
 		"--model", s.Model.Name, "--effort", s.Model.Effort}
 	// What Claude Code keeps of a session is in its home folder, which is the
 	// workspace's.
@@ -133,6 +134,7 @@ const overBudget = "error_max_budget_usd"
 
 // output reads what a session prints and holds on to only what is needed.
 type output struct {
+	log     io.Writer // gets all of it, if it is set
 	line    []byte
 	tooLong bool
 	last    []byte // the last line that can be a result
@@ -140,6 +142,11 @@ type output struct {
 }
 
 func (o *output) Write(p []byte) (int, error) {
+	if o.log != nil {
+		if _, err := o.log.Write(p); err != nil {
+			return 0, err
+		}
+	}
 	o.end = append(o.end, p...)
 	o.end = bytes.Clone(o.end[max(0, len(o.end)-shownEnd):])
 	for rest := p; len(rest) > 0; {
@@ -158,11 +165,16 @@ func (o *output) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// endLine keeps a line that is a JSON object. Claude Code can print warnings
-// around it.
+// endLine keeps a line that is a JSON object, unless it is another message than the
+// result. Claude Code can print warnings around them.
 func (o *output) endLine() {
 	if line := bytes.TrimSpace(o.line); bytes.HasPrefix(line, []byte("{")) {
-		o.last = bytes.Clone(line)
+		var message struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(line, &message) != nil || message.Type == "result" {
+			o.last = bytes.Clone(line)
+		}
 	}
 	o.line, o.tooLong = nil, false
 }

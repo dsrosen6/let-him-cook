@@ -284,7 +284,9 @@ func maxShown(text string) int { return strings.LastIndex(text[:65_000/2-10], " 
 func TestLabelsThatCannotBeSet(t *testing.T) {
 	t.Parallel()
 	r := newRunnable(t)
+	r.hub.mu.Lock()
 	r.hub.lacks = []string{"Issues"}
+	r.hub.mu.Unlock()
 	out, err := r.run("builds", "12")
 	if err == nil {
 		t.Error("cook run succeeded")

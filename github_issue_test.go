@@ -39,6 +39,10 @@ func (g *fakeGitHub) queryIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := asked.Variables
+	if strings.Contains(asked.Query, "closedByPullRequestsReferences") {
+		g.queryStanding(w, v.Number, v.After)
+		return
+	}
 	g.mu.Lock()
 	before := g.asked
 	if g.handedOut[v.Number] {

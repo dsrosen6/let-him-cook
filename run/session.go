@@ -71,7 +71,7 @@ func (b *builder) build(ctx context.Context, t task) (built, error) {
 			return built{}, err
 		}
 	}
-	fmt.Fprintln(r.Out, "Trying once more.")
+	r.step("Trying once more.")
 	made, crashed, err = b.try(ctx)
 	if crashed {
 		err = failedTwice(fmt.Errorf("the second try failed too: %w", err))
@@ -115,7 +115,7 @@ func (r Runner) standIn(ctx context.Context, s Session) error {
 		return nil
 	}
 
-	fmt.Fprintf(r.Out, "Claude Code %s is new here. A stand-in session, which spends no usage, tries it first.\n", job.Printable(version))
+	r.step("Claude Code %s is new here. A stand-in session, which spends no usage, tries it first.", job.Printable(version))
 	s.StandIn, s.USD = true, standInUSD
 	s.Message = "This is a stand-in session, so no model reads this."
 	_, _, err = (&builder{runner: r, limit: standInTime, session: s}).try(ctx)

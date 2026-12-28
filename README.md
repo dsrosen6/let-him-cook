@@ -23,7 +23,21 @@ Its only way to the internet is a proxy in `cook`, which lets HTTPS through to t
 
 Inside, the program can also give a run a workspace: a copy of the repo at one commit, in the job unit. The session's commits come back to the runner's own clone as a git bundle, and changes that were never committed come as a separate commit that is never published. The runner never runs git in a workspace, because the git settings and hooks there belong to the session.
 
-`cook run 12`, run in a clone, builds issue 12 and opens a pull request for it. It takes a copy of the issue and the newest commit of the base branch from GitHub, has a session build it in a workspace of its own, pushes the work as a new branch, and opens a pull request that starts with `Closes #12`. Your clone isn't used, and the settings are those of the approved copy. The session and all else that touches its workspace run in the job unit.
+`cook run 12`, run in a clone, builds issue 12 and opens a pull request for it. It takes a copy of the issue and the newest commit of the base branch from GitHub, has a session build it in a workspace of its own, pushes the work as a new branch, and opens a pull request that starts with `Closes #12`. Your clone isn't used, the settings are those of the approved copy, and the issue needs no `ready` and may be assigned to anyone. The session and all else that touches its workspace run in the job unit.
+
+The run goes on in the background, and the terminal only follows it: Ctrl-C or closing the terminal doesn't end the run. It is an ordinary process of your account, so a reboot does end it, and so does whatever ends all processes of the terminal's service.
+
+| Command, in a clone | What it does |
+|---|---|
+| `cook status 12` | Shows the runs of issue 12: the step that one is at, or how it ended and what to do. It asks GitHub nothing. |
+| `cook logs 12` | Prints their full logs: what the run said, what its sessions were asked, each message of theirs as a line of JSON, and what the checks printed |
+| `cook stop 12` | Ends the run, keeps its work, and hands the issue to a person |
+
+`cook run 12` refuses an issue that is closed, is being built, or has an open pull request that would close it or that the runner opened for it. It asks before it builds one that is blocked by an open issue or split into sub-issues.
+
+A lock on the server keeps two runs off the same issue. The label `in_progress` only shows that, and `waiting` comes off for as long as the issue is built. When a run is killed or can't reach GitHub at its end, the next `cook run` or `cook stop` of the repo puts the labels right. It never touches an `in_progress` label that no run put on.
+
+The logs and one short record of each run are kept for each repo in `~/.local/state/let-him-cook/repos/`, where only your account can read them. Fields are only ever added to a record, and a reader ignores what it doesn't know, so an older `cook` can read those of a newer one. A log holds at most 256 MiB of what sessions and checks print. Nothing deletes logs yet.
 
 Before every session, `cook` attacks both job units from inside, as `cook install` does. If anything is in reach that must not be, no session starts, and the message says what was reached and how to fix it. A run also keeps the `cook` and the Claude Code that it started with, as hard links where possible, so updating or deleting either doesn't affect it. In the unit, those two come first on `PATH`, before the usual system folders or the `PATH` in the repo's `env`.
 
@@ -36,10 +50,11 @@ When a run ends without a pull request for a reason that lies in the issue or th
 | What happened | Labels | Next step in the comment |
 |---|---|---|
 | A check never passes, a session fails twice, or the work breaks a hard limit | `ready` comes off, `waiting` goes on | Add `ready` to have it built again |
+| The run was ended with `cook stop` | `ready` comes off, `waiting` goes on | Add `ready` to have it built again |
 | The session has a question | `ready` comes off, `waiting` goes on | Answer in a new comment, then add `ready` |
 | The session names another open issue of the repo that has to be done first | `ready` stays | Finish that issue. The runner has filled it in under "blocked by". |
 
-A blocker that is closed or doesn't exist isn't accepted, and the issue goes to a person instead. After anything else, such as a lost network, a broken job or Ctrl-C, the issue stays as it is. The comments hold no output, and the runner takes the home folder and the workspace's path out of them. What a session writes in its question can still name something else on the server.
+A blocker that is closed or doesn't exist isn't accepted, and the issue goes to a person instead. After anything else, such as a lost network, a broken job or a shutdown, the issue stays as it is. The comments hold no output, and the runner takes the home folder and the workspace's path out of them. What a session writes in its question can still name something else on the server.
 
 Closing the issue cancels a run. `cook` looks before each review, so a cancelled run spends nothing on one, and again before it publishes or comments. For a scheduled run, taking `ready` off does the same. A cancelled run changes nothing on the issue.
 

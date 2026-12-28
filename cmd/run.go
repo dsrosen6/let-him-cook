@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 
@@ -25,20 +27,19 @@ type Outside struct {
 func newRunCmd(outside Outside) *cobra.Command {
 	return &cobra.Command{
 		Use:   "run ISSUE",
-		Short: "Build an issue and open a pull request for it",
-		Long: `Build an issue and open a pull request for it.
+		Short: "Build an issue in the background and open a pull request for it",
+		Long: `Build an issue in the background and open a pull request for it.
 
 Run it in a clone of the repo. A session builds the issue in a workspace of its
 own, which starts from the newest commit of the base branch on GitHub. Your clone
-isn't used. The settings are those of the approved copy, which cook apply updates.`,
+isn't used. The settings are those of the approved copy, which cook apply updates.
+
+The terminal follows the run. Ctrl-C or closing the terminal ends only that.
+The issue needs no ready label and can be assigned to anyone.`,
 		Example: "  cook run 12",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			number, err := strconv.Atoi(args[0])
-			if err != nil || number < 1 {
-				return fmt.Errorf("%q isn't the number of an issue; write for example: cook run 12", args[0])
-			}
-			home, err := os.UserHomeDir()
+			number, err := numberOf(args[0], "cook run")
 			if err != nil {
 				return err
 			}
@@ -46,23 +47,73 @@ isn't used. The settings are those of the approved copy, which cook apply update
 			if err != nil {
 				return err
 			}
-			claudeCode, err := claude.Program()
+			r, err := runner(outside, repo, cmd.OutOrStdout())
 			if err != nil {
 				return err
 			}
-			check, err := limit.NewCheck(jobunit.TokenPath())
-			if err != nil {
-				return err
-			}
-			return run.Runner{
-				Home:     home,
-				Repo:     repo,
-				Claude:   claudeCode,
-				Tracker:  outside.GitHub.Repo(repo, check, token.GitHubPath(home, repo)),
-				Sessions: claude.Code{},
-				Clock:    outside.Clock,
-				Out:      cmd.OutOrStdout(),
-			}.Build(cmd.Context(), number)
+			return r.ByHand(cmd.Context(), number, cmd.InOrStdin())
 		},
 	}
+}
+
+// newCarryOutCmd is what cook run starts in the background. Nobody types it.
+func newCarryOutCmd(outside Outside) *cobra.Command {
+	return &cobra.Command{
+		Use:    "carry-out REPO RUN",
+		Short:  "Carry out a run that cook run prepared",
+		Hidden: true,
+		Args:   cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			const firstExtraFile = 3
+			claim := run.ClaimHandedIn(firstExtraFile)
+			r, err := runner(outside, args[0], io.Discard)
+			if err != nil {
+				return err
+			}
+			// Its error is in the record by now, and in the log.
+			_ = r.CarryOut(cmd.Context(), args[1], claim)
+			return nil
+		},
+	}
+}
+
+func runner(outside Outside, repo string, out io.Writer) (run.Runner, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return run.Runner{}, err
+	}
+	claudeCode, err := claude.Program()
+	if err != nil {
+		return run.Runner{}, err
+	}
+	check, err := limit.NewCheck(jobunit.TokenPath())
+	if err != nil {
+		return run.Runner{}, err
+	}
+	return run.Runner{
+		Home:     home,
+		Repo:     repo,
+		Claude:   claudeCode,
+		Tracker:  outside.GitHub.Repo(repo, check, token.GitHubPath(home, repo)),
+		Sessions: claude.Code{},
+		Clock:    outside.Clock,
+		Out:      out,
+	}, nil
+}
+
+func numberOf(arg, command string) (int, error) {
+	number, err := strconv.Atoi(arg)
+	if err != nil || number < 1 {
+		return 0, fmt.Errorf("%q isn't the number of an issue; write for example: %s 12", arg, command)
+	}
+	return number, nil
+}
+
+// here returns the maintainer's home folder and the repo of the current folder.
+func here(ctx context.Context) (home, repo string, err error) {
+	if home, err = os.UserHomeDir(); err != nil {
+		return "", "", err
+	}
+	repo, err = job.CurrentRepo(ctx)
+	return home, repo, err
 }

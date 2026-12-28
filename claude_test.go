@@ -238,6 +238,7 @@ func fakeClaude(args []string) int {
 		return 1
 	case "hangs":
 		commit()
+		fmt.Println(`{"type":"assistant","message":"I hang."}`)
 		write("hanging", "")
 		time.Sleep(time.Hour)
 	case "crashes":
@@ -322,8 +323,9 @@ func fakeTokenCheck(args []string) int {
 	return 1
 }
 
-// answer ends a session the way Claude Code does with --output-format json.
+// answer ends a session the way Claude Code does with --output-format stream-json.
 func answer(form string) {
+	fmt.Println(`{"type":"assistant","message":"I am at work."}`)
 	fmt.Printf(`{"type":"result","subtype":"success","is_error":false,"structured_output":%s}`+"\n", form)
 }
 

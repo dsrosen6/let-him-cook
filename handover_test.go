@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -294,6 +295,7 @@ func TestRunMarksAnIssueAsBlocked(t *testing.T) {
 			r.hub.addIssue(5, "Lists", "")
 			issue := r.hub.issue()
 			issue.blockedBy = before
+			r.answer = "y\n"                                        // it is built all the same
 			issue.labels = append(issue.labels, "needs-maintainer") // from an earlier question
 			r.hub.set(map[string]fakeIssue{"owner/repo#12": issue})
 			out := r.mustFail("waits for 5")
@@ -394,10 +396,8 @@ func TestRunIsCancelled(t *testing.T) {
 			r.nothingPublished()
 			contains(t, r.kept(out), "build 1")
 			contains(t, r.unfinished(), "Issue 12, from the run of ")
-			r.hub.mu.Lock()
-			defer r.hub.mu.Unlock()
-			if len(r.hub.changes) > 0 {
-				t.Errorf("cook changed the issue: %q", r.hub.changes)
+			if changed := r.hub.changed(); len(changed) > 0 {
+				t.Errorf("cook changed the issue: %q", changed)
 			}
 		})
 	}
@@ -460,10 +460,9 @@ func TestRunLeavesTheIssueAloneWhenTheJobIsBroken(t *testing.T) {
 			prepare(r)
 			out := r.mustFail("builds")
 			r.nothingPublished()
-			if r.hub.mu.Lock(); len(r.hub.changes) > 0 {
-				t.Errorf("cook changed the issue: %q\n%s", r.hub.changes, out)
+			if changed := r.hub.changed(); len(changed) > 0 {
+				t.Errorf("cook changed the issue: %q\n%s", changed, out)
 			}
-			r.hub.mu.Unlock()
 		})
 	}
 }
@@ -514,6 +513,7 @@ func TestUnfinishedWorkIsListed(t *testing.T) {
 	r.mustRun("builds and leaves a change", "12") // it has a pull request
 	contains(t, r.unfinished(), "There is no unfinished work of owner/repo.")
 
+	r.hub.closePulls()
 	r.setClock(startOfTests.Add(time.Hour))
 	r.mustFail("leaves fast, fast, fast (left)")
 	r.setClock(startOfTests.Add(2 * time.Hour))
@@ -527,9 +527,7 @@ func TestUnfinishedWorkIsListed(t *testing.T) {
 	}
 	r.waitFor("hanging")
 	r.unfinishedCommands(3)
-	if err := going.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
+	r.signal(12, syscall.SIGKILL)
 	_ = going.Wait()
 	r.fetchUnfinished(4)
 	const first, second = "unfinished/12-20261227T130000Z", "unfinished/12-20261227T140000Z"

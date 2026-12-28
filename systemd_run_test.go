@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,8 +41,9 @@ func newRealRunnable(t *testing.T, claude string, env map[string]string) runnabl
 	if err := os.WriteFile(jobunit.TokenPath(), []byte(madeUpToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r := runnable{c, newGitHub(t, c.dir)}
+	r := runnable{clone: c, hub: newGitHub(t, c.dir)}
 	r.env = append(r.env, "STANDIN_GITHUB="+r.hub.url)
+	t.Cleanup(r.endAll)
 	return r
 }
 
@@ -213,5 +215,35 @@ func TestSystemdRunRepairsAFailedCheck(t *testing.T) {
 	head := r.hub.openPulls()[0].Head
 	if got := r.hub.git(r.hub.repo, "log", "--format=%s", "main.."+head); got != "build 2\nbuild 1" {
 		t.Errorf("the branch adds the commits %q", got)
+	}
+}
+
+func TestSystemdStopEndsTheRun(t *testing.T) {
+	r := newRealRunnable(t, "hangs", nil)
+	r.hub.addIssue(12, "Export the list", "")
+	following := r.start("", "12")
+	if err := following.Start(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the session hangs", func() bool { return strings.Contains(r.must("logs", "12"), "I hang.") })
+	out := r.must("stop", "12")
+	contains(t, out, "It was stopped", "cook unfinished lists it")
+	if err := following.Wait(); err == nil {
+		t.Error("cook run, which followed it, succeeded")
+	}
+	contains(t, r.unfinished(), "Issue 12, from the run of ")
+	if labels := r.hub.issue().labels; !slices.Equal(labels, []string{"bug", "needs-maintainer"}) {
+		t.Errorf("the issue has the labels %q", labels)
+	}
+	unit, err := jobunit.Session.Unit(realRun(t, 12))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := exec.CommandContext(t.Context(), "systemctl", "is-active", unit).Output(); strings.TrimSpace(string(state)) == "active" {
+		t.Error("the session goes on")
+	}
+	workspace := filepath.Join(jobunit.State, "runs", realRun(t, 12))
+	if left, err := exec.CommandContext(t.Context(), "sudo", "ls", "-A", workspace).CombinedOutput(); err != nil || len(left) > 0 {
+		t.Errorf("the workspace still has %q (%v)", left, err)
 	}
 }

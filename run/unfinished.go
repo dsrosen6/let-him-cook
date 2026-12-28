@@ -31,6 +31,9 @@ type Unfinished struct {
 
 func runsFolder(home, repo string) string { return filepath.Join(job.StateFolder(home, repo), "runs") }
 
+// runFolder holds the programs of a run while it goes on, and the work that it made.
+func runFolder(home, repo, run string) string { return filepath.Join(runsFolder(home, repo), run) }
+
 // ListUnfinished returns the unfinished work of a repo, by the name of the run. A
 // run that is still going isn't in it, and one that was killed is.
 func ListUnfinished(home, repo string) ([]Unfinished, error) {
@@ -64,17 +67,26 @@ func ListUnfinished(home, repo string) ([]Unfinished, error) {
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
-		found := Unfinished{Issue: issue, Started: at}
-		for _, name := range []string{firstTry, droppedFix, workspace.Bundle} {
-			bundle := filepath.Join(folder, name)
-			if _, err := os.Stat(bundle); err == nil {
-				found.Bundles = append(found.Bundles, bundle)
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				return nil, err
-			}
+		made, err := bundles(folder)
+		if err != nil {
+			return nil, err
 		}
-		if len(found.Bundles) > 0 {
-			all = append(all, found)
+		if len(made) > 0 {
+			all = append(all, Unfinished{Issue: issue, Started: at, Bundles: made})
+		}
+	}
+	return all, nil
+}
+
+// bundles returns the work in the folder of a run.
+func bundles(folder string) ([]string, error) {
+	var all []string
+	for _, name := range []string{firstTry, droppedFix, workspace.Bundle} {
+		bundle := filepath.Join(folder, name)
+		if _, err := os.Stat(bundle); err == nil {
+			all = append(all, bundle)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
 		}
 	}
 	return all, nil
