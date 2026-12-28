@@ -62,9 +62,19 @@ A start time sets off a shift, which takes one run after another:
 
 `max_5h` and `max_week` have no effect yet. What the shifts did is in `journalctl --user -u 'let-him-cook-shift-*'`, and `cook status 12` shows the runs.
 
+Each start time cleans up first, also when nothing is left to build. That uses no Claude session:
+
+| What | When it is deleted |
+|---|---|
+| The branch of a pull request that the runner opened | Once the pull request is merged or closed. The branch stays when it doesn't end where the pull request did, such as after a later push, and for as long as another open pull request comes from it or goes into it. |
+| The logs of a run | `keep_logs_days` after the run ended, but not while its pull request is open |
+| Unfinished work | 30 days after the run ended, whatever `keep_logs_days` says, but not while the pull request that it continued is open |
+
+An issue that is still open once its pull request is closed gets the label `waiting`, unless it is marked `ready` again or has another open pull request. All of this happens once for each pull request, so a branch that you restore or a label that you take off stays that way. Only branches that a record on this server names are deleted, and no record ever is. Without a schedule that is on, nothing is cleaned up.
+
 A lock on the server keeps two runs off the same issue. The label `in_progress` only shows that, and `waiting` comes off for as long as the issue is built. When a run is killed or can't reach GitHub at its end, the next run or `cook stop` of the repo puts the labels right. It never touches an `in_progress` label that no run put on.
 
-The logs and one short record of each run are kept for each repo in `~/.local/state/let-him-cook/repos/`, where only your account can read them. Fields are only ever added to a record, and a reader ignores what it doesn't know, so an older `cook` can read those of a newer one. A log holds at most 256 MiB of what sessions and checks print. Nothing deletes logs yet.
+The logs and one short record of each run are kept for each repo in `~/.local/state/let-him-cook/repos/`, where only your account can read them. Fields are only ever added to a record, and a reader ignores what it doesn't know, so an older `cook` can read those of a newer one. A log holds at most 256 MiB of what sessions and checks print.
 
 Before every session, `cook` attacks both job units from inside, as `cook install` does. If anything is in reach that must not be, no session starts, and the message says what was reached and how to fix it. A run also keeps the `cook` and the Claude Code that it started with, as hard links where possible, so updating or deleting either doesn't affect it. In the unit, those two come first on `PATH`, before the usual system folders or the `PATH` in the repo's `env`.
 
@@ -127,7 +137,7 @@ The session is Claude Code with the model and effort of `build`. It gets the bui
 
 When the version of Claude Code on the server isn't the one that last worked, `cook run` first makes a stand-in session: the real Claude Code in the job unit, against an imitation of the Claude API that `cook` carries, and signed in with a made-up token. It spends no usage. If it fails, no real session starts, and the issue stays as it is.
 
-The copy of the issue holds only text that somebody with write access stands behind. The issue's own title and text are always in it, because a person chose it to be built. Around it come the comments, the parent issue and the issues it mentions, as far as everyone who wrote or edited them is a person with write access to the repo and not a bot. HTML comments are removed from all of it, because GitHub doesn't show them to whoever reads the page. The session is told what was left out or removed. It gets images as files, and the tags around the copied text have names that no text can know in advance.
+The copy of the issue holds only text that somebody with write access stands behind. The issue's own title and text are always in it, because a person chose it to be built. Around it come the comments, the parent issue and the issues it mentions, as far as everyone who wrote or edited them is a person with write access to the repo and not a bot. HTML comments are removed from all of it, because GitHub doesn't show them to whoever reads the page. The session is told what was left out or removed. When an earlier pull request for the issue was closed without being merged, the copy also holds the comments on it, by the same rule: those on the pull request, reviews, and their comments on lines. It gets images as files, and the tags around the copied text have names that no text can know in advance.
 
 Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake GitHub and an imitation of the Claude API.
 

@@ -40,6 +40,12 @@ type Tracker interface {
 	// there, and otherwise only adds commits. Without a commit it only checks the texts.
 	Push(ctx context.Context, p limit.Push) error
 	OpenPullRequest(ctx context.Context, p PullRequest) (Opened, error)
+	// OpenPulls returns all open pull requests of the repo.
+	OpenPulls(ctx context.Context) ([]OpenPull, error)
+	// PullEnd returns what became of a pull request, and where the branch ends now.
+	PullEnd(ctx context.Context, number int, branch string) (PullEnd, error)
+	// DeleteBranch deletes a branch if it still ends at the commit.
+	DeleteBranch(ctx context.Context, clone, branch, commit string) error
 	// Pull returns a pull request with text from anyone, or ErrNoAccess.
 	Pull(ctx context.Context, number int) (Pull, error)
 	// Rewrite gives a pull request another title and text.

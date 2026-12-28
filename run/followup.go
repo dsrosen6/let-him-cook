@@ -20,6 +20,7 @@ import (
 // Pull is a pull request on the tracker, with text from anyone.
 type Pull struct {
 	State
+	Merged  bool
 	Number  int
 	Address string
 	Issue   int // that the runner opened it for, or 0 when the runner didn't
@@ -278,7 +279,12 @@ func (f *followed) texts() []Text {
 	if !f.textLeftOut {
 		texts = append(texts, f.Body)
 	}
-	for _, c := range slices.Concat(f.unanswered, f.earlier) {
+	return append(texts, textsOf(slices.Concat(f.unanswered, f.earlier))...)
+}
+
+func textsOf(comments []Comment) []Text {
+	var texts []Text
+	for _, c := range comments {
 		texts = append(texts, c.Text)
 		for _, line := range c.Lines {
 			texts = append(texts, line.Text)
@@ -295,22 +301,7 @@ func (f *followed) render(b *strings.Builder, mark string) {
 	list := func(tag string, comments []Comment) {
 		say("<%s-%s>\n", tag, mark)
 		for _, c := range comments {
-			kind, body := "comment", ""
-			if c.Verdict != "" {
-				kind = "review, " + c.Verdict
-			}
-			body, _ = c.visible()
-			say("<comment-%s by=\"%s\" is=\"%s\">\n%s\n", mark, c.by(), kind, strings.TrimSpace(body))
-			for _, line := range c.Lines {
-				body, _ := line.visible()
-				diff := strings.Split(line.Diff, "\n")
-				say("<on-line-%s file=\"%s\" line=\"%d\">\n%s\n</on-line-%s>\n%s\n",
-					mark, line.File, line.Line, strings.Join(diff[max(0, len(diff)-diffLines):], "\n"), mark, strings.TrimSpace(body))
-			}
-			if c.Cut > 0 {
-				say("GitHub didn't list %d more comments on lines of this review. Say so in `reply`.\n", c.Cut)
-			}
-			say("</comment-%s>\n", mark)
+			c.render(b, mark, " Say so in `reply`.")
 		}
 		say("</%s-%s>\n\n", tag, mark)
 	}
@@ -337,6 +328,27 @@ func (f *followed) render(b *strings.Builder, mark string) {
 	if slices.ContainsFunc(f.unanswered, func(c Comment) bool { _, hidden := c.visible(); return hidden }) {
 		say("Removed from the new comments: HTML comments that GitHub doesn't show on the page.\n\n")
 	}
+}
+
+// render writes a comment. The advice is what to do when some of it is missing.
+func (c Comment) render(b *strings.Builder, mark, advice string) {
+	say := func(format string, args ...any) { fmt.Fprintf(b, format, args...) }
+	kind := "comment"
+	if c.Verdict != "" {
+		kind = "review, " + c.Verdict
+	}
+	body, _ := c.visible()
+	say("<comment-%s by=\"%s\" is=\"%s\">\n%s\n", mark, c.by(), kind, strings.TrimSpace(body))
+	for _, line := range c.Lines {
+		body, _ := line.visible()
+		diff := strings.Split(line.Diff, "\n")
+		say("<on-line-%s file=\"%s\" line=\"%d\">\n%s\n</on-line-%s>\n%s\n",
+			mark, line.File, line.Line, strings.Join(diff[max(0, len(diff)-diffLines):], "\n"), mark, strings.TrimSpace(body))
+	}
+	if c.Cut > 0 {
+		say("GitHub didn't list %d more comments on lines of this review.%s\n", c.Cut, advice)
+	}
+	say("</comment-%s>\n", mark)
 }
 
 func (c Comment) by() string {

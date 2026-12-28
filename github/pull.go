@@ -120,7 +120,7 @@ func (r Repo) Pull(ctx context.Context, number int) (run.Pull, error) {
 			got = run.Pull{Number: number, Address: found.Address, Title: found.Title, Branch: found.Branch, Commit: found.Commit,
 				Body: r.text(found.text, r.name, viewer)}
 			got.Body.Edits = append(got.Body.Edits, found.Renames.read(viewer)...)
-			got.Open = found.State == "OPEN"
+			got.Open, got.Merged = found.State == "OPEN", found.State == "MERGED"
 			for _, label := range found.Labels.Nodes {
 				got.Labels = append(got.Labels, label.Name)
 			}

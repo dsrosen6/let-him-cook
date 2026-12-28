@@ -20,7 +20,8 @@ func newUnfinishedCmd() *cobra.Command {
 
 Run it in a clone of the repo. The work is kept on this server only, with the
 changes that a session never committed. The printed commands bring it into the
-clone as branches.`,
+clone as branches. The schedule deletes the work 30 days after its run ended, but
+not while the pull request that it was for is open.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			home, err := os.UserHomeDir()
@@ -52,6 +53,7 @@ clone as branches.`,
 					fmt.Fprintf(out, "  git fetch '%s' '%s*:refs/heads/%s/*'\n", bundle, workspace.BundleRefs, branches)
 				}
 			}
+			fmt.Fprintf(out, "\nThe schedule deletes such work %d days after its run ended, but not while its pull request is open.\n", run.KeepUnfinishedDays)
 			return nil
 		},
 	}

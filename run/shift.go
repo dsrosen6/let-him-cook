@@ -113,6 +113,7 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 	path := notePath(r.Home, r.Repo, jobName)
 	var (
 		start note
+		fresh bool // nothing was done for this start yet
 		last  Work // that this start took
 		over  bool
 		why   error // it is over, if that isn't how a shift should end
@@ -128,13 +129,17 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 			return fmt.Errorf("reading which start time set off this shift: %w", err)
 		}
 		if !now.is(start) {
-			start, last, over = now, Work{}, false
+			start, last, over, fresh = now, Work{}, false, true
 			fmt.Fprintf(r.Out, "Start time %d (%s) is in force.\n", start.Entry, start.Limits.At)
 		}
 		if over {
 			return why // and the lock stays
 		}
 		unlock()
+		if fresh {
+			r.cleanUp(ctx, jobName)
+			fresh = false
+		}
 		last, over, why = r.next(ctx, jobName, start, last)
 		if ctx.Err() != nil {
 			fmt.Fprintln(r.Out, "The shift was ended from outside.")

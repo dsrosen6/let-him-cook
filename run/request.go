@@ -84,6 +84,7 @@ type Image struct {
 // around it, with only the text that counts.
 type request struct {
 	issue      part
+	rejected   []rejected
 	background []part
 	images     []image
 	files      map[string][]byte // the images by name
@@ -127,6 +128,11 @@ func (r Runner) read(ctx context.Context, number int, pull *followed) (request, 
 		}
 	}
 	made := request{issue: issue, files: map[string][]byte{}, pull: pull}
+	if pull == nil {
+		if made.rejected, err = r.rejections(ctx, tracker, number); err != nil {
+			return request{}, err
+		}
+	}
 
 	var around []Ref
 	if issue.Parent != nil {
@@ -248,10 +254,14 @@ func (p part) texts() []Text { return append([]Text{p.Body}, p.Comments...) }
 
 // own returns the texts that aren't background.
 func (r request) own() []Text {
-	if r.pull == nil {
-		return r.issue.texts()
+	if r.pull != nil {
+		return append(r.pull.texts(), r.issue.texts()...)
 	}
-	return append(r.pull.texts(), r.issue.texts()...)
+	texts := r.issue.texts()
+	for _, rejected := range r.rejected {
+		texts = append(texts, textsOf(rejected.comments)...)
+	}
+	return texts
 }
 
 // fetchImages fetches each image in the copied text once.
@@ -334,6 +344,9 @@ func (r request) copied(folder, mark, use string) string {
 	}
 	if missing := r.issue.missing(); missing != "" {
 		say("\n%s\n", missing)
+	}
+	for _, rejected := range r.rejected {
+		rejected.render(&b, mark)
 	}
 
 	if len(r.background) > 0 {

@@ -167,6 +167,9 @@ func (g *fakeGitHub) queryPull(w http.ResponseWriter, number int, commentsAfter,
 	if p.closed {
 		state = "CLOSED"
 	}
+	if p.merged {
+		state = "MERGED"
+	}
 	renames := editsBy(p.renamedBy, "")
 	found := g.text(fakeText{body: p.Body, by: p.by, editedBy: p.editedBy, at: "2026-12-27T12:30:00Z"})
 	// Without a new end after the last page, as GitHub has it.

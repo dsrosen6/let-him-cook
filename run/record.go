@@ -55,6 +55,10 @@ type Record struct {
 	// run, and WasWaiting that the waiting mark has to go back on when that comes off.
 	InProgress bool `json:"in_progress"`
 	WasWaiting bool `json:"was_waiting"`
+	// Once the pull request closed, these say that its branch and its issue were dealt
+	// with, so that what a person does with either after that stays.
+	BranchSettled bool `json:"branch_settled,omitzero"`
+	IssueSettled  bool `json:"issue_settled,omitzero"`
 	// FollowUp says that the run continues a pull request. The assignees are those that
 	// it had when a person started the run all the same.
 	FollowUp  bool     `json:"follow_up,omitzero"`

@@ -59,6 +59,14 @@ func (t tracker) Marked(context.Context, string) ([]run.Marked, error) { return 
 
 func (t tracker) OwnPulls(context.Context) ([]run.OwnPull, error) { return nil, nil }
 
+func (t tracker) OpenPulls(context.Context) ([]run.OpenPull, error) { return nil, nil }
+
+func (t tracker) PullEnd(context.Context, int, string) (run.PullEnd, error) {
+	return run.PullEnd{}, run.ErrNoAccess
+}
+
+func (t tracker) DeleteBranch(context.Context, string, string, string) error { return nil }
+
 func (t tracker) AddLabel(context.Context, int, string) error { return nil }
 
 func (t tracker) RemoveLabel(context.Context, int, string) error { return nil }
