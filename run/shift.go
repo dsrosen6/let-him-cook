@@ -165,13 +165,15 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 	case work.Number == 0:
 		fmt.Fprintln(r.Out, "Nothing is left to do.")
 		return last, true, nil
-	case work.Kind == last.Kind && work.Number == last.Number:
+	case work.same(last):
 		// Its run changed nothing, so another one now would most likely end the same way.
 		return last, true, fmt.Errorf("%s is still to be done after its run, so the shift ends and the next start tries again", work)
-	case work.Kind != Build:
-		return last, true, fmt.Errorf("a shift can't take %s yet", work)
 	}
-	err = r.Build(ctx, work.Number)
+	if work.Kind == FollowUp {
+		err = r.Continue(ctx, work.Number)
+	} else {
+		err = r.Build(ctx, work.Number)
+	}
 	if errors.Is(err, errClaimed) {
 		return last, false, nil // by a run by hand, since it was picked
 	}

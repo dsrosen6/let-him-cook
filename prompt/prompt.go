@@ -24,6 +24,8 @@ var (
 	mustFix string
 	//go:embed build.md
 	build string
+	//go:embed follow-up.md
+	followUp string
 	//go:embed builder.schema.json
 	builderForm string
 	//go:embed checks-failed.md
@@ -87,6 +89,14 @@ func instructions(j job.Job) string {
 // issue follows, between tags whose names end in the mark.
 func Build(number int, base, mark string) string {
 	return fill(build, "N", strconv.Itoa(number), "BASE", base, "MARK", mark)
+}
+
+// FollowUp returns the start of the message for a run that continues a pull request,
+// which was built for the issue. The base is the commit where its branch left the base
+// branch. The comments, the pull request and the issue follow, between tags whose names
+// end in the mark.
+func FollowUp(pull, issue int, base, mark string) string {
+	return fill(followUp, "PR", strconv.Itoa(pull), "N", strconv.Itoa(issue), "BASE", base, "MARK", mark)
 }
 
 // ReviewTask is what a review is about.

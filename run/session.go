@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 	"uuid"
 
@@ -25,12 +26,13 @@ const (
 	standInUSD  = 1
 )
 
-// builder has a session build an issue, and go on with it.
+// builder has a session build an issue or continue a pull request, and go on with it.
 type builder struct {
 	runner  Runner
 	limit   time.Duration // for each time that the session works
 	session Session
 	retried bool
+	replies bool              // it continues a pull request, so a first answer can come without commits
 	files   map[string][]byte // for every session
 	news    string            // what the next message starts with
 }
@@ -86,12 +88,27 @@ func (b *builder) try(ctx context.Context) (made built, crashed bool, err error)
 		b.session.ID = uuid.New().String()
 	}
 	answer, work, err := b.runner.session(ctx, b.limit, b.session)
-	made = built{answer, work}
+	made = built{answer: answer, work: work}
 	if err != nil {
 		return made, ctx.Err() == nil && !errors.Is(err, workspace.ErrNotStarted), err
 	}
+	built := answer.Outcome == Built
+	if b.replies && !b.session.Continue && built && work.Commit == "" && work.Unfinished != "" {
+		return made, true, errors.New("the session says that it is done, but it never committed its changes")
+	}
+	if !b.replies && built && strings.TrimSpace(answer.Title) == "" {
+		return made, true, errors.New("the session named no title for the pull request")
+	}
+	if b.replies && !b.session.Continue && (!built || work.Commit == "") {
+		made.answer = answer.asReply()
+		if made.answer.Reply == "" {
+			return made, true, errors.New("the session made no commit and answered no comment")
+		}
+		b.session.Continue = true
+		return made, false, nil
+	}
 	if err := usable(ctx, b.session.Workspace, answer, work); err != nil {
-		return made, answer.Outcome == Built && work.Commit == "", err
+		return made, built && work.Commit == "", err
 	}
 	b.session.Continue = true
 	return made, false, nil

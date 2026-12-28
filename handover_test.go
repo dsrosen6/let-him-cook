@@ -36,7 +36,7 @@ func (g *fakeGitHub) handleHandover(mux *http.ServeMux) {
 			number, _ := strconv.Atoi(r.PathValue("number"))
 			name := fmt.Sprintf("owner/repo#%d", number)
 			issue, ok := g.issues[name]
-			if i := number - 100; !ok && i >= 0 && i < len(g.pulls) {
+			if i := number - firstPull; !ok && i >= 0 && i < len(g.pulls) {
 				pull := fakeIssue{title: "PR ", labels: g.pulls[i].labels}
 				f(w, r, number, &pull)
 				g.pulls[i].labels = pull.labels

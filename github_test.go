@@ -42,11 +42,14 @@ type fakeGitHub struct {
 	looked    func(i *fakeIssue) // called before the state of issue 12 is, if it is set
 	listed    func()             // called before the pull requests are listed for the first time, if it is set
 	marked    int                // requests for the ready issues
+	readPull  func(p *fakePull)  // called before a pull request is handed out, if it is set
 	pulls     []fakePull
 	forbidden []string
-	lacks     []string // permissions that the GitHub token doesn't have
-	refusals  []string // the logins that it didn't accept
-	changes   []string // of issues, in order
+	lacks     []string       // permissions that the GitHub token doesn't have
+	refusals  []string       // the logins that it didn't accept
+	changes   []string       // of issues, in order
+	fails     map[string]int // how often it fails at what, see failing
+	beforeGit func()         // called once, before the next request of git, if it is set
 }
 
 // gitHubToken is the only one that the fake GitHub knows. Everything needs it.
@@ -75,7 +78,9 @@ type fakeText struct {
 	body     string
 	by       string
 	editedBy []string
-	edits    int // that GitHub doesn't list
+	edits    int    // that GitHub doesn't list
+	at       string // when it was posted, which is before every run unless it says otherwise
+	editedAt string // the same for the last edit
 }
 
 type fakePull struct {
@@ -90,6 +95,9 @@ type fakePull struct {
 	closed  bool
 	by      string // the maintainer unless it says otherwise
 	fork    bool   // its branch is in another repo
+
+	assignees, editedBy, renamedBy []string
+	comments                       []fakeComment
 }
 
 // gitHubAt returns the addresses of a fake GitHub.
@@ -107,6 +115,10 @@ while read -r old new ref; do
 		echo "a force-push to $ref" >>forbidden
 	fi
 done
+if [ -e waits ]; then
+	mv waits waits.reached
+	until [ -e goes-on ]; do sleep 0.01; done
+fi
 if [ -e refuse ]; then
 	echo "push declined due to repository rule violations" >&2
 	exit 1
@@ -134,16 +146,17 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 	}
 
 	mux := http.NewServeMux()
-	mux.Handle("/owner/repo.git/", &cgi.Handler{
+	mux.Handle("/owner/repo.git/", g.losing(&cgi.Handler{
 		Path: git, Args: []string{"http-backend"},
 		// A setting of this machine could keep the hook from running.
 		Env: []string{"GIT_PROJECT_ROOT=" + dir, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"},
-	})
+	}))
 	mux.HandleFunc("POST /api/graphql", g.queryIssue)
 	mux.HandleFunc("GET /api/repos/owner/repo/collaborators/{account}/permission", g.getPermission)
 	mux.HandleFunc("GET /api/repos/owner/repo/contents/{path...}", g.getFile)
 	mux.HandleFunc("GET /signed/{name}", g.getAttachment)
 	mux.HandleFunc("POST /api/repos/owner/repo/pulls", g.openPull)
+	mux.HandleFunc("PATCH /api/repos/owner/repo/pulls/{number}", g.rewritePull)
 	mux.HandleFunc("POST /api/repos/owner/repo/issues/{number}/comments", g.addComment)
 	mux.HandleFunc("GET /api/repos/owner/repo", func(w http.ResponseWriter, _ *http.Request) { respond(w, http.StatusOK, map[string]string{}) })
 	mux.HandleFunc("GET /api/repos/owner/other", func(w http.ResponseWriter, _ *http.Request) { notFound(w) })
@@ -313,6 +326,18 @@ func (g *fakeGitHub) addComment(w http.ResponseWriter, r *http.Request) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if i := number - firstPull; i >= 0 && i < len(g.pulls) {
+		if g.failing(w, "comment") {
+			return
+		}
+		g.changes = append(g.changes, "comment")
+		g.pulls[i].add(fakeComment{fakeText: fakeText{body: comment.Body}})
+		if g.failing(w, "comment, only the answer") {
+			return
+		}
+		respond(w, http.StatusCreated, comment)
+		return
+	}
 	name := fmt.Sprintf("owner/repo#%d", number)
 	issue, found := g.issues[name]
 	if !found {
@@ -342,7 +367,7 @@ func (g *fakeGitHub) openPull(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	pull.Number = 100 + len(g.pulls)
+	pull.Number = firstPull + len(g.pulls)
 	pull.Address = fmt.Sprintf("%s/owner/repo/pull/%d", g.url, pull.Number)
 	g.pulls = append(g.pulls, pull)
 	respond(w, http.StatusCreated, pull)

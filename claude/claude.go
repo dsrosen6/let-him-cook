@@ -247,7 +247,8 @@ func read(form jsontext.Value) (run.Answer, error) {
 		return run.Answer{}, err
 	}
 	switch {
-	case a.Outcome == run.Built && (strings.TrimSpace(a.Title) == "" || strings.ContainsAny(a.Title, "\r\n")):
+	// A session that replies to comments needs none, and the runner knows which that is.
+	case a.Outcome == run.Built && (strings.TrimSpace(a.Title) == "" && a.Reply == "" || strings.ContainsAny(a.Title, "\r\n")):
 		return run.Answer{}, errors.New("the title isn't one line of text")
 	case a.Outcome == run.Question && strings.TrimSpace(a.Question) == "":
 		return run.Answer{}, errors.New("the question is missing")

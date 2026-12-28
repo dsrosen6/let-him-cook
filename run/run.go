@@ -1,4 +1,4 @@
-// Package run takes one issue from its text to a pull request.
+// Package run takes one issue from its text to a pull request, and continues that one.
 package run
 
 import (
@@ -36,9 +36,14 @@ type Tracker interface {
 	Image(ctx context.Context, image Image) ([]byte, error)
 	// Fetch brings a branch into the clone and returns its newest commit.
 	Fetch(ctx context.Context, clone, branch string) (commit string, err error)
-	// Push makes a new branch that ends at a commit of the clone.
+	// Push has a branch end at a commit of the clone. It makes the branch if it isn't
+	// there, and otherwise only adds commits. Without a commit it only checks the texts.
 	Push(ctx context.Context, p limit.Push) error
 	OpenPullRequest(ctx context.Context, p PullRequest) (Opened, error)
+	// Pull returns a pull request with text from anyone, or ErrNoAccess.
+	Pull(ctx context.Context, number int) (Pull, error)
+	// Rewrite gives a pull request another title and text.
+	Rewrite(ctx context.Context, number int, title, body string) error
 	// Comment adds a comment to an issue or a pull request.
 	Comment(ctx context.Context, number int, text string) error
 	// State returns the state of an issue as it is now.
@@ -122,6 +127,10 @@ type Answer struct {
 	HowToTry  string   `json:"how_to_try"`
 	Missing   []string `json:"missing"`
 	Skipped   []string `json:"skipped"`
+	// Reply answers the comments on a pull request, and Settled names the decisions
+	// there that they answer.
+	Reply   string `json:"reply"`
+	Settled []int  `json:"settled"`
 	// Findings says what became of the findings that the session was given.
 	Findings []Reply `json:"findings"`
 }
@@ -166,26 +175,35 @@ type Runner struct {
 // Build has a session build an issue, pushes the work as a new branch and opens
 // a pull request for it. It does all of that in this process.
 func (r Runner) Build(ctx context.Context, number int) error {
+	return r.carry(ctx, Record{Number: number})
+}
+
+// Continue has a session answer the new comments on a pull request that the runner
+// opened, and pushes what it changed on top. It does all of that in this process.
+func (r Runner) Continue(ctx context.Context, number int) error {
+	return r.carry(ctx, Record{Number: number, FollowUp: true})
+}
+
+func (r Runner) carry(ctx context.Context, record Record) error {
 	repo, _, err := r.approved()
 	if err != nil {
 		return err
 	}
-	claim, err := takeClaim(r.Home, r.Repo, number)
+	claim, err := takeClaim(r.Home, r.Repo, record.Number)
 	if err != nil {
-		return fmt.Errorf("claiming issue %d: %w", number, err)
+		return fmt.Errorf("claiming %s: %w", record.work(), err)
 	}
 	defer claim.Close()
-	r.correctLabels(ctx, repo.Labels, number)
-	record, err := r.newRun(number, "")
-	if err != nil {
+	r.correctLabels(ctx, repo.Labels, record.Number)
+	if record, err = r.newRun(record); err != nil {
 		return fmt.Errorf("making the record of the run: %w", err)
 	}
 	return r.CarryOut(ctx, record.Run, claim)
 }
 
-// build is the run with this name, once the issue is claimed and marked.
-func (r Runner) build(ctx context.Context, number int, id string, repo job.Repo, theJob job.Job) error {
-	folder := runFolder(r.Home, r.Repo, id)
+// build is the run that is going, once its issue or pull request is claimed and marked.
+func (r Runner) build(ctx context.Context, repo job.Repo, theJob job.Job) error {
+	folder := runFolder(r.Home, r.Repo, r.kept.Run)
 	programs := filepath.Join(folder, "programs")
 	if err := jobunit.KeepPrograms(programs, r.Claude); err != nil {
 		return fmt.Errorf("putting the programs into the run's own folder: %w", err)
@@ -200,36 +218,85 @@ func (r Runner) build(ctx context.Context, number int, id string, repo job.Repo,
 	}
 	defer unlock()
 
-	request, err := r.read(ctx, number)
-	if err != nil {
+	for left := mostRestarts; ; left-- {
+		work, err := r.attempt(ctx, repo, theJob, folder, programs)
+		if left == 0 {
+			r.kept.head = "" // another push changes nothing any more
+			if errors.Is(err, errMoved) {
+				err = ending{
+					err: err,
+					tag: gaveUpTag,
+					why: fmt.Sprintf("somebody pushed to its branch during each of the %d tries.", mostRestarts+1),
+				}
+			}
+		}
+		err = r.handOver(ctx, repo.Labels, work != (workspace.Work{}), err)
+		if errors.Is(err, errMoved) && left > 0 && ctx.Err() == nil {
+			made, err := bundles(folder)
+			for _, bundle := range made {
+				err = errors.Join(err, os.Remove(bundle))
+			}
+			if err != nil {
+				return fmt.Errorf("dropping the work: %w", err)
+			}
+			r.step("Somebody pushed to the pull request in the meantime. This run drops its work and starts again from there.")
+			continue
+		}
+		if work != (workspace.Work{}) {
+			kept := filepath.Join(folder, workspace.Bundle)
+			if err != nil {
+				return fmt.Errorf("%w\nwhat the session made is kept in %s", err, kept)
+			}
+			if work.Unfinished != "" {
+				fmt.Fprintf(r.Out, "The session left changes that it never committed. They aren't in the pull request, and are kept in %s\n", kept)
+			}
+		}
 		return err
 	}
-	// Only now, because the text can change until it is copied.
-	if r.Scheduled {
-		if err := r.stillPicked(ctx, number, repo.Labels); err != nil {
-			return err
+}
+
+// attempt does the work once and publishes it. The work comes back also beside an
+// error.
+func (r Runner) attempt(ctx context.Context, repo job.Repo, theJob job.Job, folder, programs string) (workspace.Work, error) {
+	var request request
+	var err error
+	if r.kept.FollowUp {
+		request, err = r.readPull(ctx)
+	} else {
+		request, err = r.read(ctx, r.kept.Number, nil)
+		// Only now, because the text can change until it is copied. A pull request comes
+		// with all that decides about it, so readPull looks at the copy.
+		if err == nil && r.Scheduled {
+			err = r.stillPicked(ctx, r.kept.Number, repo.Labels)
 		}
+	}
+	if err != nil {
+		return workspace.Work{}, err
 	}
 	maintainer, err := r.Tracker.Maintainer(ctx)
 	if err != nil {
-		return fmt.Errorf("asking whose commits the work will be: %w", err)
+		return workspace.Work{}, fmt.Errorf("asking whose commits the work will be: %w", err)
 	}
-	fmt.Fprintf(r.Out, "Building issue %d of %s: %s\n", number, r.Repo, job.Printable(request.issue.Title))
+	does, title := "Building", request.issue.Title
+	if request.pull != nil {
+		does, title = "Continuing", request.pull.Title
+	}
+	fmt.Fprintf(r.Out, "%s %s of %s: %s\n", does, r.kept.work(), r.Repo, job.Printable(title))
 
-	space, err := r.workspace(ctx, repo, theJob.Name, id)
+	space, tip, from, err := r.workspace(ctx, repo, theJob.Name, request.pull)
 	if err != nil {
-		return err
+		return workspace.Work{}, err
 	}
 	space.Folder, space.Programs = folder, programs
-	checks := checks{runner: r, issue: number, space: space, repo: repo, limit: theJob.ChecksLimit}
+	checks := checks{runner: r, space: space, tip: tip, repo: repo, limit: theJob.ChecksLimit}
 	if err := checks.base(ctx, repo.Checks); err != nil {
-		return err
+		return workspace.Work{}, err
 	}
 	if err := space.Make(ctx); err != nil {
 		if ctx.Err() != nil {
 			err = errors.Join(err, space.Delete(context.WithoutCancel(ctx))) // it may be half made
 		}
-		return fmt.Errorf("making the workspace: %w", err)
+		return workspace.Work{}, fmt.Errorf("making the workspace: %w", err)
 	}
 	builder := &builder{runner: r, limit: theJob.SessionTime, files: request.files, session: Session{
 		Workspace: space,
@@ -238,43 +305,44 @@ func (r Runner) build(ctx context.Context, number int, id string, repo job.Repo,
 		USD:       theJob.SessionUSD,
 		Log:       r.kept,
 	}}
-	reviews := &reviews{checks: checks, builder: builder, request: request, job: theJob}
+	reviews := &reviews{checks: checks, builder: builder, request: request, job: theJob, from: from}
 	var b built
 	err = r.standIn(ctx, builder.session)
-	if err == nil {
-		r.step("Having a session build it.")
-		b, err = builder.build(ctx, task{message: request.message(jobunit.Inside(space.Run), repo.Base)})
+	inside, base := jobunit.Inside(space.Run), repo.Base
+	if request.pull != nil {
+		builder.replies, base = true, from
+		reviews.goOn()
 	}
 	if err == nil {
+		r.step("%s", request.asks())
+		b, err = builder.build(ctx, task{message: request.message(inside, base)})
+	}
+	if err == nil && request.pull != nil {
+		b, err = onlyChanges(ctx, space, b)
+	}
+	if err == nil && b.work.Commit != "" {
 		b, err = checks.pass(ctx, b, reviews)
 	}
-	answer, work := b.answer, b.work
 	// The work is in the runner's clone by now, whatever became of the session.
 	deleteErr := space.Delete(context.WithoutCancel(ctx))
-	if err == nil {
-		err = r.look(ctx, number, repo.Labels)
+	if err == nil && request.pull == nil { // update looks itself
+		err = r.look(ctx, repo.Labels)
 	}
 	if err == nil {
 		if len(repo.Checks)+len(repo.FullChecks) == 0 {
 			fmt.Fprintln(r.Out, noChecks)
 		}
 		r.step("Publishing the work.")
-		err = r.publish(ctx, reviews, built{answer, work}, maintainer, "let-him-cook/"+id)
+		if request.pull != nil {
+			err = r.update(ctx, reviews, b, maintainer)
+		} else {
+			err = r.publish(ctx, reviews, b, maintainer, "let-him-cook/"+r.kept.Run)
+		}
 	}
-	err = r.handOver(ctx, number, repo.Labels, work != (workspace.Work{}), err)
 	if deleteErr != nil {
 		err = errors.Join(err, fmt.Errorf("deleting the workspace: %w", deleteErr))
 	}
-	if work != (workspace.Work{}) {
-		kept := filepath.Join(space.Folder, workspace.Bundle)
-		if err != nil {
-			return fmt.Errorf("%w\nwhat the session made is kept in %s", err, kept)
-		}
-		if work.Unfinished != "" {
-			fmt.Fprintf(r.Out, "The session left changes that it never committed. They aren't in the pull request, and are kept in %s\n", kept)
-		}
-	}
-	return err
+	return b.work, err
 }
 
 // approved returns the approved copy of the repo's settings and its one job.
@@ -297,26 +365,39 @@ func (r Runner) approved() (job.Repo, job.Job, error) {
 	return repo, repo.Jobs[0], nil
 }
 
-// workspace returns a workspace that starts from the newest commit of the base
-// branch on the tracker.
-func (r Runner) workspace(ctx context.Context, repo job.Repo, jobName, id string) (workspace.Workspace, error) {
+// workspace returns a workspace that starts from the newest commit of the base branch on
+// the tracker, or from that of the pull request that a follow-up continues. The tip is
+// the newest commit of the base branch, and from is where the change starts.
+func (r Runner) workspace(ctx context.Context, repo job.Repo, jobName string, pull *followed) (space workspace.Workspace, tip, from string, err error) {
+	failed := func(err error) (workspace.Workspace, string, string, error) {
+		return workspace.Workspace{}, "", "", err
+	}
 	owner, name, _ := strings.Cut(r.Repo, "/")
-	run, err := jobunit.RunName(owner, name, jobName, id)
+	run, err := jobunit.RunName(owner, name, jobName, r.kept.Run)
 	if err != nil {
-		return workspace.Workspace{}, err
+		return failed(err)
 	}
 	clone := filepath.Join(job.StateFolder(r.Home, r.Repo), "clone.git")
 	unlock, err := workspace.LockClone(ctx, clone)
 	if err != nil {
-		return workspace.Workspace{}, err
+		return failed(err)
 	}
 	defer unlock()
 	if err := workspace.InitClone(ctx, clone); err != nil {
-		return workspace.Workspace{}, fmt.Errorf("making the runner's own clone: %w", err)
+		return failed(fmt.Errorf("making the runner's own clone: %w", err))
 	}
-	start, err := r.Tracker.Fetch(ctx, clone, repo.Base)
-	if err != nil {
-		return workspace.Workspace{}, fmt.Errorf("fetching the base branch %s: %w", repo.Base, err)
+	if tip, err = r.Tracker.Fetch(ctx, clone, repo.Base); err != nil {
+		return failed(fmt.Errorf("fetching the base branch %s: %w", repo.Base, err))
+	}
+	start, from := tip, tip
+	if pull != nil {
+		if start, err = r.Tracker.Fetch(ctx, clone, pull.Branch); err != nil {
+			return failed(fmt.Errorf("fetching the branch %s: %w", pull.Branch, err))
+		}
+		if from, err = workspace.Git(ctx, clone, "merge-base", tip, start); err != nil {
+			return failed(fmt.Errorf("finding where pull request %d left the base branch: %w", pull.Number, err))
+		}
+		r.kept.head = start
 	}
 	return workspace.Workspace{
 		Run:   run,
@@ -324,7 +405,7 @@ func (r Runner) workspace(ctx context.Context, repo job.Repo, jobName, id string
 		Start: start,
 		Hosts: repo.Hosts,
 		Env:   repo.Env,
-	}, nil
+	}, tip, from, nil
 }
 
 // session has a session build for no longer than the limit.
@@ -393,10 +474,9 @@ func usable(ctx context.Context, space workspace.Workspace, answer Answer, work 
 		return err
 	} else if !follows {
 		return ending{
-			err:  unusableError{errors.New("the session rewrote commits that were there before it, so its work can't be published")},
-			tag:  gaveUpTag,
-			why:  "No pull request was opened, because the session rewrote commits that were there before it.",
-			next: buildAgain,
+			err: unusableError{errors.New("the session rewrote commits that were there before it, so its work can't be published")},
+			tag: gaveUpTag,
+			why: "the session rewrote commits that were there before it.",
 		}
 	}
 	return nil
@@ -410,18 +490,16 @@ func (r Runner) publish(ctx context.Context, reviews *reviews, b built, maintain
 	if err != nil {
 		return err
 	}
-	body, whole, err := r.body(reviews.pullText(b.answer, changed), space.Run)
+	body, whole, err := r.body(reviews.pullText(b.answer, written{}, changed), space.Run)
 	if err != nil {
 		return err
 	}
-	commit, err := space.WriteAs(ctx, b.work.Commit, maintainer, func(message string) string {
-		return r.commitMessage(message, space.Run, fmt.Sprintf("%s <%s>", maintainer.Name, maintainer.Email))
-	})
+	commit, err := r.writeAs(ctx, space, b.work.Commit, maintainer)
 	if err != nil {
-		return fmt.Errorf("making the commits the maintainer's: %w", err)
+		return err
 	}
 	p := PullRequest{
-		Title: shortened(plain(r.withoutPaths(b.answer.Title, space.Run)), maxTitle),
+		Title: r.title(b.answer, space.Run),
 		Body:  body,
 		Head:  branch,
 		Base:  repo.Base,
@@ -456,4 +534,15 @@ func (r Runner) publish(ctx context.Context, reviews *reviews, b built, maintain
 		return fmt.Errorf("the pull request is open, but not everything after that worked, such as its labels and those of issue %d: %w", issue.Number, err)
 	}
 	return nil
+}
+
+// writeAs makes the run's commits the maintainer's.
+func (r Runner) writeAs(ctx context.Context, space workspace.Workspace, commit string, maintainer workspace.Author) (string, error) {
+	commit, err := space.WriteAs(ctx, commit, maintainer, func(message string) string {
+		return r.commitMessage(message, space.Run, fmt.Sprintf("%s <%s>", maintainer.Name, maintainer.Email))
+	})
+	if err != nil {
+		return "", fmt.Errorf("making the commits the maintainer's: %w", err)
+	}
+	return commit, nil
 }

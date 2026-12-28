@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json/v2"
 	"fmt"
 	"html"
@@ -31,6 +32,9 @@ func (g *fakeGitHub) queryIssue(w http.ResponseWriter, r *http.Request) {
 			Name   string  `json:"name"`
 			Number int     `json:"number"`
 			After  *string `json:"after"`
+
+			Comments *string `json:"comments"`
+			Reviews  *string `json:"reviews"`
 		} `json:"variables"`
 	}
 	err = json.Unmarshal(body, &asked)
@@ -39,6 +43,9 @@ func (g *fakeGitHub) queryIssue(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case known && strings.Contains(asked.Query, "pullRequests(states: OPEN"):
 		g.queryPulls(w, v.After)
+		return
+	case known && strings.Contains(asked.Query, "pullRequest(number: $number)"):
+		g.queryPull(w, v.Number, v.Comments, v.Reviews)
 		return
 	case known && strings.Contains(asked.Query, "issues(states: OPEN"):
 		g.queryMarked(w, v.Label, v.After)
@@ -90,11 +97,8 @@ func (g *fakeGitHub) queryIssue(w http.ResponseWriter, r *http.Request) {
 		"nodes":    comments,
 		"pageInfo": map[string]any{"hasNextPage": end < len(issue.comments), "endCursor": strconv.Itoa(end)},
 	}
-	renames := []any{}
-	for _, name := range issue.renamedBy {
-		renames = append(renames, map[string]any{"actor": account(name)})
-	}
-	found["timelineItems"] = map[string]any{"totalCount": len(renames), "nodes": renames}
+	renames := editsBy(issue.renamedBy, "")
+	found["renames"] = map[string]any{"totalCount": len(renames), "nodes": renames}
 	found["parent"] = nil
 	if repo, number, ok := strings.Cut(issue.parent, "#"); ok {
 		n, _ := strconv.Atoi(number)
@@ -109,18 +113,27 @@ func (g *fakeGitHub) text(t fakeText) map[string]any {
 	if t.by == "" {
 		t.by = "maintainer"
 	}
-	edits := []any{}
-	for _, name := range t.editedBy {
-		edits = append(edits, map[string]any{"editor": account(name)})
-	}
+	edits := editsBy(t.editedBy, t.editedAt)
 	text := map[string]any{
-		"body": t.body, "bodyHTML": g.render(t.body), "author": account(t.by), "editor": nil, "lastEditedAt": nil,
+		"createdAt": cmp.Or(t.at, "2026-12-27T10:30:00Z"),
+		"body":      t.body, "bodyHTML": g.render(t.body), "author": account(t.by), "editor": nil, "lastEditedAt": nil,
 		"userContentEdits": map[string]any{"totalCount": len(edits) + t.edits, "nodes": edits},
 	}
 	if len(t.editedBy) > 0 {
-		text["editor"], text["lastEditedAt"] = account(t.editedBy[len(t.editedBy)-1]), "2026-12-27T11:00:00Z"
+		text["editor"], text["lastEditedAt"] = account(t.editedBy[len(t.editedBy)-1]), cmp.Or(t.editedAt, editTime)
 	}
 	return text
+}
+
+const editTime = "2026-12-27T11:00:00Z"
+
+// editsBy lists an edit by each account.
+func editsBy(names []string, at string) []any {
+	edits := []any{}
+	for _, name := range names {
+		edits = append(edits, map[string]any{"at": cmp.Or(at, editTime), "by": account(name)})
+	}
+	return edits
 }
 
 func account(name string) any {
