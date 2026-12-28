@@ -187,7 +187,21 @@ func TestSystemdReportsACrash(t *testing.T) {
 	hang := func() {
 		t.Helper()
 		starts++
-		r.setClock(startOfTests.Add(time.Duration(starts) * 24 * time.Hour)) // no other test has a run then
+		at := startOfTests.Add(time.Duration(starts) * 24 * time.Hour) // no other test has a run then
+		r.setClock(at)
+		run, err := jobunit.RunName("owner", "repo", "build-issues", "12-"+at.Format("20060102T150405Z"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		unit, err := jobunit.Session.Unit(run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A runner that was killed leaves its session, and its programs for it.
+		t.Cleanup(func() {
+			_ = exec.Command("sudo", "systemctl", "stop", unit).Run()
+			_ = exec.Command("sudo", "rm", "-rf", filepath.Join(jobunit.Handover(), run)).Run()
+		})
 		r.startTime()
 		eventually(t, "the session hangs", func() bool { return strings.Count(r.must("logs", "12"), "I hang.") == starts })
 	}
