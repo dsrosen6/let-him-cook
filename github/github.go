@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -78,6 +79,22 @@ func (r Repo) OpenPullRequest(ctx context.Context, p run.PullRequest) (run.Opene
 		return run.Opened{}, err
 	}
 	return run.Opened(opened), nil
+}
+
+// PullFrom returns the newest pull request from a branch of the repo, open or not, or
+// one without a number.
+func (r Repo) PullFrom(ctx context.Context, branch string) (run.Opened, error) {
+	owner, _, _ := strings.Cut(r.name, "/")
+	var found []struct {
+		Number  int    `json:"number"`
+		Address string `json:"html_url"`
+	}
+	// GitHub lists the newest first.
+	query := url.Values{"state": {"all"}, "per_page": {"1"}, "head": {owner + ":" + branch}}
+	if err := r.call(ctx, http.MethodGet, "/pulls?"+query.Encode(), nil, &found); err != nil || len(found) == 0 {
+		return run.Opened{}, err
+	}
+	return run.Opened(found[0]), nil
 }
 
 // Comment adds a comment to an issue or a pull request.
@@ -209,7 +226,18 @@ func (r Repo) Push(ctx context.Context, p limit.Push) error {
 		}
 	}
 	_, err = r.git(ctx, p.Clone, workflows, "push", "--quiet", r.remote(), p.Commit+":refs/heads/"+p.Branch)
+	if err != nil && refusesPush(err.Error()) {
+		return run.BrokenError{Cause: run.PushRefused, Err: fmt.Errorf("GitHub refuses the push: %w", err)}
+	}
 	return err
+}
+
+// refusesPush tells from what git printed whether GitHub took the request and said no,
+// such as because of a rule of the repo. A lost network isn't that, a fault of GitHub's
+// isn't, and neither is a branch that got other commits, which git calls "[rejected]".
+func refusesPush(said string) bool {
+	return strings.Contains(said, "[remote rejected]") && !strings.Contains(said, "Internal Server Error") ||
+		strings.Contains(said, "The requested URL returned error: 403")
 }
 
 func (r Repo) remote() string {

@@ -254,6 +254,44 @@ func TestSystemdReportsACrash(t *testing.T) {
 	r.report()
 }
 
+// A reboot ends the session too, but a killed runner alone leaves it, with everything that
+// belongs to the job account and that only the helper can delete.
+func TestSystemdCleansUpAfterAKilledShift(t *testing.T) {
+	r := newRealScheduled(t, "hangs")
+	r.systemctl("enable", targetUnit)
+	r.hub.addIssue(12, "Export the list", "")
+	r.startTime()
+	eventually(t, "the session hangs", func() bool { return strings.Contains(r.must("logs", "12"), "I hang.") })
+	run := realRun(t, 12)
+	unit, err := jobunit.Session.Unit(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = exec.Command("sudo", "systemctl", "stop", unit).Run() })
+	isActive := func() bool {
+		state, _ := exec.CommandContext(t.Context(), "systemctl", "is-active", unit).Output()
+		return strings.TrimSpace(string(state)) == "active"
+	}
+	workspace := func() string {
+		out, _ := exec.CommandContext(t.Context(), "sudo", "ls", "-A", filepath.Join(jobunit.State, "runs", run)).Output()
+		return strings.TrimSpace(string(out))
+	}
+	r.systemctl("kill", "--kill-whom=all", "--signal=SIGKILL", shiftUnit)
+	r.quiet()
+	if !isActive() || workspace() == "" {
+		t.Fatalf("the kill left the session active: %v, and the workspace %q, so this shows nothing", isActive(), workspace())
+	}
+
+	r.hub.change(func(i *fakeIssue) { i.closed = true })
+	r.setClock(startOfTests.Add(time.Hour))
+	r.startTime()
+	eventually(t, "the next start cleans up", func() bool {
+		return !isActive() && workspace() == "" && !slices.Contains(r.hub.issue().labels, inProgress)
+	})
+	r.quiet()
+	contains(t, r.unfinished(), "Issue 12")
+}
+
 func TestSystemdApplyNamesTheCommandForLingering(t *testing.T) {
 	r := newRealRunnable(t, "builds", nil)
 	t.Cleanup(func() {

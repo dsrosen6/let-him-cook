@@ -27,6 +27,7 @@ type Unfinished struct {
 	Work    Work // that the run was about, without a title
 	Started time.Time
 	Bundles []string // where it is
+	Waits   bool     // it is finished and still has to be pushed
 }
 
 func runsFolder(home, repo string) string { return filepath.Join(job.StateFolder(home, repo), "runs") }
@@ -77,7 +78,7 @@ func ListUnfinished(home, repo string) ([]Unfinished, error) {
 				return nil, err
 			}
 			record.Number, record.Title = of, ""
-			all = append(all, Unfinished{Work: record.work(), Started: at, Bundles: made})
+			all = append(all, Unfinished{Work: record.work(), Started: at, Bundles: made, Waits: isFinished(home, repo, entry.Name())})
 		}
 	}
 	return all, nil

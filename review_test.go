@@ -85,6 +85,8 @@ func fakeReviewer(args []string) int {
 				review["asked"] = []any{map[string]string{"point": "CSV", "where": "state:1"}, map[string]string{"point": problem, "where": "missing"}}
 			case "crashes":
 				return 139
+			case "loses the network":
+				return offline("null", "Connection refused")
 			case "hangs":
 				write("hanging", "")
 				time.Sleep(time.Hour)

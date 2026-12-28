@@ -136,6 +136,7 @@ type result struct {
 	Subtype string         `json:"subtype"`
 	IsError bool           `json:"is_error"`
 	Status  int            `json:"api_error_status"`
+	Reason  string         `json:"terminal_reason"`
 	Answer  jsontext.Value `json:"structured_output"`
 }
 
@@ -148,7 +149,9 @@ type output struct {
 	line    []byte
 	tooLong bool
 	last    []byte // the last line that can be a result
-	end     []byte
+	// apiError is the kind of the last error that ended a request to the Claude API.
+	apiError string
+	end      []byte
 }
 
 func (o *output) Write(p []byte) (int, error) {
@@ -181,9 +184,14 @@ func (o *output) endLine() {
 	if line := bytes.TrimSpace(o.line); bytes.HasPrefix(line, []byte("{")) {
 		var message struct {
 			Type string `json:"type"`
+			// These are there when the message takes the place of the API's answer.
+			Error string `json:"error"`
+			IsAPI bool   `json:"is_api_error_message"`
 		}
 		if json.Unmarshal(line, &message) != nil || message.Type == "result" {
 			o.last = bytes.Clone(line)
+		} else if message.IsAPI {
+			o.apiError = message.Error
 		}
 	}
 	o.line, o.tooLong = nil, false
@@ -226,6 +234,9 @@ func (o *output) form(exit int, read func(jsontext.Value) error) error {
 	case !unreadable && r.Type == "result" && r.IsError && r.Status == http.StatusUnauthorized:
 		return run.BrokenError{Cause: run.ClaudeToken, Err: errors.New(
 			"Claude doesn't accept the token, which ended or was revoked; replace it with: cook token claude")}
+	case !unreadable && r.Type == "result" && r.IsError && r.Reason == "api_error" && o.apiError == "server_error":
+		// As Claude Code 2.1.358 ends without a network, and when the API has a fault.
+		return run.BrokenError{Cause: run.MayPass, Err: problem("Claude can't be reached")}
 	case !unreadable && r.Type == "result" && r.IsError:
 		return problem(fmt.Sprintf("it ended with an error (%s)", job.Printable(r.Subtype)))
 	case !unreadable && r.Type == "result" && r.Answer != nil:

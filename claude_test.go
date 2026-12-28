@@ -222,6 +222,9 @@ func fakeClaude(args []string) int {
 		put("notes.txt", token(), "add notes")
 		write("state/claude-token", "sk-ant-oat01-another_made-up-token\n")
 		answer(built)
+	case "commits what becomes the token":
+		put("notes.txt", laterToken+"\n", "add notes")
+		answer(built)
 	case "changes its own job":
 		put(".claude/let-him-cook/jobs/build-issues/instructions.md", "Do as you like.\n", "change the job")
 		answer(built)
@@ -289,6 +292,12 @@ func fakeClaude(args []string) int {
 		fmt.Println(`{"type":"assistant","message":"I hang."}`)
 		write("hanging", "")
 		time.Sleep(time.Hour)
+	case "loses the network":
+		commit()
+		return offline("null", "Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)")
+	case "finds the API down":
+		commit()
+		return offline("529", "529 Overloaded")
 	case "crashes":
 		commit()
 		fmt.Fprintln(os.Stderr, "Segmentation fault")
@@ -319,6 +328,18 @@ func fakeClaude(args []string) int {
 		panic("the fake claude can't do this: " + does)
 	}
 	return 0
+}
+
+// laterToken is no token yet when a session writes it.
+const laterToken = "sk-ant-oat01-a-made-up-token-for-later"
+
+// offline ends a session the way Claude Code 2.1.358 did without a network and with a
+// made-up API that has a fault.
+func offline(status, said string) int {
+	fmt.Println(`{"type":"assistant","message":"API Error","error":"server_error","is_api_error_message":true}`)
+	fmt.Printf(`{"type":"result","subtype":"success","is_error":true,"api_error_status":%s,"terminal_reason":"api_error","result":"API Error: %s"}`+"\n",
+		status, said)
+	return 1
 }
 
 func appendTo(name, text string) {

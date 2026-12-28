@@ -287,26 +287,105 @@ func (w Workspace) Delete(ctx context.Context) error {
 // DropRun deletes what the runner's clone has of a run by its name, such as
 // 12-20261227T120000Z. Git deletes the commits themselves some time after that.
 func DropRun(ctx context.Context, clone, name string) error {
-	name, err := jobunit.JoinName(name)
+	refs, err := refsOf(ctx, clone, name)
 	if err != nil {
 		return err
 	}
-	all, err := Git(ctx, clone, "for-each-ref", "--format=%(refname)", runRefs)
-	if err != nil {
-		return err
-	}
-	for ref := range strings.Lines(all) {
-		ref = strings.TrimSpace(ref)
-		run, _, _ := strings.Cut(strings.TrimPrefix(ref, runRefs), "/")
-		// See jobunit.RunName. The workspaces for checks and reviews have one part more.
-		if parts := strings.Split(run, "-"); len(parts) < 4 || parts[3] != name {
-			continue
-		}
+	for _, ref := range refs {
 		if _, err := Git(ctx, clone, "update-ref", "-d", ref); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// Of returns the workspaces that a run may have had, by the run's name: its own, and
+// those for checks and reviews. They have what it takes to fetch and to delete them.
+func Of(ctx context.Context, clone, name string) ([]Workspace, error) {
+	if _, err := os.Stat(clone); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	refs, err := refsOf(ctx, clone, name)
+	if err != nil {
+		return nil, err
+	}
+	var all []Workspace
+	for _, ref := range refs {
+		run, isStart := strings.CutSuffix(strings.TrimPrefix(ref, runRefs), "/start")
+		if !isStart {
+			continue
+		}
+		commit, err := Git(ctx, clone, "rev-parse", "--verify", ref+"^{commit}")
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, Workspace{Run: fromRef.Replace(run), Clone: clone, Start: commit})
+	}
+	return all, nil
+}
+
+// IsOwn says whether it is the workspace of the run itself, and not one for checks or
+// reviews, which have one part more in their name.
+func (w Workspace) IsOwn() bool { return strings.Count(w.Run, "-") == ownParts-1 }
+
+// ownParts is how many parts jobunit.RunName joins.
+const ownParts = 4
+
+// refsOf returns the refs in the runner's clone that a run made, by the run's name.
+func refsOf(ctx context.Context, clone, name string) ([]string, error) {
+	name, err := jobunit.JoinName(name)
+	if err != nil {
+		return nil, err
+	}
+	name = toRef.Replace(name)
+	all, err := Git(ctx, clone, "for-each-ref", "--format=%(refname)", runRefs)
+	if err != nil {
+		return nil, err
+	}
+	var refs []string
+	for _, ref := range strings.Fields(all) {
+		run, _, _ := strings.Cut(strings.TrimPrefix(ref, runRefs), "/")
+		if parts := strings.Split(run, "-"); len(parts) >= ownParts && parts[ownParts-1] == name {
+			refs = append(refs, ref)
+		}
+	}
+	return refs, nil
+}
+
+// Keep has git keep a commit of the run in the runner's clone, until DropRun.
+func (w Workspace) Keep(ctx context.Context, commit string) error {
+	_, err := w.git(ctx, "update-ref", w.ref("finished"), commit)
+	return err
+}
+
+// staleLock is longer than git holds a lock on a ref or a setting.
+const staleLock = time.Minute
+
+// DropStaleLocks deletes the lock files on refs and settings that a killed git left in
+// the runner's clone. With them there, no later git could change either.
+func DropStaleLocks(clone string) error {
+	return filepath.WalkDir(clone, func(path string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // another run is at work there
+		}
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if path == filepath.Join(clone, "objects") { // git tidies up there itself, and may take long
+				return fs.SkipDir
+			}
+			return nil
+		}
+		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) || err == nil && (filepath.Ext(path) != ".lock" || time.Since(info.ModTime()) < staleLock) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return os.Remove(path)
+	})
 }
 
 // cook runs this program's own part inside the job unit, in the unit for checks,
@@ -327,11 +406,15 @@ func (w Workspace) cook(ctx context.Context, handIn func(folder string) error, o
 
 // ref returns the name of one of the run's refs in the runner's clone.
 func (w Workspace) ref(name string) string {
-	// A ref can't hold these characters of a run's name, and a run's name can't
-	// hold the ones in their place.
-	run := strings.NewReplacer(`\`, "=", ":", "+", ".", "%").Replace(w.Run)
-	return runRefs + run + "/" + name
+	return runRefs + toRef.Replace(w.Run) + "/" + name
 }
+
+// A ref can't hold these characters of a run's name, and a run's name can't hold the
+// ones in their place.
+var (
+	toRef   = strings.NewReplacer(`\`, "=", ":", "+", ".", "%")
+	fromRef = strings.NewReplacer("=", `\`, "+", ":", "%", ".")
+)
 
 // ownSettings keeps the maintainer's settings away from git.
 var ownSettings = []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}

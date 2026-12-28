@@ -1,6 +1,8 @@
 package claude
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -125,5 +127,34 @@ func TestProgramIsFoundWhereClaudeCodeInstallsItself(t *testing.T) {
 	}
 	if got, err := Program(); err != nil || got != want {
 		t.Errorf("Claude Code is at %q (%v), want %q", got, err, want)
+	}
+}
+
+// The lines are those of Claude Code 2.1.358 with servers that refuse the connection,
+// answer 529 and answer 400.
+func TestAServerOutOfReachIsNotTheSessionsFault(t *testing.T) {
+	t.Parallel()
+	const message = `{"type":"assistant","error":"%s","is_api_error_message":true}` + "\n"
+	const end = `{"type":"result","subtype":"success","is_error":true,"api_error_status":%s,"terminal_reason":"api_error"}` + "\n"
+	server, other := fmt.Sprintf(message, "server_error"), fmt.Sprintf(message, "unknown")
+	for name, tt := range map[string]struct {
+		printed string
+		broken  bool
+	}{
+		"no connection":                      {server + fmt.Sprintf(end, "null"), true},
+		"overloaded":                         {server + fmt.Sprintf(end, "529"), true},
+		"a request that the API refuses":     {other + fmt.Sprintf(end, "400"), false},
+		"a fault that was over by the end":   {server + other + fmt.Sprintf(end, "400"), false},
+		"an end for another reason after it": {server + `{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"other"}`, false},
+	} {
+		var o output
+		if _, err := o.Write([]byte(tt.printed)); err != nil {
+			t.Fatal(err)
+		}
+		_, err := o.answer(1)
+		broken, ok := errors.AsType[run.BrokenError](err)
+		if ok != tt.broken || ok && broken.Cause != run.MayPass {
+			t.Errorf("%s: got %v (%q), want a broken job: %v", name, err, broken.Cause, tt.broken)
+		}
 	}
 }

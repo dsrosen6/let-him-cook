@@ -5,7 +5,7 @@ build:
 
 # The everyday tests: no root, no GitHub App, no Claude usage.
 test:
-	go test -race ./...
+	go test -race -timeout 20m ./...
 
 # The tests of the real job unit, in an LXD container that is deleted afterwards.
 systemd-test:

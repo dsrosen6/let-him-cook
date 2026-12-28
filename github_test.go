@@ -174,6 +174,7 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 	mux.HandleFunc("GET /api/repos/owner/repo/contents/{path...}", g.getFile)
 	mux.HandleFunc("GET /signed/{name}", g.getAttachment)
 	mux.HandleFunc("POST /api/repos/owner/repo/pulls", g.openPull)
+	mux.HandleFunc("GET /api/repos/owner/repo/pulls", g.pullsFrom)
 	mux.HandleFunc("PATCH /api/repos/owner/repo/pulls/{number}", g.rewritePull)
 	mux.HandleFunc("POST /api/repos/owner/repo/issues/{number}/comments", g.addComment)
 	g.handleApp(mux)
@@ -323,10 +324,35 @@ func (g *fakeGitHub) openPull(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if g.failing(w, "open pull") {
+		return
+	}
 	pull.Number = firstPull + len(g.pulls)
 	pull.Address = fmt.Sprintf("%s/owner/repo/pull/%d", g.url, pull.Number)
 	g.pulls = append(g.pulls, pull)
+	if g.failing(w, "open pull, only the answer") {
+		return
+	}
 	respond(w, http.StatusCreated, pull)
+}
+
+// pullsFrom lists the pull requests from a branch, newest first.
+func (g *fakeGitHub) pullsFrom(w http.ResponseWriter, r *http.Request) {
+	head := r.URL.Query().Get("head")
+	branch, ours := strings.CutPrefix(head, "owner:")
+	if !ours || r.URL.Query().Get("state") != "all" {
+		g.unknown(w, r)
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	found := []fakePull{}
+	for _, pull := range slices.Backward(g.pulls) {
+		if pull.Head == branch && !pull.fork {
+			found = append(found, pull)
+		}
+	}
+	respond(w, http.StatusOK, found)
 }
 
 // notAllowed are the requests that cook must never make, by what they do. The

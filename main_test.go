@@ -23,6 +23,7 @@ import (
 	"github.com/dsrosen6/let-him-cook/cmd"
 	"github.com/dsrosen6/let-him-cook/jobunit"
 	"github.com/dsrosen6/let-him-cook/prompttest"
+	"golang.org/x/sys/unix"
 )
 
 // The tests run cook as a process of its own, the way a person or systemd does.
@@ -160,8 +161,8 @@ var standIns = map[string]func(args []string) int{
 			return startWithoutRestrictions(args[len(args)-1])
 		case "stop":
 			pid, err := os.ReadFile(server(args[1] + ".pid"))
-			if err != nil {
-				return 1
+			if os.IsNotExist(err) {
+				return 0 // as for any unit that isn't going
 			}
 			group, err := strconv.Atoi(string(pid))
 			if err != nil {
@@ -248,6 +249,7 @@ func startWithoutRestrictions(unit string) int {
 		cmd.Env = append(cmd.Env, "CREDENTIALS_DIRECTORY="+credentials)
 	}
 	cmd.Stderr = os.Stderr
+	unix.CloseOnExec(3) // the lock of a shift, see startShift: the unit outlives a killed one
 	// As systemd does, end everything that the unit started when it ends.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {

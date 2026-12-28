@@ -248,6 +248,15 @@ func (t Text) visible() (string, bool) {
 
 func (p part) texts() []Text { return append([]Text{p.Body}, p.Comments...) }
 
+// words are the title and all that is written below it.
+func (p part) words() []string {
+	words := []string{p.Title}
+	for _, text := range p.texts() {
+		words = append(words, text.Body)
+	}
+	return words
+}
+
 // own returns the texts that aren't background.
 func (r request) own() []Text {
 	if r.pull != nil {

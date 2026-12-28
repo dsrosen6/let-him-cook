@@ -100,14 +100,13 @@ func (r Runner) look(ctx context.Context, labels job.Labels) error {
 	}
 	number := r.kept.Number
 	state, err := r.Tracker.State(ctx, number)
-	switch {
-	case err != nil:
+	if err != nil {
 		return fmt.Errorf("looking whether issue %d is still to be built: %w", number, err)
-	case !state.Open:
-		return cancelledError{fmt.Errorf("the run was cancelled, because issue %d was closed", number)}
-	case r.Scheduled && !hasLabel(state, labels.Ready):
-		return cancelledError{fmt.Errorf("the run was cancelled, because the label %s was taken off issue %d", labels.Ready, number)}
-	case !hasLabel(state, labels.InProgress):
+	}
+	if err := r.stillWanted(state, labels.Ready); err != nil {
+		return err
+	}
+	if !hasLabel(state, labels.InProgress) {
 		r.kept.InProgress = true
 		r.save()
 		if err := r.Tracker.AddLabel(ctx, number, labels.InProgress); err != nil {
@@ -167,6 +166,10 @@ func (r Runner) handOver(ctx context.Context, labels job.Labels, kept bool, err 
 		}
 	}
 
+	// While ready is on, a later start builds the issue again, and would comment again.
+	if labelErr := insist(func(bool) error { return r.Tracker.RemoveLabel(ctx, number, labels.Ready) }); labelErr != nil {
+		return errors.Join(err, fmt.Errorf("handing issue %d to a person: %w", number, labelErr))
+	}
 	r.settled(fmt.Sprintf("%s add the %s label, or run: cook run %d", before, labels.Ready, number))
 	text := e.why
 	if !e.refused {
@@ -179,7 +182,7 @@ func (r Runner) handOver(ctx context.Context, labels job.Labels, kept bool, err 
 		text = questionTag + "\n" + text
 	}
 	next := fmt.Sprintf("\n\n%s add the %s label.", before, prompt.Code(labels.Ready))
-	labelErr := errors.Join(r.Tracker.RemoveLabel(ctx, number, labels.Ready), r.Tracker.AddLabel(ctx, number, labels.Waiting))
+	labelErr := r.Tracker.AddLabel(ctx, number, labels.Waiting)
 	commentErr := r.comment(ctx, number, text+next)
 	if refusal, refused := errors.AsType[limit.Refusal](commentErr); refused {
 		err = errors.Join(err, commentErr)

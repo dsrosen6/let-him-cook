@@ -58,3 +58,20 @@ func TestNoRequestCarriesTheToken(t *testing.T) {
 		t.Errorf("GitHub received %q, and a comment without the token ended with: %v", received, err)
 	}
 }
+
+func TestOnlyARefusalCountsAsARefusedPush(t *testing.T) {
+	t.Parallel()
+	for said, want := range map[string]bool{
+		" ! [remote rejected] a -> b (pre-receive hook declined)":                                      true,
+		" ! [remote rejected] a -> b (protected branch hook declined)":                                 true,
+		"fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403": true,
+		" ! [remote rejected] a -> b (Internal Server Error)":                                          false,
+		" ! [rejected] a -> b (fetch first)":                                                           false,
+		"fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 502": false,
+		"fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com":    false,
+	} {
+		if got := refusesPush(said); got != want {
+			t.Errorf("%q counts as refused: %v, want %v", said, got, want)
+		}
+	}
+}

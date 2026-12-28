@@ -87,6 +87,7 @@ func writeState(out io.Writer, r run.Record, now time.Time) {
 		run.EndInterrupted: "was interrupted",
 		run.EndFailed:      "failed",
 		run.EndKilled:      "was killed",
+		run.EndWaits:       "finished its work, and not all of that is on GitHub yet",
 	}[r.End]
 	if r.End == run.EndHandedOver && r.FollowUp {
 		state = "It ended without a push, and a comment on the pull request says why"
@@ -181,7 +182,9 @@ func newStopCmd(outside Outside) *cobra.Command {
 Run it in a clone of the repo. The issue loses the ready label, gets the waiting
 label and a comment, and isn't built again until somebody asks for it. A pull request
 gets a comment too, and goes on with the next one of yours. The work so far is kept on
-this server, and cook unfinished lists it.`,
+this server, and cook unfinished lists it.
+
+It does the same with finished work that waits to be pushed, which is then never pushed.`,
 		Example: "  cook stop 12",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -199,9 +202,16 @@ this server, and cook unfinished lists it.`,
 				return err
 			}
 			if !found {
-				// A killed run can have left its label.
 				r, err := runner(outside, repo, out)
 				if err == nil {
+					if ended, found, err = r.Drop(cmd.Context(), number); found && err == nil {
+						writeState(out, ended, outside.Clock.Now())
+						return nil
+					}
+					if found || err != nil {
+						return err
+					}
+					// A killed run can have left its label.
 					err = r.CorrectLabels(cmd.Context())
 				}
 				return errors.Join(fmt.Errorf("no run of %d is going; see how the last one ended with: cook status %d", number, number), err)

@@ -44,7 +44,11 @@ not while the pull request that it was for is open.`,
 			fmt.Fprintf(out, "Unfinished work of %s. To get it as branches, run git fetch origin and then the command under it.\n", repo)
 			for _, u := range all {
 				what := u.Work.String() // such as issue 12
-				fmt.Fprintf(out, "\n%s, from the run of %s\n", strings.ToUpper(what[:1])+what[1:], u.Started.Local().Format("2006-01-02 15:04:05"))
+				waits := ""
+				if u.Waits {
+					waits = ", finished and waiting to be pushed"
+				}
+				fmt.Fprintf(out, "\n%s, from the run of %s%s\n", strings.ToUpper(what[:1])+what[1:], u.Started.Local().Format("2006-01-02 15:04:05"), waits)
 				for _, bundle := range u.Bundles {
 					branches := fmt.Sprintf("unfinished/%d-%s", u.Work.Number, u.Started.Format("20060102T150405Z"))
 					if name := filepath.Base(bundle); name != workspace.Bundle {
@@ -53,7 +57,7 @@ not while the pull request that it was for is open.`,
 					fmt.Fprintf(out, "  git fetch '%s' '%s*:refs/heads/%s/*'\n", bundle, workspace.BundleRefs, branches)
 				}
 			}
-			fmt.Fprintf(out, "\nThe schedule deletes such work %d days after its run ended, but not while its pull request is open.\n", run.KeepUnfinishedDays)
+			fmt.Fprintf(out, "\nThe schedule deletes such work %d days after its run ended, but not while its pull request is open or it waits to be pushed.\n", run.KeepUnfinishedDays)
 			return nil
 		},
 	}

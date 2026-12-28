@@ -275,13 +275,11 @@ func TestWhatMayPassIsReportedAfterADay(t *testing.T) {
 	// The day starts anew after a start that worked. A run that changes nothing counts
 	// as one that failed, and a daily job as failing for a day at its second start.
 	r.hub.addIssue(13, "Another", "")
-	r.hub.refusePushes()
+	r.hub.fail("open pull", 100)
 	contains(t, r.at(2*day, "builds"), "That may pass by itself.")
 	r.at(3*day, "builds")
 	contains(t, r.report().body, "No start has worked for a full day.", "since 2026-12-29 at 12:00 UTC")
-	if err := os.Remove(r.hub.refused); err != nil {
-		t.Fatal(err)
-	}
+	r.hub.fail("open pull", 0)
 	r.at(4*day, "builds")
 	r.closed()
 	r.wantBuilt(12, 13)
