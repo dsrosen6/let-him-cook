@@ -147,6 +147,10 @@ base() { git checkout -q main; put ` + ci + ` newer; put ` + own + ` newer; git 
 			hub = newGitHub(t, dir)
 			script("git checkout -q -b work; " + tt.script)
 
+			signIn := filepath.Join(t.TempDir(), "github-token")
+			if err := os.WriteFile(signIn, []byte(gitHubToken+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			token := filepath.Join(t.TempDir(), "token")
 			if err := os.WriteFile(token, []byte(madeUpToken), 0o600); err != nil {
 				t.Fatal(err)
@@ -155,7 +159,7 @@ base() { git checkout -q main; put ` + ci + ` newer; put ` + own + ` newer; git 
 			if err != nil {
 				t.Fatal(err)
 			}
-			repo := gitHubAt(hub.url).Repo("owner/repo", check)
+			repo := gitHubAt(hub.url).Repo("owner/repo", check, signIn)
 			if _, err := repo.Fetch(t.Context(), dir, "main"); err != nil {
 				t.Fatal(err)
 			}

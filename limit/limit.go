@@ -62,7 +62,7 @@ func (c *Check) readToken() error {
 	token := strings.TrimSpace(string(text))
 	if !bearer.MatchString(token) {
 		return fmt.Errorf("%s doesn't hold a Claude token, and without it the runner can't look for it before it publishes; "+
-			"put the token from claude setup-token in that file", c.tokenFile)
+			"enter one with: cook token claude", c.tokenFile)
 	}
 	if !slices.Contains(c.tokens, token) {
 		c.tokens = append(c.tokens, token)

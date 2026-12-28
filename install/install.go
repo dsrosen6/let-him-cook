@@ -1,4 +1,5 @@
-// Package install creates the parts of let-him-cook that need root.
+// Package install creates the parts of let-him-cook that need root, and has the
+// tokens entered.
 package install
 
 import (
@@ -18,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/dsrosen6/let-him-cook/jobunit"
+	"github.com/dsrosen6/let-him-cook/token"
 )
 
 // oldestSystemd is the first version with PrivatePIDs=, which hides the
@@ -43,17 +45,25 @@ type rootCommand struct {
 	input string
 }
 
-// Run shows the root commands, runs them after a yes, and tests the job units.
-func Run(ctx context.Context, in io.Reader, out io.Writer, home string, unit JobUnit) error {
-	if os.Getuid() == 0 {
-		return errors.New("cook install was started as root; start it from your own account, and it calls sudo itself")
-	}
+// Run shows the root commands, runs them after a yes, tests the job units, and asks
+// for each token that was never entered.
+func Run(ctx context.Context, in io.Reader, out io.Writer, home string, unit JobUnit, tokens []token.Token) error {
 	if err := checkSystemd(ctx); err != nil {
 		return err
 	}
 	if err := exec.CommandContext(ctx, "pkaction", "--version").Run(); err != nil {
 		return fmt.Errorf("asking for the version of polkit: %w; cook needs polkit to start job units without a password; "+
 			"install it, on Ubuntu and Debian with: sudo apt install polkitd", err)
+	}
+	// Before anything changes, so that nobody ends up with half an installation.
+	for _, t := range tokens {
+		if missing, err := t.Missing(); err != nil {
+			return err
+		} else if missing {
+			if err := token.NeedTerminal(in); err != nil {
+				return fmt.Errorf("nothing was changed, because %s is missing: %w", t.Name, err)
+			}
+		}
 	}
 	commands, err := plan(ctx)
 	if err != nil {
@@ -98,6 +108,19 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, home string, unit Job
 		}
 	}
 	fmt.Fprintln(out, "\nThe job account, the job units and the root rule are ready.")
+	for _, t := range tokens {
+		missing, err := t.Missing()
+		if err != nil {
+			return err
+		}
+		if !missing {
+			fmt.Fprintf(out, "\nThis server has %s already. To replace it, run: %s\n%s", t.Name, t.Command, t.About())
+			continue
+		}
+		if err := t.Enter(ctx, in, out); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

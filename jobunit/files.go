@@ -35,9 +35,12 @@ func Handover() string { return filepath.Join(State, "handover") }
 // because the everyday tests have no mounts.
 var Inside = func(run string) string { return "/run/let-him-cook" }
 
+// credential is the name under which systemd hands a session the Claude token.
+const credential = "claude-token"
+
 // TokenPath is the file with the Claude token. The maintainer's account can
 // change what is in it, but can't put a link in its place.
-func TokenPath() string { return filepath.Join(State, "claude-token") }
+func TokenPath() string { return filepath.Join(State, credential) }
 
 // Kind is what a job unit is for. Both kinds have the same restrictions.
 type Kind string
@@ -118,7 +121,7 @@ func UnitFiles(maintainer int) []UnitFile {
 	for _, kind := range Kinds() {
 		token := ""
 		if kind == Session {
-			token = "LoadCredential=claude-token:" + TokenPath() + "\n"
+			token = "LoadCredential=" + credential + ":" + TokenPath() + "\n"
 		}
 		files = append(files, UnitFile{
 			Name: "let-him-cook-" + string(kind) + "@.service",

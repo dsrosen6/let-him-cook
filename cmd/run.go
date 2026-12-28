@@ -11,6 +11,7 @@ import (
 	"github.com/dsrosen6/let-him-cook/jobunit"
 	"github.com/dsrosen6/let-him-cook/limit"
 	"github.com/dsrosen6/let-him-cook/run"
+	"github.com/dsrosen6/let-him-cook/token"
 	"github.com/spf13/cobra"
 )
 
@@ -57,7 +58,7 @@ isn't used. The settings are those of the approved copy, which cook apply update
 				Home:     home,
 				Repo:     repo,
 				Claude:   claudeCode,
-				Tracker:  outside.GitHub.Repo(repo, check),
+				Tracker:  outside.GitHub.Repo(repo, check, token.GitHubPath(home, repo)),
 				Sessions: claude.Code{},
 				Clock:    outside.Clock,
 				Out:      cmd.OutOrStdout(),

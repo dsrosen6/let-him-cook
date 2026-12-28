@@ -21,6 +21,11 @@ import (
 	"github.com/dsrosen6/let-him-cook/workspace"
 )
 
+// onlyTheToken clears what a repo's own .claude/settings.json can set, and what
+// Claude Code would use in place of the Claude token. Settings on the command line
+// win over those of a repo.
+const onlyTheToken = `{"env":{"ANTHROPIC_API_KEY":"","ANTHROPIC_AUTH_TOKEN":""},"apiKeyHelper":""}`
+
 const (
 	// maxLine bounds what is held of a session's output. An answer is far smaller.
 	maxLine = 4 << 20
@@ -59,7 +64,7 @@ func (Code) Version(ctx context.Context, program string) (string, error) {
 
 // Build starts or continues a session in the workspace and waits for its answer.
 func (Code) Build(ctx context.Context, s run.Session) (run.Answer, workspace.Work, error) {
-	command := []string{jobunit.Claude, "--print", "--output-format", "json",
+	command := []string{jobunit.Claude, "--print", "--output-format", "json", "--settings", onlyTheToken,
 		"--model", s.Model.Name, "--effort", s.Model.Effort}
 	// What Claude Code keeps of a session is in its home folder, which is the
 	// workspace's.

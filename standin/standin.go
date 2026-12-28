@@ -17,6 +17,9 @@ import (
 )
 
 const (
+	// token is all that a stand-in session has to sign in with.
+	token = "made-up"
+
 	// The ids by which the API sees in a request how far the session is.
 	commandID = "toolu_standin_command"
 	answerID  = "toolu_standin_answer"
@@ -51,7 +54,7 @@ func Run(ctx context.Context, command []string, out, errOut io.Writer) error {
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool {
 		return strings.HasPrefix(v, "ANTHROPIC_") || strings.HasPrefix(v, "CLAUDE_")
 	})
-	cmd.Env = append(cmd.Env, "ANTHROPIC_BASE_URL=http://"+listener.Addr().String(), "CLAUDE_CODE_OAUTH_TOKEN=made-up")
+	cmd.Env = append(cmd.Env, "ANTHROPIC_BASE_URL=http://"+listener.Addr().String(), "CLAUDE_CODE_OAUTH_TOKEN="+token)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, out, errOut
 	return cmd.Run()
 }
@@ -68,6 +71,11 @@ type request struct {
 func serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages" {
 		http.Error(w, `{"type":"error","error":{"type":"not_found_error","message":"the stand-in API doesn't have this"}}`, http.StatusNotFound)
+		return
+	}
+	// Another login, such as the real token, has no business in a stand-in session.
+	if r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("X-Api-Key") != "" {
+		http.Error(w, `{"type":"error","error":{"type":"authentication_error","message":"a stand-in session signed in with something else than its made-up token"}}`, http.StatusUnauthorized)
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequest))

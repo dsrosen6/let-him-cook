@@ -22,6 +22,9 @@ func fakeClaude(args []string) int {
 		fmt.Println(cmp.Or(os.Getenv("STANDIN_CLAUDE_VERSION"), "2.1.358 (Claude Code)"))
 		return 0
 	}
+	if os.Getenv("STANDIN_CLAUDE") == "" {
+		return fakeTokenCheck(args)
+	}
 	asked, err := json.Marshal(args)
 	if err != nil {
 		panic(err)
@@ -95,6 +98,8 @@ func fakeClaude(args []string) int {
 	kind, does := "real", os.Getenv("STANDIN_CLAUDE")
 	if api := os.Getenv("ANTHROPIC_BASE_URL"); api != "" {
 		kind, does = "stand-in", cmp.Or(os.Getenv("STANDIN_CLAUDE_STANDIN"), "builds")
+		write("stand-in.env", strings.Join(os.Environ(), "\n"))
+		write("stand-in.json", string(asked))
 		if response, err := http.Head(api); err != nil || response.StatusCode != http.StatusNotFound {
 			panic(fmt.Sprint("the stand-in API answered ", response, err))
 		}
@@ -102,11 +107,7 @@ func fakeClaude(args []string) int {
 	appendTo("claude.sessions", kind+"\n")
 	undo := func() { fakeClaudeGit("revert", "--no-edit", "HEAD") }
 	token := func() string {
-		text, err := os.ReadFile(server("state/claude-token"))
-		if err != nil {
-			panic(err)
-		}
-		return strings.TrimSpace(string(text))
+		return os.Getenv("CLAUDE_CODE_OAUTH_TOKEN")
 	}
 	const (
 		rest  = `"decisions":[],"choices":[],"how_to_try":"","missing":[],"skipped":[]}`
@@ -238,6 +239,37 @@ func readServer(name string) string {
 		panic(err)
 	}
 	return string(text)
+}
+
+// fakeTokenCheck stands in for the real Claude Code, outside the job unit, with the
+// answers that it gave to a made-up token and to a made-up API. The text of the
+// token says what is wrong with it.
+func fakeTokenCheck(args []string) int {
+	if os.Getenv("STANDIN_SERVER") != "" {
+		asked, err := json.Marshal(args)
+		if err != nil {
+			panic(err)
+		}
+		write("check.json", string(asked))
+		write("check.env", strings.Join(os.Environ(), "\n"))
+	}
+	token := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN")
+	_, fault, _ := strings.Cut(token, "oat01-")
+	switch fault {
+	case "ended":
+		fmt.Println(`{"type":"result","subtype":"success","is_error":true,"api_error_status":401,` +
+			`"result":"Failed to authenticate. API Error: 401 OAuth access token is invalid."}`)
+	case "used-up":
+		fmt.Println(`{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"You've hit your limit"}`)
+	case "offline":
+		fmt.Printf(`{"type":"result","subtype":"success","is_error":true,"api_error_status":null,"result":"Can't connect with %s"}`+"\n", token)
+	case "crashes":
+		fmt.Fprintln(os.Stderr, "Segmentation fault with "+token)
+	default:
+		answer("null")
+		return 0
+	}
+	return 1
 }
 
 // answer ends a session the way Claude Code does with --output-format json.

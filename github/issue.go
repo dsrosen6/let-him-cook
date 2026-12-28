@@ -271,10 +271,17 @@ func (r Repo) Image(ctx context.Context, image run.Image) ([]byte, error) {
 		return nil, err
 	}
 	// GitHub's API sends the file itself only when it is asked for. Only the API
-	// may get a credential: the other addresses are signed or public.
+	// gets the token: the other addresses are signed or public.
+	if strings.HasPrefix(image.Address, r.server.API+"/") {
+		token, err := r.token()
+		if err != nil {
+			return nil, err
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
 	request.Header.Set("Accept", "application/vnd.github.raw+json")
 	request.Header.Set("User-Agent", "let-him-cook")
-	response, err := r.client.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return nil, err
 	}

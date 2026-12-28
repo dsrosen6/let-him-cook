@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -47,14 +48,19 @@ var Public = Server{
 type Repo struct {
 	server Server
 	name   string // such as owner/repo
-	client *http.Client
 	check  *limit.Check
+	// tokenFile is read for each request, so a token that a person replaces counts
+	// at once.
+	tokenFile string
 }
 
-// Repo returns the repo with a name such as owner/repo.
-func (s Server) Repo(name string, check *limit.Check) Repo {
-	return Repo{s, name, &http.Client{Timeout: time.Minute}, check}
+// Repo returns the repo with a name such as owner/repo. The runner signs in with
+// the token in the file.
+func (s Server) Repo(name string, check *limit.Check, tokenFile string) Repo {
+	return Repo{s, name, check, tokenFile}
 }
+
+var client = &http.Client{Timeout: time.Minute}
 
 // OpenPullRequest opens a pull request and returns its address.
 func (r Repo) OpenPullRequest(ctx context.Context, p run.PullRequest) (string, error) {
@@ -95,7 +101,7 @@ type refusal struct {
 func (r *refusal) Error() string { return fmt.Sprintf("GitHub answered %s: %s", r.text, r.reason) }
 
 // request makes one request to GitHub's API and reads the answer into got. Every
-// request but those for images is made here, so none gets past the check.
+// request with something from a run in it is made here, so none gets past the check.
 func (r Repo) request(ctx context.Context, method, address string, send, got any) error {
 	var body []byte
 	if send != nil {
@@ -107,28 +113,16 @@ func (r Repo) request(ctx context.Context, method, address string, send, got any
 	if err := r.check.Texts(address, string(body)); err != nil {
 		return err
 	}
-	request, err := http.NewRequestWithContext(ctx, method, address, bytes.NewReader(body))
+	token, err := r.token()
 	if err != nil {
 		return err
 	}
-	request.Header.Set("Accept", "application/vnd.github+json")
-	request.Header.Set("X-GitHub-Api-Version", "2026-03-10")
-	request.Header.Set("User-Agent", "let-him-cook")
-	response, err := r.client.Do(request)
+	answer, err := ask(ctx, token, method, address, body)
+	if no, ok := errors.AsType[*refusal](err); ok && no.status == http.StatusUnauthorized {
+		return fmt.Errorf("%w; the GitHub token of %s ended or was revoked, so replace it with: cook token github", err, r.name)
+	}
 	if err != nil {
 		return err
-	}
-	defer response.Body.Close()
-	answer, err := io.ReadAll(io.LimitReader(response.Body, maxAnswer))
-	if err != nil {
-		return fmt.Errorf("reading GitHub's answer: %w", err)
-	}
-	if response.StatusCode < 200 || response.StatusCode > 299 {
-		var said struct {
-			Message string `json:"message"`
-		}
-		_ = json.Unmarshal(answer, &said) // a proxy in between may answer in HTML
-		return &refusal{response.StatusCode, response.Status, job.Printable(said.Message)}
 	}
 	if err := json.Unmarshal(answer, got); err != nil {
 		return fmt.Errorf("reading GitHub's answer: %w", err)
@@ -136,10 +130,39 @@ func (r Repo) request(ctx context.Context, method, address string, send, got any
 	return nil
 }
 
+// ask makes one request to GitHub's API and returns the answer.
+func ask(ctx context.Context, token, method, address string, body []byte) ([]byte, error) {
+	request, err := http.NewRequestWithContext(ctx, method, address, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Accept", "application/vnd.github+json")
+	request.Header.Set("X-GitHub-Api-Version", "2026-03-10")
+	request.Header.Set("User-Agent", "let-him-cook")
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(io.LimitReader(response.Body, maxAnswer))
+	if err != nil {
+		return nil, fmt.Errorf("reading GitHub's answer: %w", err)
+	}
+	if response.StatusCode < 200 || response.StatusCode > 299 {
+		var said struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(answer, &said) // a proxy in between may answer in HTML
+		return nil, &refusal{response.StatusCode, response.Status, job.Printable(said.Message)}
+	}
+	return answer, nil
+}
+
 // Fetch brings a branch into the runner's clone and returns its newest commit.
 func (r Repo) Fetch(ctx context.Context, clone, branch string) (string, error) {
 	kept := fetched(branch)
-	if _, err := workspace.Git(ctx, clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+	if _, err := r.git(ctx, clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
 		r.remote(), "+refs/heads/"+branch+":"+kept); err != nil {
 		return "", err
 	}
@@ -160,7 +183,7 @@ func (r Repo) Push(ctx context.Context, p limit.Push) error {
 	if err := r.check.Push(ctx, p, base); err != nil {
 		return err
 	}
-	_, err = workspace.Git(ctx, p.Clone, "push", "--quiet", r.remote(), p.Commit+":refs/heads/"+p.Branch)
+	_, err = r.git(ctx, p.Clone, "push", "--quiet", r.remote(), p.Commit+":refs/heads/"+p.Branch)
 	return err
 }
 

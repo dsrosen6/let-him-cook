@@ -221,7 +221,8 @@ func newlyAllowed(before, now job.Repo) []string {
 		}
 		if slices.Contains(j.Lift, job.CIWorkflows) && !slices.Contains(lifted, job.CIWorkflows) {
 			sentences = append(sentences, fmt.Sprintf("Lifted limit %s: the job %s can change the repo's CI workflow files, "+
-				"which GitHub runs with whatever secrets and rights the repo gives them.", job.CIWorkflows, j.Name))
+				"which GitHub runs with whatever secrets and rights the repo gives them. "+
+				"The GitHub token then needs the permission Workflows too, which cook token github checks.", job.CIWorkflows, j.Name))
 		}
 	}
 	return sentences
