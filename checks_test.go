@@ -289,6 +289,40 @@ func TestRunChecksTheBaseBranchFirst(t *testing.T) {
 	r.nothingPublished()
 }
 
+// A command can go on after a failure, so the end of its output may not show it.
+func TestAFailureBeforeALotOfOutputCanBeFound(t *testing.T) {
+	t.Parallel()
+	const (
+		failure = "--- FAIL: TestSetConfigKeyHidesToken"
+		where   = "To see all of it, run cook logs 12 and look for the line: $ echo '" + failure + "'\n"
+	)
+	command := "echo '" + failure + "'\nfor i in 1 2 3 4 5 6 7 8; do echo 'ok " + strings.Repeat("x", 200) + "'; done; echo FAIL; exit 1"
+
+	r := newChecked(t, []string{command}, nil)
+	out := r.mustFail("leaves good")
+	contains(t, out, "the job is broken", "only the end of what it printed", where, "\nFAIL\n")
+	contains(t, r.must("status", "12"), "only the end of what it printed", where)
+	contains(t, r.must("logs", "12"), "\n$ echo '"+failure+"'\n", "\n"+failure+"\nok ")
+
+	// All of a short output is shown, so nothing says that it was cut.
+	r.setChecks([]string{failingCheck}, nil)
+	r.setClock(startOfTests.Add(time.Hour))
+	out = r.mustFail("leaves good")
+	contains(t, out, "what it printed:\n"+secrets)
+	lacks(t, out, "only the end", "cook logs")
+}
+
+// The schedule tries a broken job again without a run, so there is no log to name.
+func TestATryWithoutARunNamesNoLog(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t)
+	r.setChecks([]string{"echo " + strings.Repeat("x", 2000) + "; exit 1"}, nil)
+	contains(t, r.at(0, "builds"), "run cook logs 12 and look for the line: $ echo xxx")
+	again := r.at(time.Hour, "builds")
+	contains(t, again, "the job is still broken", "The rest wasn't kept")
+	lacks(t, again, "cook logs")
+}
+
 func TestRunRemembersAPassOnTheBaseBranch(t *testing.T) {
 	t.Parallel()
 	// It fails the first time that it ever runs.
