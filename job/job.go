@@ -212,7 +212,9 @@ func readRepo(t *table) Repo {
 		Checks:     t.list("checks", "a command", `checks = ["go test ./..."], or checks = [] for none`, filled),
 		FullChecks: t.list("full_checks", "a command", `full_checks = ["make e2e"], or full_checks = [] for none`, filled),
 		Hosts: t.list("hosts", "an exact host name in lower case, without https:// or a port",
-			`hosts = ["proxy.golang.org"], or hosts = [] for none`, hostName.MatchString),
+			`hosts = ["proxy.golang.org", "storage.googleapis.com"], or hosts = [] for none. `+
+				"A Go repo often needs both of these hosts, but anyone can store files on storage.googleapis.com, "+
+				"so granting it gives a session more reach than Go packages", hostName.MatchString),
 		Env: map[string]string{},
 	}
 

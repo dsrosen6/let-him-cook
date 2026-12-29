@@ -211,6 +211,25 @@ func TestReadReportsBadSettings(t *testing.T) {
 	}
 }
 
+// Go's proxy redirects some downloads to storage.googleapis.com, where anyone can
+// store files.
+func TestTheExampleForHostsSaysWhatItGrants(t *testing.T) {
+	const line = `hosts = ["proxy.golang.org", "sum.golang.org"]`
+	for name, wrong := range map[string]string{
+		"missing":     "",
+		"not a list":  `hosts = "proxy.golang.org"`,
+		"a wrong one": `hosts = ["https://proxy.golang.org"]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := example()
+			files["repo.toml"] = strings.Replace(repoToml, line, wrong, 1)
+			fails(t, files, 1, `hosts = ["proxy.golang.org", "storage.googleapis.com"], or hosts = [] for none. `,
+				"A Go repo often needs both",
+				"anyone can store files on storage.googleapis.com, so granting it gives a session more reach than Go packages")
+		})
+	}
+}
+
 func TestReadReportsBadFiles(t *testing.T) {
 	const instructions = "jobs/build-issues/instructions.md"
 	tests := []struct {
