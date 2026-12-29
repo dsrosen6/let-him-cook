@@ -1,0 +1,14 @@
+# Job files with every setting in use, in the newest format. Each release keeps a copy
+# of this folder under its tag, and later versions have to go on reading that copy.
+format = 1
+tracker = "github"
+base = "main"
+checks = ["go vet ./...", "go test ./..."]
+full_checks = ["go test -race ./..."]
+hosts = ["proxy.golang.org", "sum.golang.org"]
+env = { PATH = "/usr/local/go/bin:/usr/bin:/bin" }
+
+[labels]
+ready = "ready-for-agent"
+in_progress = "in-progress"
+waiting = "needs-maintainer"

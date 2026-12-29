@@ -10,6 +10,8 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/release.sh
+      - scripts/earlier-releases.sh
+      - scripts/all-passed.sh
       - plugin/.claude-plugin/plugin.json
 
 permissions:
@@ -62,9 +64,31 @@ jobs:
           "$PROGRAM" --version | tee version
           test "$(cat version)" = "cook version $(jq -r .version plugin/.claude-plugin/plugin.json)"
 
+  # From the second release on: an update from the one before, an undo, and the job
+  # files of all earlier ones. It has the machine of the systemd tests.
+  earlier:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install Claude Code
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+      - name: Compare with the releases before
+        env:
+          CGO_ENABLED: "0"
+          COOK_THROWAWAY_MACHINE: "yes"
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/earlier-releases.sh
+
   dry-run:
     if: github.event_name != 'push'
-    needs: [tests, build, start]
+    needs: [tests, build, start, earlier]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env: &identity
@@ -82,7 +106,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push'
-    needs: [tests, build, start]
+    needs: [tests, build, start, earlier]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
