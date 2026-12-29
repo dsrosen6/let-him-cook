@@ -141,6 +141,9 @@ func Quiet(ctx context.Context, home, repo string) error {
 	if len(g.Lists) > 0 {
 		return fmt.Errorf("a list of runs of %s started in the meantime", repo)
 	}
+	if g.Rehearsal {
+		return fmt.Errorf("a rehearsal of %s started in the meantime", repo)
+	}
 	if g.Any() {
 		return fmt.Errorf("a run of %s started in the meantime", repo)
 	}

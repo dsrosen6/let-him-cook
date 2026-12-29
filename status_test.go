@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -363,6 +364,7 @@ func TestStatusNamesEachRecordThatIsDamaged(t *testing.T) {
 	r := newScheduled(t)
 	r.shift("builds")
 	for file, what := range map[string]string{"starts/build-issues.json": "The last start: ", "broken/build-issues.json": "Whether the job is broken: ",
+		"rehearsals/build-issues.json":     "The last rehearsal: ",
 		"records/12-20261227T120000Z.json": "The records of the runs: "} {
 		if err := os.MkdirAll(filepath.Dir(r.state(file)), 0o700); err != nil {
 			t.Fatal(err)
@@ -435,4 +437,66 @@ func TestStatusBeforeTheFirstApply(t *testing.T) {
 	r := runnable{clone: c, hub: newHub(c)}
 	contains(t, r.must("status"), "This server has no job for owner/repo.", "aren't applied on this server", "run: cook apply")
 	r.wantJob(false)
+}
+
+func TestStatusShowsTheLastRehearsal(t *testing.T) {
+	t.Parallel()
+	r := newPaused(t)
+	lacks(t, r.status(0), "rehearsal")
+	r.mustRehearse()
+	out := r.status(time.Hour)
+	inOrder(t, out, "is paused.\n", "Last start: none yet.\n", "Last rehearsal: 2026-12-27 12:00. It passed.\n", "Next start: none")
+	lacks(t, out, "0001", "isn't known", "What needs you")
+
+	r.hub.lack("in-progress")
+	r.mustFailRehearsal("labels")
+	contains(t, r.status(2*time.Hour), "Last rehearsal: 2026-12-27 13:00. It failed at: labels. To see why, or whether that is fixed, run: cook rehearse\n")
+}
+
+// A rehearsal uses the note of the last start, and must not change what is known of that.
+func TestStatusKeepsTheLastStartAfterARehearsal(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t)
+	r.hub.set(map[string]fakeIssue{"owner/repo#12": {title: "Not ready"}})
+	r.shift("builds")
+	r.setClock(startOfTests.Add(time.Hour))
+	r.mustRehearse()
+	contains(t, r.status(time.Hour), "Last start: 2026-12-27 12:00. It ended at 2026-12-27 12:00: Nothing is left to do.\n",
+		"Last rehearsal: 2026-12-27 13:00. It passed.")
+}
+
+func TestStatusDuringARehearsal(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t)
+	_, wait := r.rehearsing()
+	out := r.status(0)
+	contains(t, out, "is rehearsing.\n", "Last start: none yet.", "- a rehearsal, which starts no run", "The start at 2026-12-27 21:00 takes it.")
+	lacks(t, out, "working", "Its shift is going")
+	r.elapse("builds", 1)
+	contains(t, r.status(0), "Last start: 2026-12-27 12:00. It waits until the rehearsal has ended.")
+	pid, err := strconv.Atoi(r.left(shiftUnit + ".pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = wait()
+	r.shiftEnds()
+}
+
+// The crash of a rehearsal is none of a start.
+func TestStatusAfterARehearsalThatCrashed(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t)
+	_, wait := r.rehearsing()
+	r.madeUpServer.leavesUnits()
+	for _, p := range r.commands("shift") {
+		_ = syscall.Kill(p.pid, syscall.SIGKILL)
+	}
+	_, _ = wait()
+	r.crash("signal")
+	out := r.status(0)
+	contains(t, out, "is idle.", "Last start: none yet.")
+	lacks(t, out, "Last rehearsal", "What needs you")
 }

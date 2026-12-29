@@ -1,6 +1,7 @@
 package run
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -167,19 +168,29 @@ func (r Runner) lookAtRepo(ctx context.Context, repo job.Repo, theJob job.Job) e
 	if err != nil {
 		return err
 	}
-	broken := func(cause Cause, format string, args ...any) error {
-		return BrokenError{Cause: cause, Err: fmt.Errorf(format, args...), Names: setup.Missing}
+	return cmp.Or(r.issuesOff(setup), r.baseGone(setup, repo), r.labelGone(setup))
+}
+
+func (r Runner) issuesOff(setup Setup) error {
+	if setup.Issues {
+		return nil
 	}
-	switch {
-	case !setup.Issues:
-		return broken(IssuesOff, "GitHub Issues is off for %s; turn it on in the settings of the repo", r.Repo)
-	case !setup.Base:
-		return broken(BaseGone, "%s has no branch %s; correct base in repo.toml, commit it and run: cook apply", r.Repo, repo.Base)
-	case len(setup.Missing) > 0:
-		return broken(LabelGone, "%s has no label %s; add it on GitHub, or correct [labels] in repo.toml, commit it and run: cook apply",
-			r.Repo, strings.Join(setup.Missing, " and no label "))
+	return BrokenError{Cause: IssuesOff, Err: fmt.Errorf("GitHub Issues is off for %s; turn it on in the settings of the repo", r.Repo)}
+}
+
+func (r Runner) baseGone(setup Setup, repo job.Repo) error {
+	if setup.Base {
+		return nil
 	}
-	return nil
+	return BrokenError{Cause: BaseGone, Err: fmt.Errorf("%s has no branch %s; correct base in repo.toml, commit it and run: cook apply", r.Repo, repo.Base)}
+}
+
+func (r Runner) labelGone(setup Setup) error {
+	if len(setup.Missing) == 0 {
+		return nil
+	}
+	return BrokenError{Cause: LabelGone, Names: setup.Missing, Err: fmt.Errorf("%s has no label %s; add it on GitHub, or correct [labels] in repo.toml, commit it and run: cook apply",
+		r.Repo, strings.Join(setup.Missing, " and no label "))}
 }
 
 func (r Runner) setup(ctx context.Context, repo job.Repo, base string) (Setup, error) {
@@ -224,8 +235,7 @@ func (r Runner) tryAgain(ctx context.Context, repo job.Repo, theJob job.Job, cau
 // apart does something in the job unit that is no run: it touches no issue or pull
 // request and has no record. The workspace isn't made yet, and tip is its commit.
 func (r Runner) apart(ctx context.Context, repo job.Repo, theJob job.Job, do func(r Runner, space workspace.Workspace, tip string) error) error {
-	// A name of its own each time, because one that was killed can have left something.
-	r.kept = &keeping{Record: Record{Run: againName + r.Clock.Now().UTC().Format(runTime)}}
+	r = r.aside()
 	space, tip, _, err := r.workspace(ctx, repo, theJob.Name, nil)
 	if err != nil {
 		return err
@@ -237,13 +247,24 @@ func (r Runner) apart(ctx context.Context, repo job.Repo, theJob job.Job, do fun
 	}
 	defer end()
 	space.Programs = programs
-	err = do(r, space, tip)
+	defer r.dropAside(ctx, space)
+	return do(r, space, tip)
+}
+
+// aside returns the runner for something that is no run. It has a name of its own each
+// time, because one that was killed can have left something.
+func (r Runner) aside() Runner {
+	r.kept = &keeping{Record: Record{Run: againName + r.Clock.Now().UTC().Format(runTime)}}
+	return r
+}
+
+// dropAside deletes what the runner's clone has of it.
+func (r Runner) dropAside(ctx context.Context, space workspace.Workspace) {
 	if !r.kept.leftover { // the next start finds the workspace by these
 		if dropErr := workspace.DropRun(context.WithoutCancel(ctx), space.Clone, r.kept.Run); dropErr != nil {
 			fmt.Fprintf(r.Out, "The runner's clone keeps a commit that nothing needs: %v\n", dropErr)
 		}
 	}
-	return err
 }
 
 // worked notes that the job works, and closes the issue that says otherwise. What fails
@@ -492,8 +513,11 @@ func (t trouble) explain(repo job.Repo) (what, fix string) {
 // ReportCrash is what systemd starts when a start time or a shift failed without
 // recording why. The result is systemd's word for how it ended.
 func (r Runner) ReportCrash(ctx context.Context, jobName, result string) error {
+	if over, err := r.rehearsalCrashed(ctx, jobName); err != nil || over {
+		return err
+	}
 	start := note{At: r.Clock.Now()}
-	if n, err := readNote(notePath(r.Home, r.Repo, jobName)); err == nil {
+	if n, err := readNote(notePath(r.Home, r.Repo, jobName)); err == nil && n.started() {
 		start = n
 	}
 	_, why := r.approvedJob(jobName)

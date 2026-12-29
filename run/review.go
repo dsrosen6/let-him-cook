@@ -152,6 +152,8 @@ type reviews struct {
 	asked []Asked    // what the last of them says
 	added []addition // what reviewers added and none has settled
 	moved []string   // choices that they made decisions of
+
+	twoTries []string // checks that failed on the work and passed at the second try
 }
 
 // merged returns the builder's answer with what the reviewers added to it.

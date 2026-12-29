@@ -76,11 +76,25 @@ Each `[[schedule]]` entry in `job.toml` is a timer in `~/.config/systemd/user`. 
 
 | Command, in a clone | What it does |
 |---|---|
+| `cook rehearse` | Shows that a start time could start work, and what it would pick, without starting any |
 | `cook pause` | Starts no more scheduled runs, also after a reboot. The scheduled run that is going finishes. |
 | `cook pause --now` | Ends that run too. Its issue or pull request stays as it was, without a comment, and a new run takes it once the schedule is on again. |
 | `cook resume` | Turns scheduled runs on and shows the next start. As long as no run in the repo has opened a pull request that was reviewed, it says so and asks first. Missed starts aren't made up for. |
 
 Neither kind of pause touches a run that was started by hand. `cook pause` names those that are going, and `cook stop 12` ends one. `cook run 12` works while the job is paused.
+
+`cook rehearse` has systemd start the job the way a timer does, and the terminal follows it. It works while the job is paused, and while a shift is going it says so and starts nothing. It checks:
+
+- Claude Code, the Claude token, and the GitHub App with its permissions
+- the repo with its labels and base branch, a push that is only a dry run of a new branch, and write access to issues, by saving a label unchanged
+- the job unit, with the same attacks as `cook install`
+- a stand-in session, which spends no usage, and one very short real session that reads the usage. Being over a usage limit is no failure, but a reading that can't be made is.
+- `checks` on the base branch. A pass on the same commit from before counts, and `full_checks` aren't run.
+
+What fails is shown with its cause and its fix, and the checks that don't depend on it still go on. Write access to pull requests shows only in a trial run, such as `cook run 12`, because there is no way to test it without opening one. So does a rule of the repo that refuses a push.
+
+A rehearsal works on no issue or pull request and leaves nothing on GitHub. Ctrl-C or closing the terminal ends it, unlike a run, and it cleans up first. A start time that comes meanwhile waits until it has ended. The server keeps the result of the last one, and `cook status` shows it.
+
 
 A start time sets off a shift, which takes one run after another:
 
@@ -142,7 +156,14 @@ The logs and one short record of each run are kept for each repo in `~/.local/st
 
 Before every session, `cook` attacks both job units from inside, as `cook install` does. If anything is in reach that must not be, no session starts, and the message says what was reached and how to fix it. A run also keeps the `cook` and the Claude Code that it started with, as hard links where possible, so updating or deleting either doesn't affect it. In the unit, those two come first on `PATH`, before the usual system folders or the `PATH` in the repo's `env`.
 
-The repo's `checks` decide whether that goes on. They run on the base branch before any session starts, and a check that fails there twice ends the run, because then the job is broken. A pass is remembered for that commit. After the build they run on what the session committed, and the session gets two tries to repair a failure. `full_checks` run once after the review, with two tries of their own, after which `checks` run again too. If the work never passes, no pull request opens, and `cook run` names the check and shows the end of what it printed. When that isn't all, it also names the `cook logs` command and what to look for there, which is different each time that a check runs. Each command runs with `sh -c` in a fresh copy of the repo, so the list has to install what it needs, and `checks_limit` covers the whole list. Which checks run comes from the approved copy, so a session can't change that.
+The repo's `checks` decide whether that goes on. They run on the base branch before any session starts, and a check that fails there twice ends the run, because then the job is broken. A pass is remembered for that commit. After the build they run on what the session committed. A check that fails there is tried once more, for which the whole list runs again. If it then passes, the run goes on, and the pull request names the check below the line. If it fails again, the session gets two tries to repair it, and each repair is checked the same way. A check that ran out of time goes to the session at once. `full_checks` run once after the review, with two tries of their own, after which `checks` run again too. If the work never passes, no pull request opens, and `cook run` names the check and shows the end of what it printed. When that isn't all, it also names the `cook logs` command and what to look for there, which is different each time that a check runs. Each command runs with `sh -c` in a fresh copy of the repo, so the list has to install what it needs, and `checks_limit` covers the whole list, anew each time that it runs. Which checks run comes from the approved copy, so a session can't change that.
+
+The job unit has one cache that lasts from one round of checks to the next, and from one run to the next. Go's build cache, Go's modules and npm's packages are in it for every repo, so a round downloads only the modules and packages that no earlier one did.
+
+- **A session can change what is in it**, and later checks and sessions then use that, also those of other runs. This is accepted. Go compares a module with `go.sum` when it downloads it, and not each time that it uses it, so a changed module can go unnoticed. The checks that GitHub runs on a pull request don't use this cache.
+- **A Go tool that is started with `go run tool@version`** is kept there too, and the same holds for it. No `go.sum` covers it, so Go also needs `sum.golang.org` in `hosts`.
+- **Another place:** `GOMODCACHE` or `npm_config_cache` in the repo's `env` comes before what the unit sets.
+- **Modules and packages stay** until `cook uninstall` deletes the cache.
 
 Once `checks` pass, a new session reviews the change, with the model and effort of `review`. It gets the same copy of the issue and the builder's answer, but not the builder's conversation, and works in a copy that is thrown away. It answers with the form in `prompt/reviewer.schema.json`, where each finding is `must fix` or `minor`. While a must-fix finding is open and `fix_rounds` has one left, the findings go back to the builder's session, which marks each as fixed, rejected or left. Then `checks` and another new reviewer follow. A fix that changes nothing ends this. One that never passes `checks`, or ends with a question, a blocker or rewritten commits, is dropped. The last version that passed goes on, and the issue hears nothing of it. A repair for `full_checks` also gets a new reviewer, but no fix round after it. Findings that stay open are listed in the pull request. So are the decisions and skipped steps that a reviewer added, until a later reviewer says that they are settled or that the builder now names them itself. When two reviewers in a row leave no answer that can be read, the run goes on, and the pull request says that this wasn't reviewed.
 
@@ -233,7 +254,7 @@ Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake 
 
 `cook status`, run in a clone, says what the job is doing, when it starts next, and why it isn't doing more. It starts no session and changes nothing about the job or on GitHub.
 
-- **State:** whether the job is working, idle, paused or broken, why the last start ended, and the next start
+- **State:** whether the job is working, rehearsing, idle, paused or broken, why the last start ended, how the last rehearsal ended, and the next start
 - **What needs you:** each problem with the smallest fix, as a command when there is one. Examples are a broken job, job files in the last commit that differ from the approved copy, finished work that waits to be pushed, a list that ended before every number had its turn, and a removal that stopped partway.
 - **Steps that the job skips:** those that the repo's docs ask for and the newest finished work went without
 - **Usage:** the last figures with their age, and which start times they hold back
@@ -250,7 +271,7 @@ When GitHub can't be reached or the approved copy is damaged, it shows the rest 
 
 Both ask before they change anything:
 
-1. If a run or a list is going, they ask whether to wait for its end (`w`) or to end it now (`e`). `w` waits for the whole list. `e` ends the current run, which keeps its work and leaves its issue as it was, and nothing more of the list starts. Both turn the schedule off first, and it stays off until `cook resume` if you then stop. Any other answer changes nothing.
+1. If a run, a list or a rehearsal is going, they ask whether to wait for its end (`w`) or to end it now (`e`). `w` waits for the whole list. `e` ends the current run, which keeps its work and leaves its issue as it was, and nothing more of the list starts. Both turn the schedule off first, and it stays off until `cook resume` if you then stop. Any other answer changes nothing.
 2. They list unfinished work, finished work that waits to be pushed, and what runs left out of their pull requests, such as changes that were never committed. They offer to save it as the branches that `cook unfinished` names. That needs no network, and changes no branch that is there. `cook uninstall` asks for the path of a clone when it isn't run in one of that repo. Answers to comments that wait to be sent have no commits, so no branch can hold them.
 3. They say what goes and what stays, and name the work that would be lost. `cook uninstall` also shows each command that needs root. Then `cook apply` wants a code typed back, and `cook uninstall` a yes.
 

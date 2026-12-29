@@ -41,6 +41,8 @@ type Tracker interface {
 	// Push has a branch end at a commit of the clone. It makes the branch if it isn't
 	// there, and otherwise only adds commits. Without a commit it only checks the texts.
 	Push(ctx context.Context, p limit.Push) error
+	// TryPush asks whether a new branch could be pushed, and pushes nothing.
+	TryPush(ctx context.Context, clone, commit, branch string) error
 	OpenPullRequest(ctx context.Context, p PullRequest) (Opened, error)
 	// PullFrom returns the newest pull request from a branch, open or not. Its number is
 	// 0 when there is none.
@@ -62,6 +64,8 @@ type Tracker interface {
 	AddLabel(ctx context.Context, number int, name string) error
 	// RemoveLabel does nothing when the issue doesn't have the label.
 	RemoveLabel(ctx context.Context, number int, name string) error
+	// SaveLabel saves a label of the repo as it is, which takes write access to issues.
+	SaveLabel(ctx context.Context, name string) error
 	// AddBlocker marks an issue as blocked by another one, or returns
 	// ErrCannotBlock.
 	AddBlocker(ctx context.Context, number, blocker int) error
@@ -204,6 +208,9 @@ type Runner struct {
 	// Scheduled says that a start time set the run off. Such a run needs the ready
 	// mark, so taking it off cancels the run.
 	Scheduled bool
+	// Lacks is what keeps every run from starting, such as that there is no Claude Code.
+	// A shift returns it, once a rehearsal has said what is wrong.
+	Lacks error
 
 	kept *keeping // of the run that is going
 }

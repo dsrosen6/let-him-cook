@@ -32,10 +32,11 @@ func newStatusCmd(outside Outside) *cobra.Command {
 		Long: `Show what the job of this repo is doing, when it starts next, and why it isn't doing
 more.
 
-Run it in a clone of the repo. It says whether the job is working, idle, paused or
-broken, how the last start ended, and what is wrong, each with the smallest fix. It shows
-the last usage figures with their age. Then it asks GitHub what waits on a person, and why
-each ready issue isn't picked. Without GitHub, it shows the rest.
+Run it in a clone of the repo. It says whether the job is working, rehearsing, idle,
+paused or broken, how the last start and the last rehearsal ended, and what is wrong,
+each with the smallest fix. It shows the last usage figures with their age. Then it asks
+GitHub what waits on a person, and why each ready issue isn't picked. Without GitHub, it
+shows the rest.
 
 It starts no session and changes nothing about the job or on GitHub.
 
@@ -257,7 +258,7 @@ func writeItems(out io.Writer, title, none string, items []run.Item) {
 	}
 	fmt.Fprintf(out, "\n%s\n", title)
 	for _, item := range items {
-		writeItem(out, item.Number, item.Title, item.Why)
+		fmt.Fprintf(out, "  %d: %s\n     %s\n", item.Number, job.Printable(item.Title), job.Printable(item.Why))
 	}
 }
 

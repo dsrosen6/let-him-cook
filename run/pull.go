@@ -76,20 +76,28 @@ func (r *reviews) summary(a Answer) summary {
 		}
 		s.NotReviewed += ", because no reviewer gave an answer that can be read."
 	}
-	var passed []string
-	for _, command := range slices.Concat(repo.Checks, repo.FullChecks) {
+	if passed := slices.Concat(repo.Checks, repo.FullChecks); len(passed) > 0 {
+		s.Notes = append(s.Notes, "Checks that passed: "+checkNames(passed))
+	} else {
+		s.Notes = append(s.Notes, noChecks)
+	}
+	if len(r.twoTries) > 0 {
+		s.Notes = append(s.Notes, "Checks that needed two tries: "+checkNames(r.twoTries))
+	}
+	return s
+}
+
+// checkNames lists commands by their first lines.
+func checkNames(commands []string) string {
+	var names []string
+	for _, command := range commands {
 		first, rest, _ := strings.Cut(strings.TrimSpace(command), "\n")
 		if rest != "" {
 			first += " …"
 		}
-		passed = append(passed, prompt.Code(first))
+		names = append(names, prompt.Code(first))
 	}
-	if len(passed) > 0 {
-		s.Notes = append(s.Notes, "Checks that passed: "+strings.Join(passed, ", "))
-	} else {
-		s.Notes = append(s.Notes, noChecks)
-	}
-	return s
+	return strings.Join(names, ", ")
 }
 
 // with adds what stays of the text that the pull request has now, and whether the issue

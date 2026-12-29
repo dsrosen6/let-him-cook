@@ -93,6 +93,7 @@ func (r Runner) Overview(ctx context.Context) Overview {
 
 	if name != "" {
 		r.lastStart(&o, name)
+		r.lastRehearsal(&o, name)
 	}
 	if scheduleErr == nil {
 		r.nextStart(ctx, &o)
@@ -101,8 +102,11 @@ func (r Runner) Overview(ctx context.Context) Overview {
 	if o.Damaged || o.broken.Cause != "" {
 		states = append(states, "broken")
 	}
-	if o.going.Any() {
+	if g := o.going; len(g.Runs) > 0 || len(g.Lists) > 0 || g.Shift && !g.Rehearsal {
 		states = append(states, "working")
+	}
+	if o.going.Rehearsal {
+		states = append(states, "rehearsing")
 	}
 	if o.schedule.Starts > 0 && !o.schedule.On {
 		states = append(states, "paused")
@@ -123,11 +127,11 @@ func (r Runner) Overview(ctx context.Context) Overview {
 func (r Runner) lastStart(o *Overview, jobName string) {
 	t, found, troubleErr := readTrouble(troublePath(r.Home, r.Repo, jobName))
 	start, err := readNote(notePath(r.Home, r.Repo, jobName))
-	never := errors.Is(err, fs.ErrNotExist)
+	never := errors.Is(err, fs.ErrNotExist) || err == nil && !start.started()
 	if err != nil && !never {
 		o.unread("The last start", err)
 	}
-	if err == nil {
+	if err == nil && !never {
 		at := "Last start: " + start.At.Local().Format(clockTime)
 		end, ended, err := readEnd(r.Home, r.Repo, jobName)
 		switch {
@@ -142,7 +146,9 @@ func (r Runner) lastStart(o *Overview, jobName string) {
 				why = ", as below."
 			}
 			o.Times = append(o.Times, fmt.Sprintf("%s. %s %s%s", at, how, end.Ended.Local().Format(clockTime), why))
-		case o.going.Shift:
+		case o.going.Rehearsal && !start.Taken:
+			o.Times = append(o.Times, at+". It waits until the rehearsal has ended.")
+		case o.going.Shift && !o.going.Rehearsal:
 			o.Times = append(o.Times, at+". Its shift is going.")
 		default:
 			o.Times = append(o.Times, at+". How it ended isn't known, such as after a power cut or an update of cook. What it said is in: "+journal)
@@ -171,6 +177,28 @@ func (r Runner) lastStart(o *Overview, jobName string) {
 		o.Problems = append(o.Problems, Problem{"The last start failed: " + brief(t.Said),
 			"Nothing yet, because that may pass by itself. The next start tries again. The job counts as broken if none works for a full day."})
 	}
+}
+
+// lastRehearsal says when the last rehearsal was and how it ended.
+func (r Runner) lastRehearsal(o *Overview, jobName string) {
+	last, found, err := LastRehearsal(r.Home, r.Repo, jobName)
+	if err != nil {
+		o.unread("The last rehearsal", err)
+	}
+	if err != nil || !found {
+		return
+	}
+	how := "It passed."
+	if last.Failed() > 0 {
+		var failed []string
+		for _, check := range last.Checks {
+			if check.Result == TriedFailed {
+				failed = append(failed, check.What)
+			}
+		}
+		how = fmt.Sprintf("It failed at: %s. To see why, or whether that is fixed, run: cook rehearse", strings.Join(failed, ", "))
+	}
+	o.Times = append(o.Times, fmt.Sprintf("Last rehearsal: %s. %s", last.Started.Local().Format(clockTime), how))
 }
 
 // brief keeps the start of what a program printed.
@@ -399,7 +427,7 @@ func (o Overview) when(number int) string {
 		return "It waits until the job isn't broken any more."
 	case len(o.finished) > 0:
 		return "It waits until the finished work is pushed or dropped."
-	case o.going.Shift:
+	case o.going.Shift && !o.going.Rehearsal:
 		return "The shift that is going looks at it after its current run. " + byHand
 	case s.Starts == 0:
 		return "The schedule has no start times. " + byHand

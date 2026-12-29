@@ -5,6 +5,8 @@ import (
 	"os"
 	"strconv"
 
+	"github.com/dsrosen6/let-him-cook/claude"
+	"github.com/dsrosen6/let-him-cook/schedule"
 	"github.com/spf13/cobra"
 )
 
@@ -18,6 +20,14 @@ func newNoteStartCmd(outside Outside) *cobra.Command {
 		Hidden: true,
 		Args:   cobra.ExactArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if args[2] == schedule.Rehearsal {
+				// It may lack what a run needs, which only the shift can say.
+				r, err := crashReporter(outside, args[0], cmd.OutOrStdout())
+				if err != nil {
+					return err
+				}
+				return r.NoteRehearsal(args[1])
+			}
 			entry, err := strconv.Atoi(args[2])
 			if err != nil {
 				return fmt.Errorf("%q isn't the number of an entry", args[2])
@@ -38,9 +48,14 @@ func newShiftCmd(outside Outside) *cobra.Command {
 		Hidden: true,
 		Args:   cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			r, err := runner(outside, args[0], cmd.OutOrStdout())
-			if err != nil {
-				return err
+			r, lacks := runner(outside, args[0], cmd.OutOrStdout())
+			if lacks != nil {
+				var err error
+				if r, err = crashReporter(outside, args[0], cmd.OutOrStdout()); err != nil {
+					return err
+				}
+				r.Lacks = lacks
+				r.Claude, _ = claude.Program()
 			}
 			return r.Shift(cmd.Context(), args[1])
 		},

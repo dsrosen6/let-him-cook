@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -86,6 +87,26 @@ type Skipped struct {
 	// Edit is there when somebody without write access changed the issue after it was
 	// marked ready.
 	Edit *Edit
+}
+
+// Write says what would be picked next, and why nothing else is.
+func (c Choice) Write(out io.Writer, repo string) {
+	next := c.Next
+	switch {
+	case next.Number > 0:
+		fmt.Fprintf(out, "Next in %s is %s: %s\nNothing was started. To start it now, run: cook run %d\n",
+			repo, next, job.Printable(next.Title), next.Number)
+	case len(c.Skipped) > 0:
+		fmt.Fprintf(out, "Nothing in %s would be picked now.\n", repo)
+	default:
+		fmt.Fprintf(out, "Nothing in %s would be picked now, because no open issue has the ready label and no pull request of cook's has a new comment or a conflict.\n", repo)
+	}
+	if len(c.Skipped) > 0 {
+		fmt.Fprintln(out, "\nPassed over:")
+	}
+	for _, skipped := range c.Skipped {
+		fmt.Fprintf(out, "  %d: %s\n     %s\n", skipped.Number, job.Printable(skipped.Title), job.Printable(skipped.Why))
+	}
 }
 
 // candidates is all that a choice depends on.

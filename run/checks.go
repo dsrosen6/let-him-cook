@@ -50,6 +50,7 @@ type failure struct {
 	output  string // the end of it
 	whole   bool   // the output is all of it
 	rest    string // says where more of it is
+	tooLong bool   // the time in checks_limit ran out
 }
 
 // end returns the last bytes of the output.
@@ -147,12 +148,41 @@ func (c checks) on(ctx context.Context, what, commit string, commands []string) 
 		case ctx.Err() != nil:
 			return nil, fmt.Errorf("the checks were interrupted: %w", err)
 		case context.Cause(limited) == tooLong:
-			return out.failure(command, tooLong.Error(), c.runner.kept.rest(name)), nil
+			failed := out.failure(command, tooLong.Error(), c.runner.kept.rest(name))
+			failed.tooLong = true
+			return failed, nil
 		default:
 			return nil, fmt.Errorf("running the check %q: %w", job.Printable(command), err)
 		}
 	}
 	return nil, nil
+}
+
+// onWork is on for the builder's work. All commands run again after a failure, because
+// one can need what those before it left. The failure that comes back is of a check that
+// failed twice on this commit, or that ran out of time.
+func (c checks) onWork(ctx context.Context, what, commit string, commands []string, reviews *reviews) (*failure, error) {
+	var once []string // the checks that failed one time
+	for {
+		failed, err := c.on(ctx, what, commit, commands)
+		if err != nil {
+			return nil, err
+		}
+		passed := commands
+		if failed != nil {
+			passed = commands[:slices.Index(commands, failed.command)]
+		}
+		for _, command := range once {
+			if slices.Contains(passed, command) && !slices.Contains(reviews.twoTries, command) {
+				reviews.twoTries = append(reviews.twoTries, command)
+			}
+		}
+		if failed == nil || failed.tooLong || slices.Contains(once, failed.command) {
+			return failed, nil
+		}
+		once = append(once, failed.command)
+		fmt.Fprintf(c.runner.Out, "The check %q %s. Trying the checks once more.\n", job.Printable(failed.command), failed.how)
+	}
 }
 
 // built is what the builder's session made, as of its last answer.
@@ -182,7 +212,7 @@ func (c checks) pass(ctx context.Context, b built, reviews *reviews) (built, err
 	if b, err = reviews.rounds(ctx, b); err != nil {
 		return b, err
 	}
-	failed, err := c.on(ctx, "the work with full_checks", b.work.Commit, c.repo.FullChecks)
+	failed, err := c.onWork(ctx, "the work with full_checks", b.work.Commit, c.repo.FullChecks, reviews)
 	if err != nil || failed == nil {
 		return b, err
 	}
@@ -201,7 +231,7 @@ func (c checks) pass(ctx context.Context, b built, reviews *reviews) (built, err
 
 // checked returns the work once it passes checks.
 func (c checks) checked(ctx context.Context, b built, reviews *reviews) (built, error) {
-	failed, err := c.on(ctx, "the work", b.work.Commit, c.repo.Checks)
+	failed, err := c.onWork(ctx, "the work", b.work.Commit, c.repo.Checks, reviews)
 	if err != nil {
 		return b, err
 	}
@@ -224,7 +254,7 @@ func (c checks) repair(ctx context.Context, b built, failed *failure, commands [
 		if b = next; err != nil {
 			return b, err
 		}
-		if failed, err = c.on(ctx, "the repaired work", b.work.Commit, commands); err != nil {
+		if failed, err = c.onWork(ctx, "the repaired work", b.work.Commit, commands, reviews); err != nil {
 			return b, err
 		}
 	}
@@ -266,5 +296,5 @@ func (t *tail) trim() {
 func (t *tail) failure(command, how, rest string) *failure {
 	t.trim()
 	text := job.Printable(strings.ToValidUTF8(string(bytes.TrimSpace(t.end)), "?"))
-	return &failure{command, how, text, !t.cut, rest}
+	return &failure{command: command, how: how, output: text, whole: !t.cut, rest: rest}
 }

@@ -18,8 +18,8 @@ import (
 // a job unit. One that is left behind without its lock is that of an interrupted run.
 const programsFolder = "programs"
 
-// againName starts the name of what tries a broken job again or reads the usage, which
-// is no run.
+// againName starts the name of what tries a broken job again, reads the usage or
+// rehearses, which is no run.
 const againName = "again-"
 
 // begin locks the folder of a run and puts the run's own programs there. Call end once
@@ -146,6 +146,12 @@ func (r Runner) endRunOr(ctx context.Context, run string, unfetched func(error) 
 	halves, err := filepath.Glob(filepath.Join(folder, ".work-*"))
 	if err != nil {
 		return err
+	}
+	if strings.HasPrefix(run, againName) { // it has no work, only what a stand-in session made
+		halves = append(halves, filepath.Join(folder, workspace.Bundle))
+		if err := workspace.DropRun(ctx, r.clone(), run); err != nil {
+			return err
+		}
 	}
 	if err := os.RemoveAll(programs); err != nil {
 		return err

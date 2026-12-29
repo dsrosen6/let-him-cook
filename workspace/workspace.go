@@ -463,6 +463,20 @@ func InitClone(ctx context.Context, clone string) error {
 	return err
 }
 
+// EmptyCommit makes a commit without files and parents in the runner's clone, and returns
+// it. No ref leads to it, and it is the same one each time.
+func EmptyCommit(ctx context.Context, clone string) (string, error) {
+	tree, err := Git(ctx, clone, "hash-object", "-w", "-t", "tree", "/dev/null")
+	if err != nil {
+		return "", err
+	}
+	var by []string
+	for _, who := range []string{"AUTHOR", "COMMITTER"} {
+		by = append(by, "GIT_"+who+"_NAME=let-him-cook", "GIT_"+who+"_EMAIL=let-him-cook@localhost", "GIT_"+who+"_DATE=2026-01-01T00:00:00Z")
+	}
+	return GitWith(ctx, clone, by, nil, "commit-tree", "-m", "Nothing", tree)
+}
+
 // LockClone waits until no other run holds the clone. It is for the parts that all
 // runs share, such as the base branch, where git gives up when another git is at
 // work. Call unlock at the end.

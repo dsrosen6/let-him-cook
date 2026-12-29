@@ -195,19 +195,19 @@ func TestRunHasTheWorkReviewed(t *testing.T) {
 		{"a fix that amends the commit", 1, "leaves good, amends", "must fix, fixed 1", "build 2",
 			then(fixed, "full on build 2"), nil, []string{"Unresolved"}},
 		{"a fix whose check is repaired", 1, "leaves good, fast, better", "must fix, fixed 1", "build 3",
-			then(built, "session, turn 2", "fast on build 2", "session, turn 3", "fast on build 3", "review of build 3", "full on build 3"),
+			then(built, "session, turn 2", "fast on build 2", "fast on build 2", "session, turn 3", "fast on build 3", "review of build 3", "full on build 3"),
 			nil, []string{"Unresolved"}},
 		{"a fix that breaks the checks for good", 2, "leaves good, fast, fast, fast", "must fix", "build 1",
-			then(built, "session, turn 2", "fast on build 2", "session, turn 3", "fast on build 3", "session, turn 4", "fast on build 4", "full on build 1"),
+			then(built, "session, turn 2", "fast on build 2", "fast on build 2", "session, turn 3", "fast on build 3", "fast on build 3", "session, turn 4", "fast on build 4", "fast on build 4", "full on build 1"),
 			[]string{"problem 1 of review 1\nThe builder tried a fix, and the runner dropped it"}, []string{"The builder's answer: fixed"}},
 		{"a question in place of a fix", 1, "leaves good, asks", "must fix", "build 1", then(built, "session, turn 2", "full on build 1"),
 			[]string{"problem 1 of review 1"}, nil},
 		{"a repair for full_checks after a dropped fix", 1, "leaves full, asks, best", "must fix, fixed 1", "build 3",
-			then(built, "session, turn 2", "full on build 1", "full on base is good", "session, turn 3", "fast on build 3", "full on build 3", "review of build 3"),
+			then(built, "session, turn 2", "full on build 1", "full on build 1", "full on base is good", "session, turn 3", "fast on build 3", "full on build 3", "review of build 3"),
 			nil, []string{"Unresolved"}},
 		// The last review starts no round, even though two are left.
 		{"a repair for full_checks", 2, "leaves full, full, good", "nothing, must fix", "build 3",
-			then(built, "full on build 1", "full on base is good", "session, turn 2", "fast on build 2", "full on build 2",
+			then(built, "full on build 1", "full on build 1", "full on base is good", "session, turn 2", "fast on build 2", "full on build 2", "fast on build 2", "full on build 2",
 				"session, turn 3", "fast on build 3", "full on build 3", "review of build 3"),
 			[]string{"## Unresolved review findings\n\n**Must fix:**", "problem 1 of review 2"}, nil},
 		{"the second review can be read", 1, "leaves good", "unreadable, minor", "build 1", then(built, "review of build 1", "full on build 1"),
@@ -217,7 +217,7 @@ func TestRunHasTheWorkReviewed(t *testing.T) {
 		{"no review of the fix can be read", 2, "leaves good, better", "must fix, crashes, crashes", "build 2", then(fixed, "review of build 2", "full on build 2"),
 			[]string{"## Needs your decision\n\nThe last changes were not reviewed", "Reviews: 1", "problem 1 of review 1\nThe builder's answer: fixed"}, nil},
 		{"only the last review can be read", 1, "leaves full, good", "crashes, crashes, minor", "build 2",
-			then(built, "review of build 1", "full on build 1", "full on base is good", "session, turn 2", "fast on build 2", "full on build 2", "review of build 2"),
+			then(built, "review of build 1", "full on build 1", "full on build 1", "full on base is good", "session, turn 2", "fast on build 2", "full on build 2", "review of build 2"),
 			[]string{"problem 1 of review 3"}, []string{"not reviewed"}},
 	}
 	for _, tt := range tests {
@@ -288,7 +288,7 @@ func TestReviewerGetsItsPromptAndTheBuildersAnswer(t *testing.T) {
 		t.Error("the reviewer has the builder's session")
 	}
 	prompt := r.option("review.json", "--append-system-prompt")
-	contains(t, prompt, "# How to review", "- **Must fix:**", "they passed: `echo \"fast on", "the runner also runs", "# This repo's instructions\n\nBe brief.")
+	contains(t, prompt, "# How to review", "- **Must fix:**", "a co-author line is no choice, finding or decision.", "they passed: `echo \"fast on", "the runner also runs", "# This repo's instructions\n\nBe brief.")
 	lacks(t, prompt, "{{")
 	message := r.left("review.message")
 	contains(t, message, "Review the change for issue 12", "# Export the list\n\nAs CSV, please.", "Title: Add an export", "1. Named it so")
