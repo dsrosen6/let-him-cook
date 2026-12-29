@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/dsrosen6/let-him-cook/job"
 )
 
 const (
@@ -49,6 +51,12 @@ const credential = "claude-token"
 // TokenPath is the file with the Claude token. The maintainer's account can
 // change what is in it, but can't put a link in its place.
 func TokenPath() string { return filepath.Join(State, credential) }
+
+// TokenEndPath is the file with the day on which the Claude token ends, such as
+// 2027-12-27. Claude Code doesn't tell, so it is counted from when it was entered.
+func TokenEndPath(home string) string {
+	return filepath.Join(job.ServerFolder(home), "claude-token-end")
+}
 
 // Kind is what a job unit is for. Both kinds have the same restrictions.
 type Kind string

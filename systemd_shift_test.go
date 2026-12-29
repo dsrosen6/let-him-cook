@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dsrosen6/let-him-cook/jobunit"
+	"github.com/dsrosen6/let-him-cook/notify"
 )
 
 // newRealScheduled is newRealRunnable with these entries in the schedule, which is off.
@@ -174,6 +175,14 @@ func TestSystemdEndsAShift(t *testing.T) {
 // reporter, which tells GitHub at the second one.
 func TestSystemdReportsACrash(t *testing.T) {
 	r := newRealScheduled(t, "hangs")
+	n := notified(&r)
+	r.systemctl("set-environment", "STANDIN_NTFY="+n.url)
+	t.Cleanup(func() {
+		r.systemctl("unset-environment", "STANDIN_NTFY")
+		if err := os.Remove(notify.ChoicePath(r.home())); err != nil {
+			t.Error(err)
+		}
+	})
 	r.systemctl("enable", targetUnit)
 	r.hub.addIssue(12, "Export the list", "")
 	record := r.state("broken/build-issues.json")
@@ -227,6 +236,7 @@ func TestSystemdReportsACrash(t *testing.T) {
 	if n := len(r.hub.reports()); n > 0 {
 		t.Errorf("one crash made %d issues", n)
 	}
+	n.none(r, "after one crash")
 
 	limit := filepath.Join(home(t), ".config/systemd/user", shiftUnit+".d")
 	t.Cleanup(func() {
@@ -253,6 +263,8 @@ func TestSystemdReportsACrash(t *testing.T) {
 	_, _ = r.trySystemctl("start", shiftUnit)
 	crashed(3, "exit-code")
 	r.report()
+	r.quiet()
+	contains(t, n.one(r).Title, "The job build-issues of owner/repo is broken, see issue 500") // from three crashes
 }
 
 // A reboot ends the session too, but a killed runner alone leaves it, with everything that

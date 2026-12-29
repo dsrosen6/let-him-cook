@@ -96,6 +96,10 @@ _Avoid_: Unfinished work (which never gets there by itself), pending push, queue
 The state of a job that can't work until a person fixes something other than an issue or pull request, such as an expired sign-in.
 _Avoid_: Failed (one run can fail in a job that works), waiting, down
 
+**Message**:
+What `cook` sends a person when something needs them, in the way they chose with `cook notify`. There is at most one about each event.
+_Avoid_: Notification, alert, comment (which the runner leaves on GitHub)
+
 **Paused**:
 The state of a job whose scheduled runs a person has turned off. Runs can still be started by hand.
 _Avoid_: Stopped (which happens to one run), disabled, off

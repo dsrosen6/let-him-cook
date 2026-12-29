@@ -22,6 +22,7 @@ import (
 type Outside struct {
 	GitHub github.Server
 	Clock  run.Clock
+	Ntfy   string // the address of the ntfy server
 }
 
 func newRunCmd(outside Outside) *cobra.Command {
@@ -168,6 +169,7 @@ func crashReporter(outside Outside, repo string, out io.Writer) (run.Runner, err
 		Sessions: claude.Code{},
 		Clock:    outside.Clock,
 		Out:      out,
+		Ntfy:     outside.Ntfy,
 	}, nil
 }
 

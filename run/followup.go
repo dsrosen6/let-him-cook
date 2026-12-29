@@ -512,6 +512,7 @@ func (r Runner) update(ctx context.Context, theJob job.Job, f finished) error {
 	fmt.Fprintf(r.Out, "Replied on %s\n", job.Printable(pull.Address))
 	r.kept.Link = pull.Address
 	r.save()
+	r.tellAnswered(ctx, title, pull.Address)
 	return markErr
 }
 
@@ -617,6 +618,7 @@ func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) erro
 	}
 	r.kept.handed, r.kept.Next = true, fmt.Sprintf("%s, or run: cook run %d", next, number)
 	r.save()
+	r.tellHandedOver(ctx, e)
 	fmt.Fprintf(r.Out, "Pull request %d has a comment that says what to do.\n", number)
 	return err
 }

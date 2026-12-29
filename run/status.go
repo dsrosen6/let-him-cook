@@ -118,6 +118,8 @@ func (r Runner) Overview(ctx context.Context) Overview {
 	r.unpushed(&o)
 	r.cutOffList(&o)
 	r.skippedSteps(&o)
+	r.tokenEnds(&o)
+	r.unsent(&o)
 	r.usage(&o)
 	return o
 }

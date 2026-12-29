@@ -171,6 +171,7 @@ func (r Runner) handOver(ctx context.Context, labels job.Labels, kept bool, err 
 		return errors.Join(err, fmt.Errorf("handing issue %d to a person: %w", number, labelErr))
 	}
 	r.settled(fmt.Sprintf("%s add the %s label, or run: cook run %d", before, labels.Ready, number))
+	r.tellHandedOver(ctx, e)
 	text := e.why
 	if !e.refused {
 		text = "No pull request was opened, because " + text

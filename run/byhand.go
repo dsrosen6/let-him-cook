@@ -502,6 +502,7 @@ func (r Runner) finish(ctx context.Context, labels job.Labels, err error) error 
 		fmt.Fprintln(k.log, k.Said)
 	}
 	r.save()
+	r.sendMessages(ctx)
 	return err
 }
 

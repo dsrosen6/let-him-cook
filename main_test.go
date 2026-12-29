@@ -37,15 +37,16 @@ func TestMain(m *testing.M) {
 	if dir := os.Getenv("STANDIN_SERVER"); dir != "" {
 		jobunit.State, jobunit.Cache, jobunit.UnitFolder = filepath.Join(dir, "state"), filepath.Join(dir, "cache"), dir
 		jobunit.Inside = func(run string) string { return filepath.Join(jobunit.Handover(), run) }
-		outside = cmd.Outside{GitHub: gitHubAt(os.Getenv("STANDIN_GITHUB")), Clock: setClock{filepath.Join(dir, "clock")}}
+		outside = cmd.Outside{GitHub: gitHubAt(os.Getenv("STANDIN_GITHUB")), Clock: setClock{filepath.Join(dir, "clock")}, Ntfy: os.Getenv("STANDIN_NTFY")}
 	}
-	// On the scratch repo, GitHub and the time are the real ones.
+	// On the scratch repo, GitHub and the time are the real ones. ntfy has no address there,
+	// so that no message goes out.
 	if os.Getenv("STANDIN_GITHUB") == github.Public.Git {
 		outside = cmd.Outside{GitHub: github.Public, Clock: run.SystemClock{}}
 	}
-	// With the real job units, only GitHub and the clock are made up.
+	// With the real job units, only GitHub, ntfy and the clock are made up.
 	if hub := os.Getenv("STANDIN_GITHUB"); hub != "" && hub != github.Public.Git && os.Getenv("STANDIN_SERVER") == "" {
-		outside = cmd.Outside{GitHub: gitHubAt(hub), Clock: setClock{os.Getenv("STANDIN_CLOCK")}}
+		outside = cmd.Outside{GitHub: gitHubAt(hub), Clock: setClock{os.Getenv("STANDIN_CLOCK")}, Ntfy: os.Getenv("STANDIN_NTFY")}
 	}
 	var this release
 	if name == "cook" {

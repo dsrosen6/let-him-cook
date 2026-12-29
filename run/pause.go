@@ -20,6 +20,7 @@ func Pause(ctx context.Context, home, repo string, now bool, out io.Writer) ([]R
 	if err := schedule.TurnOff(ctx, home, repo); err != nil {
 		return nil, fmt.Errorf("turning the schedule off: %w", err)
 	}
+	Runner{Home: home, Repo: repo, Out: out}.notHeld() // the time in which it is paused doesn't count
 	fmt.Fprintf(out, "The schedule of %s is off, so no more scheduled runs start. Turn it on again with: cook resume\n", repo)
 	if now {
 		return endScheduled(ctx, home, repo, out)

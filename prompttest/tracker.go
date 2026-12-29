@@ -24,6 +24,8 @@ func (t tracker) Issue(_ context.Context, ref run.Ref) (run.Issue, error) {
 	return run.Issue{Ref: ref, Title: title, Body: run.Text{Body: strings.TrimSpace(body), Author: maintainer}}, nil
 }
 
+func (t tracker) Address(int) string { return "" }
+
 func (t tracker) CanWrite(context.Context, string) (bool, error) { return true, nil }
 
 func (t tracker) Image(context.Context, run.Image) ([]byte, error) { return nil, run.ErrNoAccess }
