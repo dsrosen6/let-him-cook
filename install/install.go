@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/dsrosen6/let-him-cook/jobunit"
 	"github.com/dsrosen6/let-him-cook/token"
@@ -117,6 +119,9 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, home string, unit Job
 		}
 	}
 	if err := Test(ctx, out, home, unit); err != nil {
+		return err
+	}
+	if err := listSecrets(ctx, out); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "\nThe job account, the job units and the root rule are ready.")
@@ -285,15 +290,45 @@ func show(out io.Writer, c rootCommand) {
 	}
 }
 
+// plain is a word that means itself in a shell.
+var plain = regexp.MustCompile(`^[A-Za-z0-9@%+=:,./_-]+$`)
+
 // quote writes a command the way it would be typed.
 func quote(argv []string) string {
 	words := slices.Clone(argv)
 	for i, word := range words {
-		if strings.ContainsAny(word, " '") {
+		switch {
+		case plain.MatchString(word):
+		case printable(word):
 			words[i] = "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
+		default:
+			words[i] = quoteUnprintable(word)
 		}
 	}
 	return strings.Join(words, " ")
+}
+
+// printable says whether a terminal shows the word as it is.
+func printable(word string) bool {
+	return utf8.ValidString(word) && !strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsPrint(r) })
+}
+
+// quoteUnprintable writes a word that isn't printable, for bash and zsh.
+func quoteUnprintable(word string) string {
+	var b strings.Builder
+	b.WriteString("$'")
+	for _, c := range []byte(word) {
+		switch {
+		case c == '\'' || c == '\\':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case c < ' ' || c > '~':
+			fmt.Fprintf(&b, `\%03o`, c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String() + "'"
 }
 
 // check attacks a job unit from inside and fails when anything was reached.

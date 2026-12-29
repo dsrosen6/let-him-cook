@@ -33,6 +33,9 @@ var (
 	UnitFolder = "/etc/systemd/system"
 	// Cache is what the job units have as their cache. systemd makes it.
 	Cache = "/var/cache/let-him-cook"
+	// SystemFolders are the folders of the server that the job units mount, read-only.
+	// What every account can read there, a session can read.
+	SystemFolders = []string{"/usr", "/etc", "/bin", "/sbin", "/lib", "/lib64", "/opt"}
 )
 
 // Root is the empty folder that the job units start from.

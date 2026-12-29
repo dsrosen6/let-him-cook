@@ -19,7 +19,11 @@ func newInstallCmd(outside Outside) *cobra.Command {
 test them. The rule lets this account start and stop job units without a password,
 and nothing else.
 
-Then it asks for the GitHub App as which the runner works, and for the Claude token,
+It then lists the files in /usr, /etc and /opt that a session could read and whose
+names suggest a secret, such as .env or tls.key, with the command that closes each one
+off. It changes none of them.
+
+After that, it asks for the GitHub App as which the runner works, and for the Claude token,
 and checks each before it saves it. Run it in a clone of the repo. For another repo,
 run it in a clone of that one: it says whether the App can work there.
 

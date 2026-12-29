@@ -6,7 +6,9 @@ What works so far is `cook install`. It creates the job account and the job unit
 
 Along with a start, the rule can't keep your account from cancelling whatever else systemd has queued at that moment (`systemctl --job-mode=flush`), because polkit isn't told. [ADR 0004](docs/adr/0004-root-makes-the-folder-a-run-is-handed-in.md) has the details.
 
-The job unit also mounts `/etc`, read-only, because installed tools need it. So a session can read every file there that all accounts on the server can read, and what it reads could end up in a public pull request: keep secrets in `/etc` readable by root only.
+The job unit also mounts the server's `/usr`, `/etc`, `/opt`, `/bin`, `/sbin`, `/lib` and `/lib64`, read-only, because installed tools need them. On most servers the last four are links into `/usr`. So a session can read every file there that all accounts on the server can read, such as the `.env` of an app in `/opt`, and what it reads could end up in a public pull request. Keep secrets there readable only by the accounts that need them.
+
+`cook install` lists the files there that all accounts can read and whose names suggest a secret, such as `.env`, `*.key` or `secrets.yml`, each with the command that closes it off. It changes none of them, and goes on whatever it finds. It looks only at names, never into a file, so a file with another name can still hold a secret, and a listed one may hold none. Run it again after you install something there. It also names folders that your account can't look into although a session can open files in them.
 
 Its only way to the internet is a proxy in `cook`, which lets HTTPS through to the hosts that were granted by exact name, and to `api.anthropic.com` for sessions. It refuses any name that leads to the server or its local network. One thing it can't see is which site a session asks for inside an encrypted connection. Some companies serve many sites from the same machines, so a granted host can open more than its name says: through `proxy.golang.org`, a session can also get pages of `www.google.com`. [ADR 0005](docs/adr/0005-the-proxy-checks-the-name-in-the-tls-greeting.md) has the details.
 
