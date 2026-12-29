@@ -88,6 +88,7 @@ func writeState(out io.Writer, r run.Record, now time.Time) {
 		run.EndFailed:      "failed",
 		run.EndKilled:      "was killed",
 		run.EndWaits:       "finished its work, and not all of that is on GitHub yet",
+		run.EndLimit:       "ended at a usage limit of Claude",
 	}[r.End]
 	if r.End == run.EndHandedOver && r.FollowUp {
 		state = "It ended without a push, and a comment on the pull request says why"

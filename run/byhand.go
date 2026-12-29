@@ -83,6 +83,7 @@ func (r Runner) ByHand(ctx context.Context, number int, in io.Reader) error {
 	if record, err = r.newRun(record); err != nil {
 		return fmt.Errorf("making the record of the run: %w", err)
 	}
+	r.sayUsage()
 	ended, err := r.background(claim, record.Run)
 	if err != nil {
 		record.End, record.Ended, record.Said = EndFailed, r.Clock.Now().UTC(), "it couldn't be started: "+err.Error()
@@ -109,7 +110,7 @@ func (r Runner) ByHand(ctx context.Context, number int, in io.Reader) error {
 	switch {
 	case record.Said == "":
 		return nil
-	case slices.Contains([]End{EndInterrupted, EndFailed, EndKilled, EndWaits}, record.End):
+	case slices.Contains([]End{EndInterrupted, EndFailed, EndKilled, EndWaits, EndLimit}, record.End):
 		return fmt.Errorf("%s\n%s", record.Said, record.Next)
 	}
 	return errors.New(record.Said)
@@ -427,6 +428,8 @@ func (r Runner) finish(ctx context.Context, labels job.Labels, err error) error 
 		k.End = EndHandedOver
 	case moved:
 		k.End, k.Next = EndCancelled, fmt.Sprintf("To have its comments answered from there, run: cook run %d", k.Number)
+	case brokenBy(err).Cause == AtLimit:
+		k.End, k.Next = EndLimit, asItWas+"This doesn't count as a try. The schedule takes it again once the limit has reset, or "+again
 	case ctx.Err() != nil:
 		k.End, k.Next = EndInterrupted, asItWas+goOn+again
 	default:

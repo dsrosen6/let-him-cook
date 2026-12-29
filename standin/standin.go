@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -29,6 +30,9 @@ const (
 	// commit is the command that Claude Code is told to run.
 	commit = `echo 'A stand-in session was here.' >>stand-in.txt && git add --force stand-in.txt && ` +
 		`git -c user.name=let-him-cook -c user.email=let-him-cook@localhost commit --quiet --message 'Stand-in session'`
+
+	// Refused is a message that the API answers as it does at a usage limit.
+	Refused = "Say that a usage limit is reached."
 
 	// maxRequest is far more than Claude Code sends in so short a session.
 	maxRequest = 32 << 20
@@ -135,6 +139,14 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	turn := asked.turn()
+	refused := strings.Contains(turn, Refused)
+	limits(w.Header(), refused)
+	if refused {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"This is over the usage limit of the stand-in account."}}`)
+		return
+	}
 	reply := stream{w, asked.Model}
 	switch {
 	case len(asked.Tools) == 0 || strings.Contains(turn, answerID):
@@ -143,6 +155,34 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		reply.tool(answerID, answer, asked.form(turn))
 	default:
 		reply.tool(commandID, "Bash", map[string]any{"command": commit, "description": "Make a commit"})
+	}
+}
+
+// The usage that the stand-in API reports, in shares of 1.
+const (
+	FiveHours = 0.25
+	Week      = 0.5
+	OfModel   = 0.75 // of the week, for the model that is asked
+)
+
+// limits sets the headers by which Claude Code 2.1.358 knows the usage. They aren't
+// documented.
+func limits(h http.Header, refused bool) {
+	const start = "Anthropic-Ratelimit-Unified-"
+	fiveHours, status := FiveHours, "allowed"
+	if refused {
+		fiveHours, status = 1, "rejected"
+	}
+	now := time.Now()
+	reset, weekReset := now.Add(time.Hour).Unix(), now.Add(48*time.Hour).Unix()
+	for name, value := range map[string]any{
+		"Status": status, "Reset": reset, "Representative-Claim": "five_hour",
+		"5h-Status": status, "5h-Utilization": fiveHours, "5h-Reset": reset,
+		"7d-Status": "allowed", "7d-Utilization": Week, "7d-Reset": weekReset,
+		"Overage-Status": "rejected", "Overage-Disabled-Reason": "org_level_disabled",
+		"Usage-Scopes": fmt.Sprintf(`{"claimed":{"usage_scope":"stand-in","utilization":%v,"resets_at":%d,"at_limit":false},"others":{}}`, OfModel, weekReset),
+	} {
+		h.Set(start+name, fmt.Sprint(value))
 	}
 }
 

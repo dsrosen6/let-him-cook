@@ -414,12 +414,20 @@ func TestClaudeTokenIsCheckedBeforeItIsSaved(t *testing.T) {
 		t.Errorf("the end date changed, and the token didn't:\n%s", out)
 	}
 
-	// Only an accepted token can be at its limit. This one is also shorter.
+	// Only an accepted token can be at its limit. This one is also shorter. It may be
+	// another account's, so the figures of the last one say nothing.
+	usage := filepath.Join(i.home(), ".local/state/let-him-cook/usage.json")
+	if err := os.WriteFile(usage, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	out, err := i.enterClaude("sk-ant-oat01-used-up\n")
 	if err != nil {
 		t.Fatalf("cook token claude: %v\n%s", err, out)
 	}
 	contains(t, out, "It ends on 2027-12-29")
+	if _, err := os.Stat(usage); !os.IsNotExist(err) {
+		t.Errorf("the usage of the last token is still kept (%v)", err)
+	}
 	if got := i.saved(i.claudeTokenFile()); got != "sk-ant-oat01-used-up\n" {
 		t.Errorf("the saved token is %q", got)
 	}

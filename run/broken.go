@@ -37,6 +37,11 @@ const (
 	PushRefused    Cause = "push"          // of finished work, by GitHub
 	// MayPass is anything else, such as the network. It counts only after a full day.
 	MayPass Cause = "may pass"
+	// NoUsage is that no session reports the usage. It counts only after a full day too.
+	NoUsage Cause = "usage"
+	// AtLimit is a usage limit that ended a run. The job isn't broken then, and nothing
+	// keeps this cause.
+	AtLimit Cause = "usage limit"
 )
 
 // BrokenError is an error whose cause is known. It says nothing about the issue or pull
@@ -95,7 +100,7 @@ type trouble struct {
 
 // isClear says whether the cause is one that doesn't pass by itself.
 func (t trouble) isClear() bool {
-	return t.Cause != MayPass && (t.Cause != Crashed || t.Crashes > 1)
+	return t.Cause != MayPass && t.Cause != NoUsage && (t.Cause != Crashed || t.Crashes > 1)
 }
 
 func troublePath(home, repo, jobName string) string {
@@ -152,7 +157,7 @@ func (r Runner) lookAtSetup(ctx context.Context, jobName string) error {
 			r.Repo, strings.Join(setup.Missing, " and no label "))
 	}
 	t, found, err := readTrouble(troublePath(r.Home, r.Repo, jobName))
-	if err != nil || !found || t.Cause == Crashed || t.Cause == MayPass {
+	if err != nil || !found || t.Cause == Crashed || t.Cause == MayPass || t.Cause == NoUsage {
 		return err // only a run, or that there is nothing to do, shows that those are over
 	}
 	if t.Cause == PushRefused {
@@ -188,6 +193,28 @@ func (r Runner) tryAgain(ctx context.Context, repo job.Repo, theJob job.Job, cau
 	default:
 		return nil // looking at the repo was enough
 	}
+	return r.apart(ctx, repo, theJob, func(r Runner, space workspace.Workspace, tip string) error {
+		checks := checks{runner: r, space: space, tip: tip, repo: repo, limit: theJob.ChecksLimit}
+		switch cause {
+		case ChecksFail:
+			return checks.base(ctx, repo.Checks, ChecksFail)
+		case FullChecksFail:
+			return checks.base(ctx, repo.FullChecks, FullChecksFail)
+		case UnitFails:
+			return space.Test(ctx)
+		}
+		if err := space.Make(ctx); err != nil {
+			r.kept.leftover = true
+			return fmt.Errorf("making the workspace: %w", err)
+		}
+		err := r.standIn(ctx, Session{Workspace: space, Model: theJob.Build, Prompt: prompt.Builder(repo, theJob), Log: r.kept})
+		return errors.Join(err, r.deleteSpace(ctx, space))
+	})
+}
+
+// apart does something in the job unit that is no run: it touches no issue or pull
+// request and has no record. The workspace isn't made yet, and tip is its commit.
+func (r Runner) apart(ctx context.Context, repo job.Repo, theJob job.Job, do func(r Runner, space workspace.Workspace, tip string) error) error {
 	// A name of its own each time, because one that was killed can have left something.
 	r.kept = &keeping{Record: Record{Run: againName + r.Clock.Now().UTC().Format(runTime)}}
 	space, tip, _, err := r.workspace(ctx, repo, theJob.Name, nil)
@@ -201,21 +228,13 @@ func (r Runner) tryAgain(ctx context.Context, repo job.Repo, theJob job.Job, cau
 	}
 	defer end()
 	space.Programs = programs
-	checks := checks{runner: r, space: space, tip: tip, repo: repo, limit: theJob.ChecksLimit}
-	switch cause {
-	case ChecksFail:
-		return checks.base(ctx, repo.Checks, ChecksFail)
-	case FullChecksFail:
-		return checks.base(ctx, repo.FullChecks, FullChecksFail)
-	case UnitFails:
-		return space.Test(ctx)
+	err = do(r, space, tip)
+	if !r.kept.leftover { // the next start finds the workspace by these
+		if dropErr := workspace.DropRun(context.WithoutCancel(ctx), space.Clone, r.kept.Run); dropErr != nil {
+			fmt.Fprintf(r.Out, "The runner's clone keeps a commit that nothing needs: %v\n", dropErr)
+		}
 	}
-	if err := space.Make(ctx); err != nil {
-		r.kept.leftover = true
-		return fmt.Errorf("making the workspace: %w", err)
-	}
-	err = r.standIn(ctx, Session{Workspace: space, Model: theJob.Build, Prompt: prompt.Builder(repo, theJob), Log: r.kept})
-	return errors.Join(err, r.deleteSpace(ctx, space))
+	return err
 }
 
 // worked notes that the job works, and closes the issue that says otherwise. What fails
@@ -396,7 +415,7 @@ func (t trouble) text(repo job.Repo, jobName string) string {
 	const apply = ", commit it and run `cook apply`."
 	var what, fix string
 	cause := t.Cause
-	if !t.isClear() {
+	if !t.isClear() && t.Cause != NoUsage {
 		cause = MayPass // such as a first crash after a day without the network
 	}
 	switch cause {
@@ -433,6 +452,10 @@ func (t trouble) text(repo job.Repo, jobName string) string {
 	case Crashed:
 		what = "The runner crashed, was killed or ran out of time, and not for the first time since a start last worked."
 		fix = "Read the log on the server, which says what happened."
+	case NoUsage:
+		what = "No start has worked for a full day, and the last one couldn't read how much of the Claude usage limits is used. " +
+			"Scheduled runs keep to `max_5h` and `max_week`, so none starts without that."
+		fix = "Read the log on the server, which says why. Until then, `cook run` with a number still starts a run by hand."
 	default:
 		what = "No start has worked for a full day. The causes were ones that can pass by themselves, such as the network."
 		fix = "Read the log on the server, which says what failed."

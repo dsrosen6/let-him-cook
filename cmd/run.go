@@ -37,6 +37,8 @@ isn't used. The settings are those of the approved copy, which cook apply update
 The terminal follows the run. Ctrl-C or closing the terminal ends only that.
 The issue needs no ready label and can be assigned to anyone. Finished work that waits
 to be pushed goes first, and nothing new starts until it is pushed or dropped.
+The usage limits of the schedule don't count. The last figures are shown first, with
+their age.
 
 With the number of a pull request that cook opened, a new session answers the comments
 there that have no answer yet, and pushes what they ask for on top.

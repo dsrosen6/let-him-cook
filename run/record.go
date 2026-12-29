@@ -34,6 +34,8 @@ const (
 	EndKilled      End = "killed"      // it never said how it ended
 	// EndWaits is the end of one whose work is finished and couldn't be published yet.
 	EndWaits End = "waits to be pushed"
+	// EndLimit is the end at a usage limit of Claude, which isn't a try.
+	EndLimit End = "usage limit"
 )
 
 // Record is the short record of a run, which stays until the job is removed. Any
@@ -286,8 +288,8 @@ func (r Runner) step(format string, args ...any) {
 	r.save()
 }
 
-// save writes the record. A run doesn't fail over it. What tries a broken job again is no
-// run, and has none.
+// save writes the record. A run doesn't fail over it. What tries a broken job again or
+// reads the usage is no run, and has none.
 func (r Runner) save() {
 	if r.kept.Number == 0 {
 		return

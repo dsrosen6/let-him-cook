@@ -76,6 +76,10 @@ _Avoid_: Trial run (which builds something), dry run, preflight
 Claude Code run by the runner against an imitation of the Claude API, to show that the two still work together. No model takes part and no usage is spent.
 _Avoid_: Fake session, test session, rehearsal (which includes one)
 
+**Reading**:
+One look at how much of the Claude usage limits is used, by a very short real session that does nothing else. Every other session reports the same figures while it works.
+_Avoid_: Usage check, probe, poll
+
 **Unfinished work**:
 Changes a run made that never reached a pull request, because the run failed, was cancelled or gave up. They exist only on the server.
 _Avoid_: Leftovers, failed build (only one kind), draft

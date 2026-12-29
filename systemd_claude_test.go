@@ -36,7 +36,7 @@ func (c onlyStandIns) Build(ctx context.Context, s run.Session) (run.Answer, wor
 // runRealClaude does what cook run does, in the real job unit and with the real
 // Claude Code of this machine, and returns what it said. The budget is the usd in
 // session_limit.
-func runRealClaude(t *testing.T, budget string) (runnable, string, error) {
+func runRealClaude(t *testing.T, budget string, sessions run.Sessions) (runnable, string, error) {
 	t.Helper()
 	program, err := exec.LookPath("claude")
 	if err != nil {
@@ -61,7 +61,7 @@ func runRealClaude(t *testing.T, budget string) (runnable, string, error) {
 		Repo:     "owner/repo",
 		Claude:   program,
 		Tracker:  gitHubAt(r.hub.url).Repo("owner/repo", check, r.appFile(), setClock{filepath.Join(r.madeUpServer.dir, "clock")}.Now),
-		Sessions: onlyStandIns{},
+		Sessions: sessions,
 		Clock:    run.SystemClock{},
 		Out:      &said,
 	}.Build(t.Context(), 12)
@@ -70,7 +70,7 @@ func runRealClaude(t *testing.T, budget string) (runnable, string, error) {
 }
 
 func TestSystemdStandInSession(t *testing.T) {
-	r, said, err := runRealClaude(t, "0.5")
+	r, said, err := runRealClaude(t, "0.5", onlyStandIns{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestSystemdStandInSession(t *testing.T) {
 // The session that tries the version has a budget of its own. The run's session
 // has the job's, and the made-up API reports enough use to go over this one.
 func TestSystemdStandInSessionRunsOutOfBudget(t *testing.T) {
-	r, said, err := runRealClaude(t, "0.0001")
+	r, said, err := runRealClaude(t, "0.0001", onlyStandIns{})
 	if err == nil {
 		t.Fatal("the run succeeded")
 	}

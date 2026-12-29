@@ -104,6 +104,9 @@ type Sessions interface {
 	// Review has a session read a change and answer. What it does in the workspace
 	// stays there.
 	Review(ctx context.Context, s Session) (Review, error)
+	// Usage has a session answer with one word, and returns what Claude Code reported
+	// about the usage meanwhile.
+	Usage(ctx context.Context, s Session) (Usage, error)
 	// CheckToken returns a BrokenError when Claude doesn't accept the saved token, by
 	// asking for one word with the Claude Code at a path.
 	CheckToken(ctx context.Context, program string) error
@@ -130,6 +133,8 @@ type Session struct {
 	StandIn bool
 	// Log gets all that the session prints.
 	Log io.Writer
+	// Report gets the usage each time that Claude Code reports it, if it is set.
+	Report func(Usage)
 }
 
 // Outcome is how a session says that it ended.
@@ -241,6 +246,7 @@ func (r Runner) build(ctx context.Context, repo job.Repo, theJob job.Job) error 
 
 	for left := mostRestarts; ; left-- {
 		work, err := r.attempt(ctx, repo, theJob, folder, programs)
+		err = r.limitAgain(err)
 		if left == 0 {
 			r.kept.head = "" // another push changes nothing any more
 			if errors.Is(err, errMoved) {
@@ -431,6 +437,9 @@ func (r Runner) workspace(ctx context.Context, repo job.Repo, jobName string, pu
 
 // session has a session build for no longer than the limit.
 func (r Runner) session(ctx context.Context, limit time.Duration, s Session) (answer Answer, work workspace.Work, err error) {
+	if !s.StandIn { // whose figures would be made up
+		s.Report = r.reporter()
+	}
 	err = r.timed(ctx, limit, s, func(ctx context.Context) (err error) {
 		answer, work, err = r.Sessions.Build(ctx, s)
 		return err
