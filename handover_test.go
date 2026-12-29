@@ -301,7 +301,7 @@ func TestRunIsCancelled(t *testing.T) {
 	beforeReview := []string{base, "session, turn 1", "fast on build 1"}
 	beforePublishing := append(slices.Clone(beforeReview), "review of build 1", "full on build 1")
 	fixed := append(slices.Clone(beforeReview), "review of build 1", "session, turn 2", "fast on build 2")
-	repaired := append(slices.Clone(beforePublishing), "full on base is good", "session, turn 2", "fast on build 2", "full on build 2")
+	repaired := append(slices.Clone(beforePublishing), "full on build 1", "full on base is good", "session, turn 2", "fast on build 2", "full on build 2")
 	tests := []struct {
 		name, claude string
 		scheduled    bool

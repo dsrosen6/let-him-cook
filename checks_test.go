@@ -164,34 +164,34 @@ func TestRunChecksTheWorkAndHasItRepaired(t *testing.T) {
 			base, "session, turn 1", "fast on build 1", "review of build 1", "full on build 1",
 		}},
 		{"the second try repairs it", "leaves fast, fast, good", true, "try 2 of 2", []string{
-			base, "session, turn 1", "fast on build 1", "session, turn 2", "fast on build 2",
+			base, "session, turn 1", "fast on build 1", "fast on build 1", "session, turn 2", "fast on build 2", "fast on build 2",
 			"session, turn 3", "fast on build 3", "review of build 3", "full on build 3",
 		}},
 		{"never passes", "leaves fast, fast, fast", false, "the checks never passed", []string{
-			base, "session, turn 1", "fast on build 1", "session, turn 2", "fast on build 2",
-			"session, turn 3", "fast on build 3",
+			base, "session, turn 1", "fast on build 1", "fast on build 1", "session, turn 2", "fast on build 2", "fast on build 2",
+			"session, turn 3", "fast on build 3", "fast on build 3",
 		}},
 		// A crash gives the run one more try, and doesn't cost a repair.
 		{"crashes in a repair", "leaves fast, crash, fast, good", true, "The first try failed: ", []string{
-			base, "session, turn 1", "fast on build 1", "session, turn 2", "session, turn 3", "fast on build 3",
+			base, "session, turn 1", "fast on build 1", "fast on build 1", "session, turn 2", "session, turn 3", "fast on build 3", "fast on build 3",
 			"session, turn 4", "fast on build 4", "review of build 4", "full on build 4",
 		}},
 		{"full_checks repaired at the second try", "leaves full, full, good", true, "Opened ", []string{
-			base, "session, turn 1", "fast on build 1", "review of build 1", "full on build 1", "full on base is good",
-			"session, turn 2", "fast on build 2", "full on build 2", "session, turn 3", "fast on build 3", "full on build 3", "review of build 3",
+			base, "session, turn 1", "fast on build 1", "review of build 1", "full on build 1", "full on build 1", "full on base is good",
+			"session, turn 2", "fast on build 2", "full on build 2", "fast on build 2", "full on build 2", "session, turn 3", "fast on build 3", "full on build 3", "review of build 3",
 		}},
 		{"full_checks have tries of their own", "leaves fast, fast, full, full, full", false, "the checks never passed", []string{
-			base, "session, turn 1", "fast on build 1", "session, turn 2", "fast on build 2",
-			"session, turn 3", "fast on build 3", "review of build 3", "full on build 3", "full on base is good",
-			"session, turn 4", "fast on build 4", "full on build 4", "session, turn 5", "fast on build 5", "full on build 5",
+			base, "session, turn 1", "fast on build 1", "fast on build 1", "session, turn 2", "fast on build 2", "fast on build 2",
+			"session, turn 3", "fast on build 3", "review of build 3", "full on build 3", "full on build 3", "full on base is good",
+			"session, turn 4", "fast on build 4", "full on build 4", "fast on build 4", "full on build 4", "session, turn 5", "fast on build 5", "full on build 5", "fast on build 5", "full on build 5",
 		}},
 		{"a repair for full_checks breaks checks", "leaves full, fast, fast", false, "the checks never passed", []string{
-			base, "session, turn 1", "fast on build 1", "review of build 1", "full on build 1", "full on base is good",
-			"session, turn 2", "fast on build 2", "session, turn 3", "fast on build 3",
+			base, "session, turn 1", "fast on build 1", "review of build 1", "full on build 1", "full on build 1", "full on base is good",
+			"session, turn 2", "fast on build 2", "fast on build 2", "session, turn 3", "fast on build 3", "fast on build 3",
 		}},
 		{"only a change in no commit would pass", "leaves fast, fast (good), fast (good)", false, "the checks never passed", []string{
-			base, "session, turn 1", "fast on build 1", "session, turn 2", "fast on build 2",
-			"session, turn 3", "fast on build 3",
+			base, "session, turn 1", "fast on build 1", "fast on build 1", "session, turn 2", "fast on build 2", "fast on build 2",
+			"session, turn 3", "fast on build 3", "fast on build 3",
 		}},
 	}
 	for _, tt := range tests {
@@ -211,6 +211,7 @@ func TestRunChecksTheWorkAndHasItRepaired(t *testing.T) {
 				if got := r.hub.git(r.hub.repo, "log", "-1", "--format=%s", r.hub.openPulls()[0].Head); got != last {
 					t.Errorf("the pull request ends with %q, want %q", got, last)
 				}
+				lacks(t, r.hub.openPulls()[0].Body, "two tries")
 				return
 			}
 			r.nothingPublished()
@@ -221,6 +222,58 @@ func TestRunChecksTheWorkAndHasItRepaired(t *testing.T) {
 			_, end, _ := strings.Cut(out, "the checks never passed")
 			contains(t, end, `the check "echo \"`+broken+" on", broken+" is broken")
 			contains(t, r.kept(out), "build 1")
+		})
+	}
+}
+
+func TestRunTriesAFailedCheckOnceMore(t *testing.T) {
+	t.Parallel()
+	// flaky fails the first time that it runs on a build.
+	flaky := func(name string) string {
+		return `echo "` + name + ` on $(git log -1 --format=%s)" >> "$STANDIN_SERVER/order"
+case "$(git log -1 --format=%s)" in build*) ;; *) exit 0 ;; esac
+test -e "$STANDIN_SERVER/` + name + `" || { touch "$STANDIN_SERVER/` + name + `"; echo "` + name + ` flaked"; exit 1; }`
+	}
+	steady := []string{"one on base is good", "two on base is good", "session, turn 1"}
+	tests := []struct {
+		name         string
+		checks, full []string
+		order        []string
+		noted        []string // the checks that needed two tries
+	}{
+		{"one of checks", []string{"true", flaky("one")}, nil, []string{
+			steady[0], steady[2], "one on build 1", "one on build 1", "review of build 1",
+		}, []string{"one"}},
+		{"one of full_checks", nil, []string{flaky("one")}, []string{
+			steady[2], "review of build 1", "one on build 1", "one on build 1",
+		}, []string{"one"}},
+		{"each of two checks", []string{flaky("one"), flaky("two")}, nil, []string{
+			steady[0], steady[1], steady[2], "one on build 1", "one on build 1", "two on build 1",
+			"one on build 1", "two on build 1", "review of build 1",
+		}, []string{"one", "two"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := newChecked(t, tt.checks, tt.full)
+			r.setBase("good")
+			out := r.mustRun("leaves good", "12")
+			r.wantOrder(tt.order...)
+			contains(t, out, "Trying the checks once more.")
+			lacks(t, out, "to repair it")
+			_, below, _ := strings.Cut(r.hub.openPulls()[0].Body, "\n---\n")
+			_, note, found := strings.Cut(below, "\n- Checks that needed two tries: ")
+			if !found {
+				t.Fatalf("below the line, the pull request says:\n%s", below)
+			}
+			note, _, _ = strings.Cut(note, "\n")
+			var want []string
+			for _, name := range tt.noted {
+				want = append(want, "`echo \""+name+" on $(git log -1 --format=%s)\" >> \"$STANDIN_SERVER/order\" …`")
+			}
+			if note != strings.Join(want, ", ") {
+				t.Errorf("the pull request names %s, want %s", note, strings.Join(want, ", "))
+			}
 		})
 	}
 }
@@ -283,7 +336,7 @@ func TestRunChecksTheBaseBranchFirst(t *testing.T) {
 		t.Error("cook run succeeded on a base branch whose full_checks fail")
 	}
 	contains(t, out, "the job is broken", "full is broken")
-	r.wantOrder("fast on base is full", "session, turn 1", "fast on build 1", "review of build 1", "full on build 1",
+	r.wantOrder("fast on base is full", "session, turn 1", "fast on build 1", "review of build 1", "full on build 1", "full on build 1",
 		"full on base is full", "full on base is full")
 	contains(t, r.kept(out), "build 1")
 	r.nothingPublished()
@@ -408,6 +461,7 @@ func TestRunEndsChecksThatHang(t *testing.T) {
 			}
 			contains(t, said.String(), "took longer than 30m0s, the time in checks_limit", "Opened ")
 			contains(t, r.left("claude.message"), "took longer than 30m0s", "about to hang")
+			r.wantOrder("session, turn 2", "fast on build 2", "review of build 2") // and no second try before
 			r.noWorkspace()
 		})
 	}
@@ -437,7 +491,7 @@ func TestOnlyTheApprovedCopyChoosesTheChecks(t *testing.T) {
 	r.write("repo.toml", strings.Replace(repoToml, "git log -1", "false", 1))
 	r.setBase("good")
 	r.mustRun("leaves fast, good", "12")
-	r.wantOrder("fast on base is good", "session, turn 1", "fast on build 1", "session, turn 2", "fast on build 2", "review of build 2")
+	r.wantOrder("fast on base is good", "session, turn 1", "fast on build 1", "fast on build 1", "session, turn 2", "fast on build 2", "review of build 2")
 
 	// A session turns them off in its commits, in its folder and at home.
 	r.hub.closePulls()
