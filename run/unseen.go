@@ -133,6 +133,8 @@ var (
 	// namedColors are the ones close to these.
 	namedColors = setOf(`white snow ivory azure mintcream ghostwhite floralwhite whitesmoke aliceblue
 		seashell honeydew oldlace lavenderblush black transparent`)
+	// hslColor holds the lightness, which alone makes a color white or black.
+	hslColor = regexp.MustCompile(`^hsla?\([^,\s]+[,\s]+[^,\s]+[,\s]+([\d.]+)%`)
 )
 
 // isBackground says whether a color can't be told from one of the backgrounds.
@@ -141,11 +143,21 @@ func isBackground(model, color string) bool {
 	if namedColors[color] {
 		return true
 	}
+	if found := hslColor.FindStringSubmatch(color); found != nil {
+		lightness, err := strconv.ParseFloat(found[1], 64)
+		return err == nil && (lightness > 95 || lightness < 5)
+	}
 	var parts []string
 	base, scale := 10, 1.0
 	digits, isHex := strings.CutPrefix(color, "#")
 	switch {
 	case isHex || model == "HTML":
+		switch len(digits) { // the last part of four is how opaque it is
+		case 4:
+			digits = digits[:3]
+		case 8:
+			digits = digits[:6]
+		}
 		if len(digits) == 3 {
 			digits = strings.Join([]string{digits[:1], digits[:1], digits[1:2], digits[1:2], digits[2:], digits[2:]}, "")
 		}

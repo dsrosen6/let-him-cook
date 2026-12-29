@@ -193,14 +193,17 @@ func shows(tag, name, value string) bool {
 	return lookAttributes[name] && lookValue.MatchString(value)
 }
 
-var leadingNumber = regexp.MustCompile(`^\s*\+?(\d+)`)
+var leadingNumber = regexp.MustCompile(`^\s*\+?(\d+)(?:\.\d*)?(%?)`)
 
 // isTiny says whether an image with this width or height is too small to see.
 func isTiny(size string) bool {
-	const least = 10
 	found := leadingNumber.FindStringSubmatch(size)
 	if found == nil {
 		return false
+	}
+	least := 10
+	if found[2] == "%" { // of a page that is some hundred pixels wide
+		least = 2
 	}
 	n, err := strconv.Atoi(found[1])
 	return err == nil && n < least

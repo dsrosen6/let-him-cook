@@ -336,9 +336,13 @@ var footnoteUse = regexp.MustCompile(`(\\*)\[\^([^\[\]\s]+)\]`)
 // When two have the same label, only the first is used.
 func (c *cleaning) hideUnused(r *reading) {
 	var uses []use
-	for _, m := range footnoteUse.FindAllSubmatchIndex(r.words, -1) {
-		if backslashes := m[3] - m[2]; backslashes%2 == 0 {
-			uses = append(uses, use{m[3], util.ToLinkReference(r.words[m[4]:m[5]])})
+	// The label can hold what is Markdown elsewhere, such as a *, so only what is around
+	// it has to be plain text.
+	for _, m := range footnoteUse.FindAllSubmatchIndex(c.source, -1) {
+		start, label, end := m[3], c.source[m[4]:m[5]], m[5]
+		isPlain := r.words[start] == '[' && r.words[start+1] == '^' && r.words[end] == ']'
+		if backslashes := m[3] - m[2]; isPlain && backslashes%2 == 0 {
+			uses = append(uses, use{start, util.ToLinkReference(label)})
 		}
 	}
 	// A footnote counts as unused until something outside such footnotes uses it.

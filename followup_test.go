@@ -139,7 +139,7 @@ func TestFollowUpPushesOnTopAndAnswersAllComments(t *testing.T) {
 		`file="built.txt" line="1"`, "+built", "Rename [this]", "- **2.** Sorted by date", "# Export the list\n\nAs CSV, please.",
 		"git diff "+r.hub.git(r.hub.repo, "merge-base", "main", before.Head)+"...HEAD", "Removed from the new comments: HTML comments and link definitions that GitHub doesn't show",
 		"Hard to see in the new comments: link titles. Whoever wrote them may not have noticed them.")
-	lacks(t, message, "psst", "{{", "Build issue", "are answered already")
+	lacks(t, message, "psst", "text of pull request 100:", "{{", "Build issue", "are answered already")
 	inOrder(t, message, "<new_comments-", "1: yes.", "And why?", "Add it soon.", "See the line.", "</new_comments-", "<pull_request-", "<issue-")
 	r.wantOrder("fast on base is better", "fast on do more", "review of do more", "fast on fix it", "review of fix it", "full on fix it")
 	if got := r.subjects(); got != "build it, do more, fix it" {
@@ -183,7 +183,7 @@ func TestFollowUpOnAPullRequestFromBefore(t *testing.T) {
 	r := newReviewed(t, 1, "")
 	const branch = "let-him-cook/12-20261227T110000Z"
 	body := "Closes #12\n\n<!-- let-him-cook: issue 12 -->\n\n## Needs your decision\n\n" +
-		"- **1.** The list scrolls at one speed. Is that right?\n\n## Choices made\n\n- A choice\n\n## How to try it\n\nRun `make demo`.\n\n---\n\n- Reviews: 1\n"
+		"- **1.** The list scrolls at one speed. Is that right?\n\n## Choices made\n\n- A choice\n\n## How to try it\n\nRun `make demo`.\n\n[x]: # (psst)\n\n---\n\n- Reviews: 1\n"
 	r.hub.git(r.hub.repo, "branch", branch, "main")
 	r.hub.pushAs("maintainer", branch, "built.txt", "built\n")
 	r.hub.setPulls(fakePull{Number: 100, Title: "Scroll", Body: body, Head: branch, Base: "main", Address: "https://example.com/pull/100", labels: []string{"needs-maintainer"}})
@@ -192,8 +192,11 @@ func TestFollowUpOnAPullRequestFromBefore(t *testing.T) {
 	tip := r.hub.tip(branch)
 	r.mustRun("replies", "100")
 	r.waits(tip)
+	message := r.left("claude.told")
+	contains(t, message, "Removed from the text of pull request 100: link definitions that GitHub doesn't show on the page.\n")
+	lacks(t, message, "psst")
 	contains(t, r.lastComment("replied to", "C_0"), "It stays.")
-	want := "Closes #12\n\n<!-- let-him-cook: issue 12 -->\n<!-- let-him-cook: last decision 1 -->\n\n## Choices made\n\n- A choice\n\n## How to try it\n\nRun `make demo`.\n\n---\n\n- Reviews: 1\n"
+	want := "Closes #12\n\n<!-- let-him-cook: issue 12 -->\n<!-- let-him-cook: last decision 1 -->\n\n## Choices made\n\n- A choice\n\n## How to try it\n\nRun `make demo`.\n\n[x]: # (psst)\n\n---\n\n- Reviews: 1\n"
 	if got := r.hub.pull().Body; got != want {
 		t.Errorf("the text is now:\n%s\nwant:\n%s", got, want)
 	}

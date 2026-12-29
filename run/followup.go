@@ -360,18 +360,38 @@ func (f *followed) render(b *strings.Builder, mark string) {
 	if len(left) > 0 {
 		say("Left out of pull request %d: %s. Only text from people with write access to this repo is copied.\n\n", f.Number, strings.Join(left, " and "))
 	}
+	fromPeople := func(comments []Comment) kinds {
+		return kindsIn(slices.DeleteFunc(textsOf(comments), Text.byRunner))
+	}
 	for _, group := range []struct {
-		name     string
-		comments []Comment
-	}{{"new", f.unanswered}, {"earlier", f.earlier}} {
-		found := kindsIn(slices.DeleteFunc(textsOf(group.comments), Text.byRunner))
-		where := fmt.Sprintf("the %s comments", group.name)
-		for _, line := range []string{found.removedFrom(where), found.hardToSeeOn("in "+where, "wrote them")} {
+		where, who string
+		found      kinds
+	}{
+		{"the new comments", "wrote them", fromPeople(f.unanswered)},
+		{"the earlier comments", "wrote them", fromPeople(f.earlier)},
+		{fmt.Sprintf("the text of pull request %d", f.Number), "wrote it", f.ownKinds()},
+	} {
+		for _, line := range []string{group.found.removedFrom(group.where), group.found.hardToSeeOn("in "+group.where, group.who)} {
 			if line != "" {
 				say("%s\n\n", line)
 			}
 		}
 	}
+}
+
+// ownTag is a whole hidden tag of the runner.
+var ownTag = regexp.MustCompile(regexp.QuoteMeta(hiddenTag) + `[^<>]*-->`)
+
+// ownKinds returns the kinds of hidden and hard to see text in the pull request's own
+// title and text, which others can edit. What the runner put there doesn't count.
+func (f *followed) ownKinds() kinds {
+	if f.textLeftOut {
+		return 0
+	}
+	_, inTitle := withoutInvisible(strings.ReplaceAll(f.Title, nothing, ""))
+	body := f.Body
+	body.Body = ownTag.ReplaceAllString(body.Body, "")
+	return inTitle | kindsIn([]Text{body})
 }
 
 // render writes a comment. The advice is what to do when some of it is missing.
