@@ -15,6 +15,9 @@ User=let-him-cook
 ExecStart=/run/let-him-cook/cook helper /run/let-him-cook
 WorkingDirectory=/workspace
 Environment=HOME=/workspace XDG_CACHE_HOME=/cache
+# Go and npm would keep their downloads in the home folder, which is new for each
+# round of checks. A session can change what is here, and that is accepted.
+Environment=GOMODCACHE=/cache/go-mod npm_config_cache=/cache/npm
 UMask=0077
 {{token}}
 

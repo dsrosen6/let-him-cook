@@ -150,9 +150,9 @@ func TestSystemdNoNetworkWithoutTheProxy(t *testing.T) {
 	}
 }
 
-func TestSystemdToolsUseTheProxy(t *testing.T) {
-	installed(t)
-	online(t)
+// goProgram returns where Go is, also from inside the job unit.
+func goProgram(t *testing.T) string {
+	t.Helper()
 	program, err := exec.LookPath("go")
 	if err != nil {
 		program = "/opt/go/bin/go" // where scripts/systemd-tests.sh puts it
@@ -160,6 +160,44 @@ func TestSystemdToolsUseTheProxy(t *testing.T) {
 	if program, err = filepath.EvalSymlinks(program); err != nil {
 		t.Fatal(err)
 	}
+	return program
+}
+
+// Each round of checks has a workspace of its own, as each run here does.
+func TestSystemdModulesLastFromOneRoundToTheNext(t *testing.T) {
+	installed(t)
+	online(t)
+	program := goProgram(t)
+	// With -x, Go names each address that it gets something from.
+	script := `
+		cat >go.mod <<-end
+			module example.com/round
+			go 1.21
+			require github.com/inconshreveable/mousetrap v1.1.0
+		end
+		cat >go.sum <<-end
+			github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2s0bqwp9tc8=
+			github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
+		end
+		` + program + ` mod download -x`
+	hosts := []string{"proxy.golang.org"}
+	const download = "# get https://proxy.golang.org/"
+
+	// Another test may have downloaded the module already.
+	exit, out, _ := withHosts(t, jobunit.Check, "round-1", hosts, program+" clean -modcache && "+script)
+	if exit != 0 || !strings.Contains(out, download) {
+		t.Fatalf("the first round got exit code %d, and has to download the module:\n%s", exit, out)
+	}
+	exit, out, _ = withHosts(t, jobunit.Check, "round-2", hosts, script)
+	if exit != 0 || strings.Contains(out, download) {
+		t.Errorf("the second round got exit code %d, and has to download nothing:\n%s", exit, out)
+	}
+}
+
+func TestSystemdToolsUseTheProxy(t *testing.T) {
+	installed(t)
+	online(t)
+	program := goProgram(t)
 	const module = "github.com/inconshreveable/mousetrap@v1.1.0"
 	tests := []struct {
 		run    string
