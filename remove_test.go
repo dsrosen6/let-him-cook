@@ -379,7 +379,6 @@ func TestRemovalAsksAboutRunsThatGoOn(t *testing.T) {
 					byHand := r.hanging("hangs", "12")
 					defer byHand.Wait()
 				}
-				process := r.process(12)
 				for _, answer := range []string{"", "y", "n"} {
 					out, err := r.remove(command, removal{runs: answer})
 					if err == nil {
@@ -387,9 +386,7 @@ func TestRemovalAsksAboutRunsThatGoOn(t *testing.T) {
 					}
 					contains(t, out, "Nothing can be removed while something goes on:", going, "nothing was changed")
 				}
-				if err := process.Signal(syscall.Signal(0)); err != nil {
-					t.Errorf("the run was ended unasked: %v", err)
-				}
+				contains(t, r.must("status", "12"), "Going for") // or it was ended unasked
 				if len(r.isOn()) == 0 {
 					t.Error("the schedule was turned off unasked")
 				}
