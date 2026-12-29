@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -57,6 +58,21 @@ func processesIn(folder string) []process {
 		}
 	}
 	return found
+}
+
+// groupRuns says whether a process of a group still runs. A signal to the group can't tell,
+// because it also reaches those that have ended and that nobody has collected yet.
+func groupRuns(group int) bool {
+	all, err := filepath.Glob("/proc/[0-9]*/stat")
+	if err != nil {
+		panic(err)
+	}
+	return slices.ContainsFunc(all, func(path string) bool {
+		text, _ := os.ReadFile(path) // which fails when the process is gone meanwhile
+		// The name before these is in brackets, and can have spaces and brackets itself.
+		fields := strings.Fields(string(text[bytes.LastIndexByte(text, ')')+1:])) // state, parent, group
+		return len(fields) > 2 && fields[0] != "Z" && fields[0] != "X" && fields[2] == strconv.Itoa(group)
+	})
 }
 
 // testFolder is t.TempDir for a test that starts processes. When the test has ended,
@@ -135,4 +151,28 @@ func TestAProcessThatStaysIsFound(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAGroupThatNobodyCollectedDoesNotRun(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("sh", "-c", "read -r end")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if _, err := cmd.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	group := cmd.Process.Pid
+	if !groupRuns(group) {
+		t.Error("a group that runs isn't found")
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the group counts as ended", func() bool { return !groupRuns(group) })
+	if err := syscall.Kill(-group, 0); err != nil {
+		t.Errorf("the group was collected, so this shows nothing: %v", err)
+	}
+	_ = cmd.Wait()
 }

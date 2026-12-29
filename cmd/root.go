@@ -14,6 +14,6 @@ func NewRootCmd(version string, outside Outside) *cobra.Command {
 		SilenceErrors: true,
 		RunE:          func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
-	root.AddCommand(newInstallCmd(outside), newAppCmd(outside), newTokenCmd(outside), newApplyCmd(), newRunCmd(outside), newStatusCmd(outside), newLogsCmd(), newStopCmd(outside), newPauseCmd(outside), newResumeCmd(), newUnfinishedCmd(), newCarryOutCmd(outside), newCarryOutListCmd(outside), newNoteStartCmd(outside), newShiftCmd(outside), newReportCrashCmd(outside), newHelperCmd(), newAttackCmd(), newStandInCmd(), newWorkspaceCmd())
+	root.AddCommand(newInstallCmd(outside), newAppCmd(outside), newTokenCmd(outside), newApplyCmd(outside), newRunCmd(outside), newStatusCmd(outside), newLogsCmd(), newStopCmd(outside), newPauseCmd(outside), newResumeCmd(), newUnfinishedCmd(), newUninstallCmd(outside), newCarryOutCmd(outside), newCarryOutListCmd(outside), newNoteStartCmd(outside), newShiftCmd(outside), newReportCrashCmd(outside), newHelperCmd(), newAttackCmd(), newStandInCmd(), newWorkspaceCmd())
 	return root
 }

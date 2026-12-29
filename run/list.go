@@ -252,11 +252,21 @@ func (r Runner) lastRun(number int) (string, error) {
 // progress is what that one says.
 func (r Runner) startList(ctx context.Context, l list) (_ list, progress *os.File, ended <-chan struct{}, err error) {
 	failed := func(err error) (list, *os.File, <-chan struct{}, error) { return list{}, nil, nil, err }
+	// Before the lock too, which would make the folder of a repo again that was removed
+	// during the questions.
+	if _, _, err := r.approved(); err != nil {
+		return failed(err)
+	}
 	unlock, err := lockLists(ctx, r.Home, r.Repo)
 	if err != nil {
 		return failed(err)
 	}
 	defer unlock()
+	// A removal takes the approved copy away and then looks for lists under this lock. So
+	// it sees this list, or the copy is gone here.
+	if _, _, err := r.approved(); err != nil {
+		return failed(err)
+	}
 	for _, item := range l.Items { // another list can have started during the questions
 		if err := r.waitsAlready(item.Number); err != nil {
 			return failed(err)
@@ -624,6 +634,47 @@ func StopList(ctx context.Context, home, repo string, number int, out io.Writer)
 		}
 	}
 	return Record{}, false, nil
+}
+
+// goingLists returns the lists that a process works through, oldest first.
+func goingLists(ctx context.Context, home, repo string) ([]list, error) {
+	if _, err := os.Stat(listsFolder(home, repo)); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil // the lock would make it
+	}
+	unlock, err := lockLists(ctx, home, repo)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	paths, err := filepath.Glob(listProgressPath(home, repo, "*"))
+	if err != nil {
+		return nil, err
+	}
+	var all []list
+	for _, path := range paths {
+		l := list{Name: strings.TrimSuffix(filepath.Base(path), ".progress")}
+		if going, err := l.isGoing(home, repo); err != nil {
+			return nil, err
+		} else if !going {
+			continue
+		}
+		if l, err = readList(home, repo, l.Name); err != nil {
+			return nil, err
+		}
+		all = append(all, l)
+	}
+	return all, nil
+}
+
+// waiting returns the numbers that still wait for their turn.
+func (l list) waiting() []int {
+	var numbers []int
+	for _, item := range l.Items {
+		if item.waits() {
+			numbers = append(numbers, item.Number)
+		}
+	}
+	return numbers
 }
 
 // changeGoing changes the list that a number is in, if that is going. Found is what the

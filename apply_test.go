@@ -249,10 +249,6 @@ func TestApplyShowsWhatChangedAndKeepsIt(t *testing.T) {
 		}
 	}
 
-	// A job whose folder is gone leaves the approved copy too.
-	c.git("rm", "-qr", jobFiles+"/jobs")
-	c.commit()
-	contains(t, c.mustApply(), "-kind = \"issue\"")
 }
 
 // The approved copy is what the next cook apply compares with, so a change that

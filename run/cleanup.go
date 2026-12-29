@@ -243,16 +243,15 @@ func (r Runner) dropUnfinished(ctx context.Context, open openPulls) error {
 	}
 	var failed []error
 	for _, u := range all {
-		run := filepath.Base(filepath.Dir(u.Bundles[0]))
-		if err := r.dropWork(ctx, run, u, open); err != nil {
-			failed = append(failed, fmt.Errorf("deleting the unfinished work of the run %s: %w", run, err))
+		if err := r.dropWork(ctx, u, open); err != nil {
+			failed = append(failed, fmt.Errorf("deleting the unfinished work of the run %s: %w", u.Run, err))
 		}
 	}
 	return errors.Join(failed...)
 }
 
-func (r Runner) dropWork(ctx context.Context, run string, u Unfinished, open openPulls) error {
-	over := u.Started
+func (r Runner) dropWork(ctx context.Context, u Unfinished, open openPulls) error {
+	run, over := u.Run, u.Started
 	if record, err := readRecord(r.Home, r.Repo, run); err == nil {
 		over = record.over()
 	} else if !errors.Is(err, fs.ErrNotExist) {

@@ -94,16 +94,12 @@ var units struct {
 	installed bool
 }
 
-// installed makes sure that the machine is one to throw away and has the units.
-func installed(t *testing.T) {
+// thrownAway makes sure that the machine is one to throw away, and that the account has a
+// systemd of its own there.
+func thrownAway(t *testing.T) {
 	t.Helper()
 	if os.Getenv("COOK_THROWAWAY_MACHINE") != "yes" {
 		t.Fatal("these tests change the machine they run on; use scripts/systemd-tests.sh, which makes one to throw away")
-	}
-	units.Lock()
-	defer units.Unlock()
-	if units.installed {
-		return
 	}
 	// Without it, an account that isn't logged in has no systemd of its own.
 	sudo(t, "", "loginctl", "enable-linger", fmt.Sprint(os.Getuid()))
@@ -111,6 +107,17 @@ func installed(t *testing.T) {
 		_, err := os.Stat(fmt.Sprintf("/run/user/%d/systemd/private", os.Getuid()))
 		return err == nil
 	})
+}
+
+// installed makes sure that the machine is one to throw away and has the units.
+func installed(t *testing.T) {
+	t.Helper()
+	units.Lock()
+	defer units.Unlock()
+	if units.installed {
+		return
+	}
+	thrownAway(t)
 	if out, err := cookInstall(t); err != nil {
 		t.Fatalf("cook install: %v\n%s", err, out)
 	}

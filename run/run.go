@@ -616,7 +616,10 @@ func (r Runner) open(ctx context.Context, repo job.Repo, theJob job.Job, f finis
 }
 
 // clone is the runner's own clone of the repo.
-func (r Runner) clone() string { return filepath.Join(job.StateFolder(r.Home, r.Repo), "clone.git") }
+func (r Runner) clone() string { return Clone(r.Home, r.Repo) }
+
+// Clone is the runner's own clone of a repo.
+func Clone(home, repo string) string { return filepath.Join(job.StateFolder(home, repo), "clone.git") }
 
 // writeAs makes the run's commits the bot's.
 func (r Runner) writeAs(ctx context.Context, space workspace.Workspace, commit string, authors Authors) (string, error) {

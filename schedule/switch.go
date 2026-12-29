@@ -83,7 +83,7 @@ func TurnOff(ctx context.Context, home, repo string) error {
 			targets = append(targets, name)
 		}
 	}
-	if len(targets) == 0 {
+	if len(have) == 0 {
 		return fmt.Errorf("%s has no schedule on this server, so nothing starts by itself", repo)
 	}
 	slices.Sort(targets)

@@ -19,6 +19,12 @@ import (
 // the shape that GitHub's had on 2026-12-27.
 func (g *fakeGitHub) queryStanding(w http.ResponseWriter, number int) {
 	g.mu.Lock()
+	stood := g.stood
+	g.mu.Unlock()
+	if stood != nil {
+		stood(number)
+	}
+	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.failing(w, "standing") {
 		return
