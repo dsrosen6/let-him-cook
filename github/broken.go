@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -75,6 +76,23 @@ func (r Repo) Setup(ctx context.Context, base string, names ...string) (run.Setu
 		}
 	}
 	return setup, nil
+}
+
+// SaveLabel saves a label with the color that it has. That changes nothing, and GitHub
+// takes it only from who can write.
+func (r Repo) SaveLabel(ctx context.Context, name string) error {
+	path := "/labels/" + url.PathEscape(name)
+	var is struct {
+		Color string `json:"color"`
+	}
+	err := r.call(ctx, http.MethodGet, path, nil, &is)
+	if err == nil {
+		err = r.call(ctx, http.MethodPatch, path, is, new(jsontext.Value))
+	}
+	if err != nil {
+		return fmt.Errorf("saving the label %s unchanged: %w", name, err)
+	}
+	return nil
 }
 
 // CheckApp returns a run.BrokenError when the App can't work on the repo or lacks a

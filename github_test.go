@@ -55,6 +55,7 @@ type fakeGitHub struct {
 	refusals  []string       // the logins that it didn't accept
 	changes   []string       // of issues, in order
 	fails     map[string]int // how often it fails at what, see failing
+	saved     []string       // the labels that were saved, unchanged
 	noLabels  []string       // labels that the repo doesn't have
 	issuesOff bool
 	opened    int    // issues that cook opened
@@ -184,6 +185,8 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 	g.handleApp(mux)
 	mux.HandleFunc("POST /api/repos/owner/repo/issues", g.openIssue)
 	mux.HandleFunc("PATCH /api/repos/owner/repo/issues/{number}", g.changeIssue)
+	mux.HandleFunc("GET /api/repos/owner/repo/labels/{name}", g.label)
+	mux.HandleFunc("PATCH /api/repos/owner/repo/labels/{name}", g.label)
 	g.handleHandover(mux)
 	mux.HandleFunc("/", g.unknown)
 	server := httptest.NewServer(g.signedIn(mux))

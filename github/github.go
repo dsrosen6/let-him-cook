@@ -244,6 +244,19 @@ func (r Repo) Push(ctx context.Context, p limit.Push) error {
 	return err
 }
 
+// TryPush has git ask GitHub whether it takes a new branch, and stop before it sends
+// anything. A rule of the repo shows only in a real push.
+func (r Repo) TryPush(ctx context.Context, clone, commit, branch string) error {
+	if err := r.check.Texts(branch); err != nil {
+		return err
+	}
+	_, err := r.git(ctx, clone, false, "push", "--dry-run", "--quiet", r.remote(), commit+":refs/heads/"+branch)
+	if err != nil && refusesPush(err.Error()) {
+		return run.BrokenError{Cause: run.PushRefused, Err: fmt.Errorf("GitHub refuses the push: %w", err)}
+	}
+	return err
+}
+
 // refusesPush tells from what git printed whether GitHub took the request and said no,
 // such as because of a rule of the repo. A lost network isn't that, a fault of GitHub's
 // isn't, and neither is a branch that got other commits, which git calls "[rejected]".

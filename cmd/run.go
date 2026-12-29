@@ -94,28 +94,9 @@ starts nothing and changes nothing on GitHub.`,
 			if err != nil {
 				return err
 			}
-			writeChoice(cmd.OutOrStdout(), repo, choice)
+			choice.Write(cmd.OutOrStdout(), repo)
 			return nil
 		},
-	}
-}
-
-func writeChoice(out io.Writer, repo string, choice run.Choice) {
-	next := choice.Next
-	switch {
-	case next.Number > 0:
-		fmt.Fprintf(out, "Next in %s is %s: %s\nNothing was started. To start it now, run: cook run %d\n",
-			repo, next, job.Printable(next.Title), next.Number)
-	case len(choice.Skipped) > 0:
-		fmt.Fprintf(out, "Nothing in %s would be picked now.\n", repo)
-	default:
-		fmt.Fprintf(out, "Nothing in %s would be picked now, because no open issue has the ready label and no pull request of cook's has a new comment or a conflict.\n", repo)
-	}
-	if len(choice.Skipped) > 0 {
-		fmt.Fprintln(out, "\nPassed over:")
-	}
-	for _, skipped := range choice.Skipped {
-		fmt.Fprintf(out, "  %d: %s\n     %s\n", skipped.Number, job.Printable(skipped.Title), job.Printable(skipped.Why))
 	}
 }
 

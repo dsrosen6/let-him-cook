@@ -226,7 +226,7 @@ func needs(r *http.Request) string {
 		return "contents"
 	case strings.HasPrefix(path, "/api/repos/owner/repo/pulls"):
 		return "pull_requests"
-	case strings.HasPrefix(path, "/api/repos/owner/repo/issues"):
+	case strings.HasPrefix(path, "/api/repos/owner/repo/issues"), strings.HasPrefix(path, "/api/repos/owner/repo/labels"):
 		return "issues"
 	}
 	return ""

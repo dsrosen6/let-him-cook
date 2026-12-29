@@ -112,7 +112,12 @@ func ShiftIsGoing(ctx context.Context, repo string) (bool, error) {
 		return false, err
 	}
 	// A pattern, because cook apply can have removed the job since its shift started.
-	said, err := ask(ctx, "is-active", shiftPrefix+ofRepo+"*.service")
+	return isActive(ctx, shiftPrefix+ofRepo+"*.service")
+}
+
+// isActive says whether one of the units with such a name is, or is about to be.
+func isActive(ctx context.Context, units string) (bool, error) {
+	said, err := ask(ctx, "is-active", units)
 	return slices.ContainsFunc(strings.Fields(said), func(state string) bool {
 		return state != "inactive" && state != "failed"
 	}), err

@@ -408,3 +408,82 @@ func TestSystemdKeepsAScheduleOnOrOffAcrossAReboot(t *testing.T) {
 	reboot()
 	timerIs("inactive")
 }
+
+// The service of the start times and the shift are real here, and the job is paused.
+func TestSystemdRehearsal(t *testing.T) {
+	r := newRealScheduled(t, "builds")
+	r.hub.addIssue(12, "Export the list", "")
+	out := r.must("rehearse")
+	contains(t, out, "ok         job unit", "ok         stand-in session", "ok         usage", "issue 12", "The rehearsal passed", "The job is paused")
+	r.quiet()
+	if pulls, changes := r.hub.openPulls(), r.hub.changes; len(pulls)+len(changes) > 0 {
+		t.Errorf("GitHub has the pull requests %v and the changes %q", pulls, changes)
+	}
+	if state, _ := r.trySystemctl("is-enabled", targetUnit); state != "disabled" {
+		t.Errorf("the schedule is %s", state)
+	}
+
+	r.systemctl("enable", targetUnit)
+	r.startTime()
+	eventually(t, "a real start works", func() bool { return len(r.hub.openPulls()) == 1 })
+}
+
+// A rehearsal ends with its terminal. When its shift is killed, the crash reporter cleans
+// up, and doesn't take that for a crash of the job.
+func TestSystemdCleansUpAfterARehearsal(t *testing.T) {
+	r := newRealScheduled(t, "builds")
+	path := filepath.Join(r.dir, jobFiles, "repo.toml")
+	text, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.write("repo.toml", strings.Replace(string(text), "env = { ", `env = { STANDIN_CLAUDE_STANDIN = "hangs", `, 1))
+	r.commit()
+	r.mustApply()
+	r.hub.addIssue(12, "Export the list", "")
+	for i, killed := range []string{"the terminal", "the shift"} {
+		at := startOfTests.Add(time.Duration(i) * time.Hour)
+		r.setClock(at)
+		run, err := jobunit.RunName("owner", "repo", "build-issues", "again-"+at.Format("20060102T150405Z"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		unit, err := jobunit.Session.Unit(run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = exec.Command("sudo", "systemctl", "stop", unit).Run() })
+		isActive := func() bool {
+			state, _ := exec.CommandContext(t.Context(), "systemctl", "is-active", unit).Output()
+			return strings.TrimSpace(string(state)) == "active"
+		}
+		workspace := func() string {
+			out, _ := exec.CommandContext(t.Context(), "sudo", "ls", "-A", filepath.Join(jobunit.State, "runs", run)).Output()
+			return strings.TrimSpace(string(out))
+		}
+		var said strings.Builder
+		terminal := exec.CommandContext(t.Context(), filepath.Join(r.madeUpServer.dir, "bin/cook"), "rehearse")
+		terminal.Dir, terminal.Env, terminal.Stdout, terminal.Stderr = r.dir, r.env, &said, &said
+		if err := terminal.Start(); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the stand-in session goes on", func() bool { return isActive() && workspace() != "" })
+		if killed == "the terminal" {
+			_ = terminal.Process.Kill()
+		} else {
+			r.systemctl("kill", "--kill-whom=all", "--signal=SIGKILL", shiftUnit)
+		}
+		if err := terminal.Wait(); err == nil {
+			t.Errorf("%s was killed, and cook rehearse succeeded:\n%s", killed, said.String())
+		}
+		r.quiet()
+		eventually(t, "nothing is left after "+killed+" was killed", func() bool { return !isActive() && workspace() == "" })
+		eventually(t, "the crash reporter ends", func() bool {
+			state, _ := r.trySystemctl("is-active", crashUnit+"shift.service")
+			return state != "active" && state != "activating"
+		})
+		if _, err := os.Stat(r.state("broken/build-issues.json")); !os.IsNotExist(err) {
+			t.Errorf("the server takes the job for broken (%v)", err)
+		}
+	}
+}

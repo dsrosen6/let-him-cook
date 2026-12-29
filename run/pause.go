@@ -38,6 +38,12 @@ func Pause(ctx context.Context, home, repo string, now bool, out io.Writer) ([]R
 		if !shift || slices.ContainsFunc(runs, func(r Record) bool { return r.Scheduled }) {
 			return runs, nil
 		}
+		if goes, err := isLockedAt(rehearsalGoesPath(home, repo)); err != nil {
+			return nil, err
+		} else if goes {
+			fmt.Fprintln(out, "A rehearsal is going, which starts no run. To end it, press Ctrl-C in its terminal, or run: cook pause --now")
+			return runs, nil
+		}
 		// It is between two runs, and either has just started one or ends.
 		select {
 		case <-ctx.Done():

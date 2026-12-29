@@ -21,6 +21,11 @@ type note struct {
 	Entry int       `json:"entry"` // its number in the schedule, from 1
 	// Limits is that entry as it was approved at the time.
 	Limits job.Start `json:"limits"`
+	// Taken says that a shift took it up, so it sets off nothing any more.
+	Taken bool `json:"taken,omitzero"`
+	// Rehearsal names the rehearsal that cook rehearse asks the next shift for. It is
+	// beside the start, because a start time can come before it or during it.
+	Rehearsal string `json:"rehearsal,omitzero"`
 
 	began time.Time // when the shift took it up
 }
@@ -65,6 +70,14 @@ func readNote(path string) (note, error) {
 	return n, nil
 }
 
+func (n note) save(path string) error {
+	text, err := json.Marshal(n)
+	if err != nil {
+		return err
+	}
+	return job.Keep(path, text)
+}
+
 // NoteStart writes down for the shift of a job which entry of its schedule starts now.
 // Of two that start in the same minute, the later one in the file stays.
 func (r Runner) NoteStart(jobName string, entry int) error {
@@ -83,14 +96,11 @@ func (r Runner) NoteStart(jobName string, entry int) error {
 	defer unlock()
 	n := note{At: r.Clock.Now().UTC(), Entry: entry, Limits: theJob.Schedule[entry-1]}
 	before, err := readNote(path)
+	n.Rehearsal = before.Rehearsal
 	if err == nil && before.At.Truncate(time.Minute).Equal(n.At.Truncate(time.Minute)) && before.Entry > entry {
 		return nil
 	}
-	text, err := json.Marshal(n)
-	if err != nil {
-		return err
-	}
-	return job.Keep(path, text)
+	return n.save(path)
 }
 
 // approvedJob is approved for a caller that was started for one job.
@@ -107,7 +117,8 @@ func (r Runner) approvedJob(name string) (job.Job, error) {
 
 // Shift takes one run after another, until nothing is left or the stop time of the
 // last start has passed. After it returned, this process has to end: until then, a new
-// start waits, so that systemd doesn't take it for one during this shift.
+// start waits, so that systemd doesn't take it for one during this shift. A rehearsal
+// that somebody asked for comes first, and sets off no work.
 func (r Runner) Shift(ctx context.Context, jobName string) error {
 	r.Scheduled = true
 	// A cook stop that comes as its run ends must not end the shift.
@@ -132,7 +143,33 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 			unlock()
 			return fmt.Errorf("reading which start time set off this shift: %w", err)
 		}
-		if !now.is(start) {
+		if now.Rehearsal != "" {
+			unlock()
+			err := r.rehearsal(ctx, jobName, now.Rehearsal)
+			if ctx.Err() != nil {
+				fmt.Fprintln(r.Out, "The shift was ended from outside.")
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			continue // a start time may have come meanwhile
+		}
+		first := start.began.IsZero()
+		if first && now.Taken {
+			fmt.Fprintln(r.Out, "No start time came, so no work starts.")
+			return nil // and the lock stays
+		}
+		if first && r.Lacks != nil {
+			unlock()
+			return r.Lacks
+		}
+		if first || !now.is(start) {
+			now.Taken = true
+			if err := now.save(path); err != nil {
+				unlock()
+				return fmt.Errorf("noting that the start time is taken up: %w", err)
+			}
 			start, last, over, fresh = now, Work{}, false, true
 			start.began = r.Clock.Now()
 			fmt.Fprintf(r.Out, "Start time %d (%s) is in force.\n", start.Entry, start.Limits.At)
