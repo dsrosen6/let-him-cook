@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dsrosen6/let-him-cook/jobunit"
 	"github.com/dsrosen6/let-him-cook/workspace"
@@ -137,7 +138,7 @@ func newStandInRun(t *testing.T) testRun {
 	if err := os.Symlink(program, filepath.Join(bin, "runner")); err != nil {
 		t.Fatal(err)
 	}
-	s.link("git", "env", "sh", "sleep", "chmod", "mkdir", "kill", "cat", "touch", "wc")
+	s.link("git", "env", "sh", "sleep", "chmod", "mkdir", "kill", "cat", "touch", "wc", "mkfifo")
 	s.installUnits()
 	// A colon in the name would split PATH here. The real unit has a fixed path.
 	return newRun(t, s.dir, "a_2db-repo-job-12.1", func(step step) stepResult {
@@ -288,6 +289,51 @@ func testFilesOfASession(t *testing.T, r testRun) {
 	}
 }
 
+// A program that waits until a process is gone would wait forever for a zombie.
+func testOrphansAreCollected(t *testing.T, r testRun) {
+	r.call("make")
+	result := r.try("check", "", `
+		sh -c 'n=0; while [ $n -lt 20 ]; do sleep 0.2 & echo $!; n=$((n+1)); done >orphans'
+		for pid in $(cat orphans); do
+			n=0
+			while kill -0 $pid 2>/dev/null; do
+				[ $n -lt 100 ] || { cat /proc/$pid/stat; exit 1; }
+				sleep 0.1; n=$((n+1))
+			done
+		done`)
+	if result.Exit != 0 || result.Error != "" {
+		t.Errorf("a process that lost its parent isn't gone after it ended: exit code %d, %s\n%s", result.Exit, result.Error, result.Out)
+	}
+}
+
+// Whoever collects a process gets its exit code, and nobody else does after that.
+func testExitCodeAmongOrphans(t *testing.T, r testRun) {
+	r.call("make")
+	// Losing the exit code is a matter of timing, so one round could miss it.
+	for i := range 20 {
+		// All of them wait for the command to close the pipe, which it does by ending.
+		result := r.try("check", "", fmt.Sprintf("gate=gate-%d", i)+`
+			mkfifo $gate; exec 3<>$gate
+			sh -c 'n=0; while [ $n -lt 100 ]; do cat <$0 >/dev/null 2>&1 3>&- & n=$((n+1)); done' $gate
+			exit 7`)
+		if result.Exit != 7 || result.Error != "" {
+			t.Fatalf("exit code %d, want the command's own, 7 (%s)\n%s", result.Exit, result.Error, result.Out)
+		}
+	}
+}
+
+func testLeftProcessEndsWithTheUnit(t *testing.T, r testRun) {
+	r.call("make")
+	began := time.Now()
+	result := r.try("check", "", "sh -c 'sleep 600 &'; exit 7")
+	if result.Exit != 7 || result.Error != "" {
+		t.Errorf("exit code %d, want the command's own, 7 (%s)\n%s", result.Exit, result.Error, result.Out)
+	}
+	if took := time.Since(began); took > 5*time.Minute {
+		t.Errorf("the unit waited %s for a process that the command left", took)
+	}
+}
+
 // plantTraps makes everything git may run leave its name in a file.
 const plantTraps = identity + `
 trap=~/trapped
@@ -328,6 +374,21 @@ func TestWorkComesOutAsABundle(t *testing.T) {
 func TestKilledSessionStillDelivers(t *testing.T) {
 	t.Parallel()
 	testKilledSession(t, newStandInRun(t))
+}
+
+func TestOrphansAreCollected(t *testing.T) {
+	t.Parallel()
+	testOrphansAreCollected(t, newStandInRun(t))
+}
+
+func TestExitCodeAmongOrphans(t *testing.T) {
+	t.Parallel()
+	testExitCodeAmongOrphans(t, newStandInRun(t))
+}
+
+func TestLeftProcessEndsWithTheUnit(t *testing.T) {
+	t.Parallel()
+	testLeftProcessEndsWithTheUnit(t, newStandInRun(t))
 }
 
 func TestSessionGetsItsFiles(t *testing.T) {
