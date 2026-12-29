@@ -45,6 +45,20 @@
         }
       }
     },
+    "added": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["number", "result"],
+        "properties": {
+          "number": { "type": "integer" },
+          "result": {
+            "enum": ["open", "settled", "repeated"]
+          }
+        }
+      }
+    },
     "decisions": {
       "type": "array",
       "items": {

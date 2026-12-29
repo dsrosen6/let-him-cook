@@ -48,6 +48,8 @@ var (
 	reviewAgain string
 	//go:embed review-merge.md
 	reviewMerge string
+	//go:embed review-added.md
+	reviewAdded string
 	//go:embed reviewer.schema.json
 	reviewerForm string
 )
@@ -143,6 +145,8 @@ type ReviewTask struct {
 	// Seen is the commit up to which an earlier reviewer read the change, and Earlier
 	// holds the findings that are still open. Seen is empty for the first review.
 	Seen, Earlier string
+	// Added holds the decisions and skipped steps that earlier reviewers added, if any.
+	Added string
 	// Merge is the commit that merged the base branch, which is Branch, since then.
 	Merge, Branch string
 	Mark          string // the end of each tag's name
@@ -158,6 +162,9 @@ func Review(t ReviewTask) string {
 		}
 		again = fill(text, "SEEN", t.Seen, "MERGE", t.Merge, "BASE", t.Branch,
 			"EARLIER", cmp.Or(t.Earlier, "None is open."), "MARK", t.Mark) + "\n"
+	}
+	if t.Added != "" {
+		again += fill(reviewAdded, "ADDED", t.Added, "MARK", t.Mark) + "\n"
 	}
 	return fill(review, "WHAT", t.What, "BASE", t.Base, "AGAIN", again, "REQUEST", t.Request, "ANSWER", t.Answer, "MARK", t.Mark)
 }

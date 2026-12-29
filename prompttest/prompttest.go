@@ -320,6 +320,9 @@ func (r *recorder) report(failed error) string {
 		for _, e := range review.Earlier {
 			said = append(said, fmt.Sprintf("**Earlier finding %d is %s**: %s", e.Number, e.Result, e.Note))
 		}
+		for _, a := range review.Added {
+			said = append(said, fmt.Sprintf("**Earlier addition %d is %s**", a.Number, a.Result))
+		}
 		for _, d := range review.Decisions {
 			from := ""
 			if d.Choice > 0 {
