@@ -159,7 +159,11 @@ func AwaitEnd(ctx context.Context, home, repo string, now bool, out io.Writer) e
 		}
 		for number, h := range held {
 			if h.PID == 0 {
-				if h.Run == "" && !asking && !g.listed(number) {
+				// A list takes a number off those that wait before its claim says which run
+				// it has. If a person is asked about it all the same, that is said once the
+				// list is over.
+				inList := slices.ContainsFunc(g.Lists, func(l list) bool { return l.index(number) >= 0 })
+				if h.Run == "" && !asking && !inList {
 					asking = true
 					fmt.Fprintf(out, "In another terminal, cook run %d may still wait for an answer. Give one there, or press Ctrl-C.\n", number)
 				}
