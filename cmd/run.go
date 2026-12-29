@@ -39,11 +39,12 @@ The issue needs no ready label and can be assigned to anyone. Finished work that
 to be pushed goes first, and nothing new starts until it is pushed or dropped.
 
 With the number of a pull request that cook opened, a new session answers the comments
-there that have no answer yet, and pushes what they ask for on top.
+there that have no answer yet, resolves a conflict with the base branch, and pushes the
+result on top.
 
 Without a number, it shows what would be picked next, and why every other ready issue
-and every other pull request with a new comment is passed over. That starts nothing and
-changes nothing on GitHub.`,
+and every other pull request with a new comment or a conflict is passed over. That
+starts nothing and changes nothing on GitHub.`,
 		Example: "  cook run 12\n  cook run",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -92,7 +93,7 @@ func writeChoice(out io.Writer, repo string, choice run.Choice) {
 	case len(choice.Skipped) > 0:
 		fmt.Fprintf(out, "Nothing in %s would be picked now.\n", repo)
 	default:
-		fmt.Fprintf(out, "Nothing in %s would be picked now, because no open issue has the ready label and no pull request of cook's has a new comment.\n", repo)
+		fmt.Fprintf(out, "Nothing in %s would be picked now, because no open issue has the ready label and no pull request of cook's has a new comment or a conflict.\n", repo)
 	}
 	if len(choice.Skipped) > 0 {
 		fmt.Fprintln(out, "\nPassed over:")

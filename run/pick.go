@@ -45,6 +45,8 @@ const (
 	// FollowUp continues a pull request that the runner opened, because of a new
 	// comment.
 	FollowUp Kind = iota
+	// Conflict continues one because it has a conflict with the base branch.
+	Conflict
 	// Build builds a ready issue.
 	Build
 )
@@ -54,18 +56,18 @@ type Work struct {
 	Kind   Kind
 	Number int
 	Title  string
-	// comments are the ids of those that a follow-up would answer.
-	comments string
+	// about has the ids of the comments that a follow-up would answer, or of the conflict.
+	about string
 }
 
-// same is true for the same issue, or for the same comments on a pull request. With a
-// new comment, a pull request is other work.
+// same is true for the same issue, or for the same comments on a pull request, or the
+// same conflict. With a new comment, a pull request is other work.
 func (w Work) same(other Work) bool {
-	return w.Kind == other.Kind && w.Number == other.Number && w.comments == other.comments
+	return w.Kind == other.Kind && w.Number == other.Number && w.about == other.about
 }
 
 func (w Work) String() string {
-	if w.Kind == FollowUp {
+	if w.Kind != Build {
 		return fmt.Sprintf("pull request %d", w.Number)
 	}
 	return fmt.Sprintf("issue %d", w.Number)
@@ -89,7 +91,7 @@ type Skipped struct {
 // candidates is all that a choice depends on.
 type candidates struct {
 	followUps []Work
-	held      []Skipped // pull requests with a new comment that can't be continued now
+	held      []Skipped // pull requests with a new comment or a conflict that can't be continued now
 	issues    []Marked
 	building  map[int]bool    // issues that a run has
 	writers   map[string]bool // whether an account has write access
@@ -98,7 +100,8 @@ type candidates struct {
 	ready     string
 }
 
-// Pick chooses the next work. It only reads.
+// Pick chooses the next work. It only reads, beside fetching branches into the runner's
+// own clone.
 func (r Runner) Pick(ctx context.Context) (Choice, error) {
 	repo, theJob, err := r.approved()
 	if err != nil {
@@ -125,7 +128,7 @@ func (r Runner) Pick(ctx context.Context) (Choice, error) {
 	if c.pulls, err = r.Tracker.OwnPulls(ctx); err != nil {
 		return Choice{}, fmt.Errorf("reading the open pull requests: %w", err)
 	}
-	if c.followUps, c.held, err = r.followUps(ctx, c.pulls, access); err != nil {
+	if c.followUps, c.held, err = r.followUps(ctx, c.pulls, access, repo.Base); err != nil {
 		return Choice{}, err
 	}
 	return c.choose(r.Repo), nil

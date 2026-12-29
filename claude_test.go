@@ -137,12 +137,53 @@ func fakeClaude(args []string) int {
 			does = first
 		}
 	}
-	// The first of these has "continues" in front, and each is for one session or turn.
-	if strings.HasPrefix(does, "continues, ") {
+	// The first of these has "continues" or "merges" in front, and each is for one session or turn.
+	if strings.HasPrefix(does, "continues, ") || strings.HasPrefix(does, "merges, ") {
 		appendTo("turns", "x")
 		does = strings.Split(does, ", ")[len(readServer("turns"))-1]
 	}
+	// merge finishes the merge that the runner started, with both sides of a conflict in
+	// a CI workflow file excepted, where the base branch's stays.
+	merge := func(more ...string) {
+		files := gitSays("diff", "--name-only", "--diff-filter=U")
+		write("merge", fmt.Sprintf("%s\n%s\n%s\n%s", gitSays("rev-parse", "MERGE_HEAD"), gitSays("rev-parse", "origin/main"),
+			files, gitSays("log", "--merge", "--format=%s")))
+		for _, file := range strings.Fields(files) {
+			both := gitSays("show", ":2:"+file) + "\n" + gitSays("show", ":3:"+file) + "\n"
+			if strings.HasPrefix(file, ".github") {
+				both = gitSays("show", ":3:"+file) + "\n"
+			}
+			if err := os.WriteFile(file, []byte(both), 0o644); err != nil {
+				panic(err)
+			}
+		}
+		if len(more) > 0 {
+			fakeClaudeGit(more...)
+		}
+		fakeClaudeGit("add", "-A")
+		fakeClaudeGit("commit", "-q", "--no-edit")
+	}
 	switch does {
+	case "merges alone": // where the server has no answer for it
+		merge()
+		answer(built)
+	case "merges":
+		merge()
+		answer(readServer("answer"))
+	case "merges and does more":
+		merge()
+		put("more.txt", "more\n", "do more")
+		answer(readServer("answer"))
+	case "merges and keeps the old workflow":
+		merge("checkout", "HEAD", "--", ".github/workflows/ci.yml")
+		answer(readServer("answer"))
+	case "merges and asks":
+		merge()
+		answer(`{"outcome":"question","title":"","question":"Which of both?",` + rest)
+	case "drops the merge":
+		fakeClaudeGit("merge", "--abort")
+		put("more.txt", "more\n", "do more")
+		answer(readServer("answer"))
 	case "builds":
 		commit()
 		answer(built)

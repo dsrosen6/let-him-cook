@@ -201,10 +201,10 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 		// Its run changed nothing, so another one now would most likely end the same way.
 		return last, true, fmt.Errorf("%s is still to be done after its run, so the shift ends and the next start tries again", work)
 	}
-	if work.Kind == FollowUp {
-		err = r.Continue(ctx, work.Number)
-	} else {
+	if work.Kind == Build {
 		err = r.Build(ctx, work.Number)
+	} else {
+		err = r.Continue(ctx, work.Number)
 	}
 	if errors.Is(err, errClaimed) {
 		return last, false, nil // by a run by hand, since it was picked

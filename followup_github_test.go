@@ -181,7 +181,7 @@ func (g *fakeGitHub) queryPull(w http.ResponseWriter, number int, commentsAfter,
 		return made
 	}
 	for name, value := range map[string]any{
-		"url": p.Address, "title": p.Title, "state": state, "headRefName": p.Head, "headRefOid": g.tip(p.Head), "headRepository": p.headRepo(),
+		"url": p.Address, "title": p.Title, "state": state, "headRefName": p.Head, "headRefOid": g.tip(p.Head), "baseRefName": cmp.Or(p.Base, "main"), "headRepository": p.headRepo(),
 		"renames":        map[string]any{"totalCount": len(renames), "nodes": renames},
 		"labels":         map[string]any{"nodes": labels},
 		"assignedActors": map[string]any{"nodes": assignees},

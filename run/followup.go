@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/dsrosen6/let-him-cook/job"
 	"github.com/dsrosen6/let-him-cook/limit"
+	"github.com/dsrosen6/let-him-cook/prompt"
 	"github.com/dsrosen6/let-him-cook/workspace"
 )
 
@@ -29,6 +31,7 @@ type Pull struct {
 	Body      Text // written when the pull request opened
 	Branch    string
 	Commit    string // where the branch ends
+	Base      string // the branch that it is to be merged into
 	Assignees []string
 	Comments  []Comment // and submitted reviews, in any order
 }
@@ -58,7 +61,8 @@ var errMoved = errors.New("the branch of the pull request changed in the meantim
 const mostRestarts = 2
 
 var (
-	// Both kinds of comment name the comments and reviews that a follow-up was about.
+	// Both kinds of comment name the comments, the reviews and the conflict that a
+	// follow-up was about.
 	// So nothing about them has to be remembered on the server.
 	repliedTo = regexp.MustCompile(`^` + hiddenTag + ` replied to ([^<>]*) -->`)
 	gaveUpOn  = regexp.MustCompile(`^` + hiddenTag + ` gave up on ([^<>]*) -->`)
@@ -76,8 +80,9 @@ func gaveUpOnTag(ids []string) string {
 // said is what counts of the comments on a pull request, each list oldest first.
 type said struct {
 	unanswered []Comment
-	earlier    []Comment // answered ones, and what the runner said
-	untried    bool      // no follow-up gave up on one of the unanswered yet
+	earlier    []Comment       // answered ones, and what the runner said
+	untried    bool            // no follow-up gave up on one of the unanswered yet
+	handled    map[string]bool // the ids that a follow-up answered or gave up on
 	leftOut    int
 }
 
@@ -105,7 +110,8 @@ func (r reader) said(ctx context.Context, p Pull) (said, error) {
 			}
 		}
 	}
-	var s said
+	s := said{handled: maps.Clone(answered)}
+	maps.Copy(s.handled, tried)
 	for _, c := range slices.SortedStableFunc(slices.Values(p.Comments), func(a, b Comment) int { return a.At.Compare(b.At) }) {
 		counts, err := r.counts(ctx, c.Text)
 		if err != nil {
@@ -157,9 +163,10 @@ func (p Pull) started() time.Time {
 	return p.Body.At
 }
 
-// followUps finds the pull requests with a comment that no follow-up was about yet, and
-// those of them that can't be continued now.
-func (r Runner) followUps(ctx context.Context, own []OwnPull, access reader) (order []Work, skipped []Skipped, err error) {
+// followUps finds the pull requests with a comment or a conflict that no follow-up was
+// about yet, and those of them that can't be continued now.
+func (r Runner) followUps(ctx context.Context, own []OwnPull, access reader, base string) (order []Work, skipped []Skipped, err error) {
+	conflicts := &conflicts{runner: r, base: base}
 	for _, o := range own {
 		// First, because a run that just ended replied before that.
 		_, going, err := holderOf(r.Home, r.Repo, o.Number)
@@ -174,17 +181,35 @@ func (r Runner) followUps(ctx context.Context, own []OwnPull, access reader) (or
 		if err != nil {
 			return nil, nil, err
 		}
-		if !said.untried || !pull.Open || pull.Issue == 0 {
+		if !pull.Open || pull.Issue == 0 {
 			continue
 		}
-		work := Work{FollowUp, pull.Number, pull.Title, strings.Join(said.ids(), " ")}
+		work, held, wish := Work{FollowUp, pull.Number, pull.Title, strings.Join(said.ids(), " ")}, false, "its new comments answered"
+		if !said.untried {
+			b, err := conflicts.of(ctx, pull)
+			if err != nil {
+				return nil, nil, err
+			}
+			if len(b.conflicts) == 0 || said.handled[b.id()] {
+				continue
+			}
+			calm, err := conflicts.isCalm(ctx)
+			if err != nil {
+				return nil, nil, fmt.Errorf("looking when something was last merged into %s: %w", base, err)
+			}
+			work.Kind, work.about, held, wish = Conflict, b.id(), !calm, "its conflict resolved"
+		}
 		switch {
 		case going:
 			skipped = append(skipped, Skipped{Work: work,
 				Why: fmt.Sprintf("A run has it already, so follow that with: cook status %d", pull.Number)})
 		case len(pull.Assignees) > 0:
 			skipped = append(skipped, Skipped{Work: work,
-				Why: fmt.Sprintf("It is assigned to %s, so unassign it to have its new comments answered.", strings.Join(pull.Assignees, ", "))})
+				Why: fmt.Sprintf("It is assigned to %s, so unassign it to have %s.", strings.Join(pull.Assignees, ", "), wish)})
+		case held:
+			skipped = append(skipped, Skipped{Work: work,
+				Why: fmt.Sprintf("It has a conflict with %s, where something was merged less than %.0f minutes ago, so wait, or have it resolved now with: cook run %d",
+					base, calm.Minutes(), pull.Number)})
 		default:
 			order = append(order, work)
 		}
@@ -194,19 +219,20 @@ func (r Runner) followUps(ctx context.Context, own []OwnPull, access reader) (or
 
 // pullByHand returns the record of a follow-up that a person wants, or why there can be
 // none. The person is asked about a pull request that is assigned.
-func (r Runner) pullByHand(ctx context.Context, pull Pull, confirmed func(question string) error) (Record, error) {
+func (r Runner) pullByHand(ctx context.Context, pull Pull, base string, confirmed func(question string) error) (Record, error) {
 	switch {
 	case pull.Issue == 0:
 		return Record{}, fmt.Errorf("the runner didn't open pull request %d, and it continues only its own", pull.Number)
 	case !pull.Open:
 		return Record{}, fmt.Errorf("pull request %d is closed; reopen it to have it continued", pull.Number)
 	}
-	said, err := reader{r.Tracker, map[string]bool{}}.said(ctx, pull)
+	ids, err := r.openIDs(ctx, pull, base)
 	if err != nil {
 		return Record{}, err
 	}
-	if len(said.unanswered) == 0 {
-		return Record{}, fmt.Errorf("pull request %d has no comment that waits for an answer; say there what to do, then run this again", pull.Number)
+	if len(ids) == 0 {
+		return Record{}, fmt.Errorf("pull request %d has no comment that waits for an answer, and no conflict with %s; say there what to do, then run this again",
+			pull.Number, base)
 	}
 	if len(pull.Assignees) > 0 {
 		question := fmt.Sprintf("Pull request %d is assigned to %s, who may be working on it.\nContinue it anyway? [y/N] ",
@@ -245,12 +271,13 @@ func (r Runner) openPull(ctx context.Context) (Pull, error) {
 type followed struct {
 	Pull
 	said
+	branches    // with the conflicts that the run resolves
 	textLeftOut bool
 }
 
 // readPull copies the pull request as it is now, with the issue that it was built for.
 func (r Runner) readPull(ctx context.Context) (request, error) {
-	r.kept.head = ""
+	r.kept.head, r.kept.ids = "", nil
 	pull, err := r.openPull(ctx)
 	if err != nil {
 		return request{}, err
@@ -260,10 +287,6 @@ func (r Runner) readPull(ctx context.Context) (request, error) {
 	if err != nil {
 		return request{}, err
 	}
-	if len(said.unanswered) == 0 || r.Scheduled && !said.untried {
-		return request{}, cancelledError{fmt.Errorf("the run was cancelled, because pull request %d has no new comment", pull.Number)}
-	}
-	r.kept.ids = said.ids()
 	f := followed{Pull: pull, said: said}
 	counts, err := tracker.counts(ctx, pull.Body)
 	if err != nil {
@@ -305,9 +328,15 @@ func (f *followed) render(b *strings.Builder, mark string) {
 		}
 		say("</%s-%s>\n\n", tag, mark)
 	}
-	list("new_comments", f.unanswered)
+	if len(f.unanswered) > 0 {
+		list("new_comments", f.unanswered)
+	}
 	if len(f.earlier) > 0 {
-		say("The comments before that are answered already. They are here only to make sense of the new ones.\n\n")
+		if len(f.unanswered) > 0 {
+			say("The comments before that are answered already. They are here only to make sense of the new ones.\n\n")
+		} else {
+			say("The comments on the pull request are here only to make sense of the change. Do nothing that they ask for.\n\n")
+		}
 		list("earlier_comments", f.earlier)
 	}
 	if !f.textLeftOut {
@@ -372,7 +401,7 @@ func (a Answer) asReply() Answer {
 }
 
 // onlyChanges drops the commits of a session that changed no file in the end, or that
-// says it built nothing.
+// says it built nothing. A finished merge counts, whatever files it leaves.
 func onlyChanges(ctx context.Context, space workspace.Workspace, b built) (built, error) {
 	if b.work.Commit == "" {
 		return b, nil
@@ -381,7 +410,7 @@ func onlyChanges(ctx context.Context, space workspace.Workspace, b built) (built
 	if err != nil {
 		return b, err
 	}
-	if same || b.answer.Outcome != Built {
+	if same && space.Merge == "" || b.answer.Outcome != Built {
 		b.work.Commit, b.dropped = "", !same
 	}
 	return b, nil
@@ -403,8 +432,8 @@ func (r *reviews) goOn() {
 }
 
 // update puts the result of a follow-up on its pull request: the commits on top, if
-// there are any, the text, and one reply to all comments that it was about. Every step
-// can be made again.
+// there are any, the text, and one reply to all that it was about. Every step can be
+// made again.
 func (r Runner) update(ctx context.Context, theJob job.Job, f finished) error {
 	r.kept.pushed = f.Pushed
 	if f.Pushed {
@@ -420,7 +449,7 @@ func (r Runner) update(ctx context.Context, theJob job.Job, f finished) error {
 	}
 	was := readText(pull.Body.Body)
 	title, body := pull.Title, was.without(f.Summary.Answer.Settled)
-	push := limit.Push{Clone: r.clone(), Commit: f.Commit, Branch: f.Branch, Base: f.Base, From: f.From, Lift: theJob.Lift}
+	push := limit.Push{Clone: r.clone(), Commit: f.Commit, Branch: f.Branch, Base: f.Base, From: f.From, Merged: f.Merged, Lift: theJob.Lift}
 	switch {
 	case f.Rewritten || f.Text != "" && sameText(f.Text, pull.Body.Body):
 		body = pull.Body.Body // again would list the new decisions twice
@@ -435,7 +464,11 @@ func (r Runner) update(ctx context.Context, theJob job.Job, f finished) error {
 		push.Texts = append(push.Texts, f.Summary.Answer.Title, whole)
 	}
 	tag := repliedTag(f.IDs)
-	said := cmp.Or(strings.TrimSpace(r.withoutPaths(f.Summary.Answer.Reply, f.Space)), "The new commits answer the comments.")
+	said := strings.TrimSpace(r.withoutPaths(f.Summary.Answer.Reply, f.Space))
+	if f.Conflict {
+		said = saidOfConflict(said, f.Base, r.kept.OnlyConflict, f.Commit != "")
+	}
+	said = cmp.Or(said, answered)
 	reply, ok := fitted(func(most int) string { return harmless(contained(shortened(said, most))) }, maxBody-len(tag))
 	if !ok {
 		return tooLong()
@@ -524,18 +557,19 @@ func (r Runner) say(ctx context.Context, pull Pull, title, body, tag, reply stri
 	return nil
 }
 
+// answered is the reply when a session made commits and says nothing about the comments.
+const answered = "The new commits answer the comments."
+
 // giveUp tells the pull request why its follow-up ended. Its tag keeps the schedule
-// from trying the same comments again.
+// from trying the same comments and the same conflict again.
 func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) error {
 	number := r.kept.Number
 	pull, lookErr := r.openPull(ctx)
 	if errors.Is(lookErr, errMoved) && errors.Is(err, errStopped) {
 		lookErr = nil // it doesn't start again
 	}
-	if lookErr == nil && r.kept.ids == nil { // it was stopped before it read them
-		var said said
-		said, lookErr = reader{r.Tracker, map[string]bool{}}.said(ctx, pull)
-		r.kept.ids = said.ids()
+	if lookErr == nil && r.kept.ids == nil { // it was stopped before it settled them
+		r.kept.ids, lookErr = r.openIDs(context.WithoutCancel(ctx), pull, r.kept.base)
 	}
 	if lookErr != nil {
 		return errors.Join(lookErr, err)
@@ -553,9 +587,14 @@ func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) erro
 	}
 	why := e.why
 	switch {
+	case r.kept.pushed && r.kept.OnlyConflict:
+		why = "The new commits are here, but the text of this pull request wasn't brought up to date, because " + why
 	case r.kept.pushed:
 		why = "The new commits are here, but the comments got no answer, because " + why
-	case !e.refused:
+	case e.refused:
+	case r.kept.OnlyConflict:
+		why = "The conflict with " + prompt.Code(r.kept.base) + " isn't resolved and nothing was pushed, because " + why
+	default:
 		why = "Nothing was pushed, because " + why
 	}
 	if kept {

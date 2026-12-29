@@ -271,13 +271,20 @@ func (r *reviews) review(ctx context.Context, b built, passed []string) error {
 	space := r.checks.space
 	// One part more than any run's own name has.
 	space.Run += "-review"
-	space.Start, space.Also = b.work.Commit, r.seen
+	space.Start, space.Also, space.Merge = b.work.Commit, r.seen, ""
 	answer := r.merged(b.answer)
+	merge := ""
+	if ours := r.checks.space; ours.Merge != "" && r.seen == ours.Start {
+		var err error
+		if merge, err = mergeCommit(ctx, ours, b.work.Commit); err != nil {
+			return fmt.Errorf("finding the merge of the base branch: %w", err)
+		}
+	}
 	s := Session{
 		Workspace: space,
 		Model:     r.job.Review,
 		Prompt:    prompt.Reviewer(repo, r.job, passed),
-		Message:   r.message(jobunit.Inside(space.Run), answer),
+		Message:   r.message(jobunit.Inside(space.Run), answer, merge),
 		Files:     r.request.files,
 		USD:       r.job.SessionUSD,
 		Log:       runner.kept,
@@ -323,12 +330,13 @@ func (r *reviews) ask(ctx context.Context, s Session) (review Review, failed, er
 	return review, failed, nil
 }
 
-// message is what a reviewer is asked.
-func (r *reviews) message(folder string, answer Answer) string {
+// message is what a reviewer is asked. The merge is the commit that merged the base branch
+// since the last review, if one did.
+func (r *reviews) message(folder string, answer Answer, merge string) string {
 	use := fmt.Sprintf("The change is for issue %d and nothing from them.", r.request.issue.Number)
 	what := fmt.Sprint("issue ", r.request.issue.Number)
 	if pull := r.request.pull; pull != nil {
-		what = fmt.Sprintf("pull request %d, which was built for %s and continued after the new comments", pull.Number, what)
+		what = fmt.Sprintf("pull request %d, which was built for %s and continued %s", pull.Number, what, pull.reason(r.checks.repo.Base))
 	}
 	render := func(mark string) string {
 		return prompt.Review(prompt.ReviewTask{
@@ -337,6 +345,8 @@ func (r *reviews) message(folder string, answer Answer) string {
 			Request: r.request.copied(folder, mark, use),
 			Answer:  answer.text(),
 			Seen:    r.seen,
+			Branch:  r.checks.repo.Base,
+			Merge:   merge,
 			Earlier: r.listed(true),
 			Mark:    mark,
 		})

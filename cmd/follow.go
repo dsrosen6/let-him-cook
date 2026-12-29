@@ -92,6 +92,9 @@ func writeState(out io.Writer, r run.Record, now time.Time) {
 	if r.End == run.EndHandedOver && r.FollowUp {
 		state = "It ended without a push, and a comment on the pull request says why"
 	}
+	if r.End == run.EndAnswered && r.OnlyConflict {
+		state = "It resolved the conflict of the pull request"
+	}
 	if state == "It " { // one that a later version wrote
 		state = "It ended: " + string(r.End)
 	}

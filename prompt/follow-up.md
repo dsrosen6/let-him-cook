@@ -1,6 +1,6 @@
 Continue pull request {{PR}}, which was built for issue {{N}}. You are on its branch, with its commits in place: `git diff {{BASE}}...HEAD`. The maintainer has commented.
 
-Take each new comment for what it is:
+{{ALSO}}Take each new comment for what it is:
 
 - **It asks for a change:** make it.
 - **It answers a numbered decision:** do what it says and put the number under `settled`. When the answer keeps what is built, the code stays as it is.
