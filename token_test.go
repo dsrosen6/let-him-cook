@@ -97,12 +97,13 @@ func (i installation) saved(path string) string {
 	return string(text)
 }
 
-// holding returns the files on the made-up server that hold a text.
+// holding returns the files on the made-up server that hold a text. The program isn't one
+// of them, because it is this test program, with the made-up secrets in it.
 func (s madeUpServer) holding(text string) []string {
 	s.t.Helper()
 	var found []string
 	if err := filepath.WalkDir(s.dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || !entry.Type().IsRegular() {
+		if err != nil || !entry.Type().IsRegular() || path == filepath.Join(s.dir, "bin", "cook") {
 			return err
 		}
 		content, err := os.ReadFile(path)
