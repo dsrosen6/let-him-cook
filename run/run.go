@@ -213,7 +213,7 @@ func (r Runner) Build(ctx context.Context, number int) error {
 }
 
 // Continue has a session answer the new comments on a pull request that the runner
-// opened, and pushes what it changed on top. It does all of that in this process.
+// opened, or resolve its conflict with the base branch, and pushes the result on top. It does all of that in this process.
 func (r Runner) Continue(ctx context.Context, number int) error {
 	return r.carry(ctx, Record{Number: number, FollowUp: true})
 }
@@ -306,16 +306,15 @@ func (r Runner) attempt(ctx context.Context, repo job.Repo, theJob job.Job, fold
 	if err != nil {
 		return workspace.Work{}, fmt.Errorf("asking whose commits the work will be: %w", err)
 	}
+	space, tip, from, err := r.workspace(ctx, repo, theJob.Name, request.pull)
+	if err != nil {
+		return workspace.Work{}, err
+	}
 	does, title := "Building", request.issue.Title
 	if request.pull != nil {
 		does, title = "Continuing", request.pull.Title
 	}
 	fmt.Fprintf(r.Out, "%s %s of %s: %s\n", does, r.kept.work(), r.Repo, job.Printable(title))
-
-	space, tip, from, err := r.workspace(ctx, repo, theJob.Name, request.pull)
-	if err != nil {
-		return workspace.Work{}, err
-	}
 	space.Folder, space.Programs = folder, programs
 	checks := checks{runner: r, space: space, tip: tip, repo: repo, limit: theJob.ChecksLimit}
 	if err := checks.base(ctx, repo.Checks, ChecksFail); err != nil {
@@ -329,7 +328,7 @@ func (r Runner) attempt(ctx context.Context, repo job.Repo, theJob job.Job, fold
 		}
 		return workspace.Work{}, fmt.Errorf("making the workspace: %w", err)
 	}
-	builder := &builder{runner: r, limit: theJob.SessionTime, files: request.files, session: Session{
+	builder := &builder{runner: r, limit: theJob.SessionTime, files: request.files, base: repo.Base, session: Session{
 		Workspace: space,
 		Model:     theJob.Build,
 		Prompt:    prompt.Builder(repo, theJob),
@@ -337,16 +336,22 @@ func (r Runner) attempt(ctx context.Context, repo job.Repo, theJob job.Job, fold
 		Log:       r.kept,
 	}}
 	reviews := &reviews{checks: checks, builder: builder, request: request, job: theJob, from: from}
+	if space.Merge != "" {
+		reviews.from = space.Merge // what came with the base branch isn't the change
+	}
 	var b built
 	err = r.standIn(ctx, builder.session)
 	inside, base := jobunit.Inside(space.Run), repo.Base
 	if request.pull != nil {
-		builder.replies, base = true, from
+		builder.replies, base = len(request.pull.unanswered) > 0, from
 		reviews.goOn()
 	}
 	if err == nil {
-		r.step("%s", request.asks())
-		b, err = builder.build(ctx, task{message: request.message(inside, base)})
+		err = startMerge(ctx, space, repo.Base)
+	}
+	if err == nil {
+		r.step("%s", request.asks(repo.Base))
+		b, err = builder.build(ctx, task{message: request.message(inside, base, repo.Base)})
 	}
 	if err == nil && request.pull != nil {
 		b, err = onlyChanges(ctx, space, b)
@@ -393,8 +398,9 @@ func (r Runner) approved() (job.Repo, job.Job, error) {
 }
 
 // workspace returns a workspace that starts from the newest commit of the base branch on
-// the tracker, or from that of the pull request that a follow-up continues. The tip is
-// the newest commit of the base branch, and from is where the change starts.
+// the tracker, or from that of the pull request that a follow-up continues. It also
+// settles what that one is about. The tip is the newest commit of the base branch, and
+// from is where the change starts.
 func (r Runner) workspace(ctx context.Context, repo job.Repo, jobName string, pull *followed) (space workspace.Workspace, tip, from string, err error) {
 	failed := func(err error) (workspace.Workspace, string, string, error) {
 		return workspace.Workspace{}, "", "", err
@@ -416,20 +422,28 @@ func (r Runner) workspace(ctx context.Context, repo job.Repo, jobName string, pu
 	if tip, err = r.Tracker.Fetch(ctx, clone, repo.Base); err != nil {
 		return failed(fmt.Errorf("fetching the base branch %s: %w", repo.Base, err))
 	}
-	start, from := tip, tip
+	start, from, merge := tip, tip, ""
 	if pull != nil {
 		if start, err = r.Tracker.Fetch(ctx, clone, pull.Branch); err != nil {
 			return failed(fmt.Errorf("fetching the branch %s: %w", pull.Branch, err))
 		}
-		if from, err = workspace.Git(ctx, clone, "merge-base", tip, start); err != nil {
-			return failed(fmt.Errorf("finding where pull request %d left the base branch: %w", pull.Number, err))
+		b, err := compare(ctx, clone, tip, start)
+		if err != nil {
+			return failed(fmt.Errorf("comparing pull request %d with the base branch %s: %w", pull.Number, repo.Base, err))
 		}
-		r.kept.head = start
+		if err := r.decide(pull, b, repo.Base); err != nil {
+			return failed(err)
+		}
+		if len(pull.conflicts) > 0 {
+			merge = tip
+		}
+		from, r.kept.head = b.from, start
 	}
 	return workspace.Workspace{
 		Run:   run,
 		Clone: clone,
 		Start: start,
+		Merge: merge,
 		Hosts: repo.Hosts,
 		Env:   repo.Env,
 	}, tip, from, nil
@@ -492,6 +506,8 @@ func (r Runner) limited(ctx context.Context, limit time.Duration, cause error) (
 // unusableError is why the work of a session that didn't crash can't be used.
 type unusableError struct{ error }
 
+func (e unusableError) Unwrap() error { return e.error }
+
 // usable returns an error when a session ended without work to go on with.
 func usable(ctx context.Context, space workspace.Workspace, answer Answer, work workspace.Work) error {
 	if answer.Outcome != Built {
@@ -506,6 +522,13 @@ func usable(ctx context.Context, space workspace.Workspace, answer Answer, work 
 		return ending{
 			err: unusableError{errors.New("the session rewrote commits that were there before it, so its work can't be published")},
 			why: "the session rewrote commits that were there before it.",
+		}
+	}
+	if space.Merge != "" {
+		if merged, err := space.Merged(ctx, work.Commit); err != nil {
+			return err
+		} else if !merged {
+			return ending{err: unusableError{errNotMerged}, why: "the session never finished the merge of the base branch."}
 		}
 	}
 	return nil

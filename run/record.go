@@ -67,6 +67,8 @@ type Record struct {
 	// it had when a person started the run all the same.
 	FollowUp  bool     `json:"follow_up,omitzero"`
 	Assignees []string `json:"assignees,omitzero"`
+	// OnlyConflict says that such a run resolves a conflict and answers no comment.
+	OnlyConflict bool `json:"only_conflict,omitzero"`
 }
 
 // work is what the run is about.
@@ -75,6 +77,14 @@ func (r Record) work() Work {
 		return Work{Kind: FollowUp, Number: r.Number, Title: r.Title}
 	}
 	return Work{Kind: Build, Number: r.Number, Title: r.Title}
+}
+
+// wish is what a follow-up is for.
+func (r Record) wish() string {
+	if r.OnlyConflict {
+		return "its conflict resolved"
+	}
+	return "its comments answered"
 }
 
 // kind is what the number belongs to.
@@ -235,9 +245,10 @@ type keeping struct {
 	// handed says that the issue or pull request was handed over, or that it was tried.
 	handed bool
 	// In a follow-up, head is where the branch ended when the run read it, and ids are
-	// the comments and reviews that the run is about.
+	// the comments, the reviews and the conflict that the run is about.
 	head string
 	ids  []string
+	base string // the base branch
 	// pushed says that its commits are on the pull request.
 	pushed bool
 	// leftover says that a workspace of the run couldn't be deleted.

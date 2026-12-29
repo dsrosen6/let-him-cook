@@ -118,7 +118,7 @@ func (c checks) on(ctx context.Context, what, commit string, commands []string) 
 	space := c.space
 	// One part more than any run's own name has.
 	space.Run += "-checks"
-	space.Start = commit
+	space.Start, space.Merge = commit, ""
 	c.runner.step("Checking %s, for %s at most.", what, c.limit)
 	defer func() {
 		if deleteErr := c.runner.deleteSpace(ctx, space); deleteErr != nil {

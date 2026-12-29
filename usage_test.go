@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -48,6 +49,11 @@ func fakeReading(args []string) int {
 			panic(err)
 		}
 		write("reading.folder", strings.Join(namesHere(folder), " "))
+		objects, err := exec.Command("git", "-C", "repo", "cat-file", "--batch-all-objects", "--batch-check").Output()
+		if err != nil {
+			panic(err)
+		}
+		write("reading.objects", string(objects))
 		appendTo("claude.readings", "reading\n")
 		names := []string{"usage"}
 		if strings.Count(readServer("claude.readings"), "reading") > 1 {

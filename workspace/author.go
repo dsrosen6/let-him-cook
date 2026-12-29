@@ -12,9 +12,14 @@ type Author struct{ Name, Email string }
 // WriteAs makes the run's commits again as the author's, each with its files and
 // dates and with the message that the function returns, and returns the newest. The
 // job account's automatic name and address, which hold the server's host name, are
-// in none of them. The commits that were there before the run stay as they are.
+// in none of them. The commits that were there before the run stay as they are, and so
+// do those that it merged.
 func (w Workspace) WriteAs(ctx context.Context, commit string, author Author, message func(string) string) (string, error) {
-	list, err := w.git(ctx, "rev-list", "--reverse", "--topo-order", commit, "^"+w.Start)
+	args := []string{"rev-list", "--reverse", "--topo-order", commit, "^" + w.Start}
+	if w.Merge != "" {
+		args = append(args, "^"+w.Merge)
+	}
+	list, err := w.git(ctx, args...)
 	if err != nil {
 		return "", fmt.Errorf("listing the commits of the run: %w", err)
 	}

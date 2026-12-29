@@ -32,7 +32,8 @@ type builder struct {
 	limit   time.Duration // for each time that the session works
 	session Session
 	retried bool
-	replies bool              // it continues a pull request, so a first answer can come without commits
+	replies bool              // it answers comments, so a first answer can come without commits
+	base    string            // the base branch
 	files   map[string][]byte // for every session
 	news    string            // what the next message starts with
 }
@@ -72,6 +73,9 @@ func (b *builder) build(ctx context.Context, t task) (built, error) {
 		if err := r.remake(ctx, space); err != nil {
 			return built{}, err
 		}
+		if err := startMerge(ctx, space, b.base); err != nil {
+			return built{}, err
+		}
 	}
 	r.step("Trying once more.")
 	made, crashed, err = b.try(ctx)
@@ -82,7 +86,7 @@ func (b *builder) build(ctx context.Context, t task) (built, error) {
 }
 
 // try has the session work once, and says whether it crashed. One that says that
-// it built the issue and left no commit has crashed too.
+// it built the issue and left no commit, or no finished merge, has crashed too.
 func (b *builder) try(ctx context.Context) (made built, crashed bool, err error) {
 	if !b.session.Continue {
 		b.session.ID = uuid.New().String()
@@ -93,14 +97,14 @@ func (b *builder) try(ctx context.Context) (made built, crashed bool, err error)
 		err = b.runner.explain(ctx, b.session, err)
 		return made, ctx.Err() == nil && brokenBy(err).Cause == "", err
 	}
-	built := answer.Outcome == Built
+	built, merges := answer.Outcome == Built, b.session.Workspace.Merge != ""
 	if b.replies && !b.session.Continue && built && work.Commit == "" && work.Unfinished != "" {
 		return made, true, errors.New("the session says that it is done, but it never committed its changes")
 	}
-	if !b.replies && built && strings.TrimSpace(answer.Title) == "" {
+	if !b.replies && !merges && built && strings.TrimSpace(answer.Title) == "" {
 		return made, true, errors.New("the session named no title for the pull request")
 	}
-	if b.replies && !b.session.Continue && (!built || work.Commit == "") {
+	if b.replies && !b.session.Continue && (!built || work.Commit == "" && !merges) {
 		made.answer = answer.asReply()
 		if made.answer.Reply == "" {
 			return made, true, errors.New("the session made no commit and answered no comment")
@@ -109,7 +113,7 @@ func (b *builder) try(ctx context.Context) (made built, crashed bool, err error)
 		return made, false, nil
 	}
 	if err := usable(ctx, b.session.Workspace, answer, work); err != nil {
-		return made, built && work.Commit == "", err
+		return made, built && work.Commit == "" || !b.session.Continue && errors.Is(err, errNotMerged), err
 	}
 	b.session.Continue = true
 	return made, false, nil
@@ -134,6 +138,8 @@ func (r Runner) standIn(ctx context.Context, s Session) error {
 	}
 
 	r.step("Claude Code %s is new here. A stand-in session, which spends no usage, tries it first.", job.Printable(version))
+	space := s.Workspace
+	s.Workspace.Merge = "" // it has nothing to finish
 	s.StandIn, s.USD = true, standInUSD
 	s.Message = "This is a stand-in session, so no model reads this."
 	_, _, err = (&builder{runner: r, limit: standInTime, session: s}).try(ctx)
@@ -154,7 +160,7 @@ func (r Runner) standIn(ctx context.Context, s Session) error {
 		}
 		return BrokenError{Cause: ClaudeCode, Err: err}
 	}
-	if err := r.remake(ctx, s.Workspace); err != nil {
+	if err := r.remake(ctx, space); err != nil {
 		return err
 	}
 	return os.WriteFile(record, []byte(version), 0o600)

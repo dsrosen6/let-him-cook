@@ -225,7 +225,19 @@ func (r Repo) Push(ctx context.Context, p limit.Push) error {
 			return fmt.Errorf("the branch %s changed or is gone", p.Branch)
 		}
 	}
-	_, err = r.git(ctx, p.Clone, workflows, "push", "--quiet", r.remote(), p.Commit+":refs/heads/"+p.Branch)
+	withWorkflows := workflows == limit.Changed
+	if workflows == limit.FromBase {
+		// GitHub may take it without the permission, because it has those files already.
+		in, err := r.kept(ctx, true)
+		if err != nil {
+			return err
+		}
+		withWorkflows = in.lacks == nil
+	}
+	_, err = r.git(ctx, p.Clone, withWorkflows, "push", "--quiet", r.remote(), p.Commit+":refs/heads/"+p.Branch)
+	if err != nil && workflows == limit.FromBase && strings.Contains(err.Error(), "without `workflows` permission") {
+		return errors.Join(limit.NeedsWorkflows(p.Base), err)
+	}
 	if err != nil && refusesPush(err.Error()) {
 		return run.BrokenError{Cause: run.PushRefused, Err: fmt.Errorf("GitHub refuses the push: %w", err)}
 	}

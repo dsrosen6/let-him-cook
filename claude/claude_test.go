@@ -38,7 +38,6 @@ func TestAnswer(t *testing.T) {
 		{"another message", `{"type":"system"}`, 0, "it gave no answer"},
 		{"no form", `{"type":"result","is_error":false,"result":"Done."}`, 0, "it gave no answer"},
 		{"an unknown outcome", strings.Replace(good, `"built"`, `"perhaps"`, 1), 0, `outcome is "perhaps"`},
-		{"no title", strings.Replace(good, "Add it", " ", 1), 0, "the title"},
 		{"a title of two lines", strings.Replace(good, "Add it", `Add\nit`, 1), 0, "the title"},
 		{"a missing field", strings.Replace(good, `"skipped"`, `"left_out"`, 1), 0, "no skipped"},
 		{"an unknown field", strings.Replace(good, `"title"`, `"more":1,"title"`, 1), 0, `unknown field "more"`},

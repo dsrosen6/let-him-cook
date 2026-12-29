@@ -76,7 +76,7 @@ func (r Runner) ByHand(ctx context.Context, number int, in io.Reader) error {
 	}
 	defer claim.Close()
 	r.correctLabels(ctx, repo.Labels, number)
-	record, err := r.wanted(ctx, number, func(question string) error { return confirm(ctx, in, r.Out, question) })
+	record, err := r.wanted(ctx, number, repo.Base, func(question string) error { return confirm(ctx, in, r.Out, question) })
 	if err != nil {
 		return err
 	}
@@ -117,12 +117,12 @@ func (r Runner) ByHand(ctx context.Context, number int, in io.Reader) error {
 }
 
 // wanted returns the record of the run that a person wants, or why there can be none.
-func (r Runner) wanted(ctx context.Context, number int, confirmed func(question string) error) (Record, error) {
+func (r Runner) wanted(ctx context.Context, number int, base string, confirmed func(question string) error) (Record, error) {
 	standing, err := r.Tracker.Standing(ctx, number)
 	if errors.Is(err, ErrNoAccess) { // which is also so for a pull request
 		pull, pullErr := r.Tracker.Pull(ctx, number)
 		if pullErr == nil {
-			return r.pullByHand(ctx, pull, confirmed)
+			return r.pullByHand(ctx, pull, base, confirmed)
 		}
 		if !errors.Is(pullErr, ErrNoAccess) {
 			err = pullErr
@@ -294,6 +294,7 @@ func (r Runner) carried(ctx context.Context, run string, claim *Claim, do func(c
 	if err != nil {
 		return r.finish(context.WithoutCancel(ctx), repo.Labels, err) // without labels it can't be handed over
 	}
+	kept.base = repo.Base
 	return r.finish(ctx, repo.Labels, do(ctx, r, repo, theJob))
 }
 
@@ -400,20 +401,20 @@ func (r Runner) finish(ctx context.Context, labels job.Labels, err error) error 
 	}
 	waits := isFinished(r.Home, r.Repo, k.Run)
 	again := fmt.Sprintf("start it again with: cook run %d", k.Number)
-	asItWas, goOn := "The issue is as it was. ", "To have it built, "
+	asItWas, goOn := "The issue is as it was. ", "To have it built"
 	if k.FollowUp {
-		asItWas, goOn = "The pull request is as it was. ", "To have its comments answered, "
+		asItWas, goOn = "The pull request is as it was. ", "To have "+k.wish()
 	}
 	switch {
 	case k.Link != "" && k.FollowUp:
-		k.End, k.Next = EndAnswered, "Read the reply, then merge or close the pull request, or comment again."
+		k.End, k.Next = EndAnswered, "Read what it says now, then merge or close the pull request, or comment again."
 	case k.Link != "":
 		k.End, k.Next = EndOpened, "Read the pull request, then merge or close it."
 	case waits:
 		k.End, k.Next = EndWaits, fmt.Sprintf("Each start tries that again, and no new session begins until it works. "+
 			"To drop the work, run: cook stop %d\nTo try now, run: cook run %d", k.Number, k.Number)
 	case cancelled && k.FollowUp:
-		k.End, k.Next = EndCancelled, fmt.Sprintf("To have its comments answered after all, reopen or unassign it, then run: cook run %d", k.Number)
+		k.End, k.Next = EndCancelled, fmt.Sprintf("To have %s after all, reopen or unassign it, then run: cook run %d", k.wish(), k.Number)
 	case cancelled:
 		k.End, k.Next = EndCancelled, fmt.Sprintf("To have it built after all, reopen the issue if it is closed, then run: cook run %d", k.Number)
 	case stopped:
@@ -427,11 +428,11 @@ func (r Runner) finish(ctx context.Context, labels job.Labels, err error) error 
 	case k.handed:
 		k.End = EndHandedOver
 	case moved:
-		k.End, k.Next = EndCancelled, fmt.Sprintf("To have its comments answered from there, run: cook run %d", k.Number)
+		k.End, k.Next = EndCancelled, fmt.Sprintf("To have %s from there, run: cook run %d", k.wish(), k.Number)
 	case brokenBy(err).Cause == AtLimit:
-		k.End, k.Next = EndLimit, asItWas+"This doesn't count as a try. The schedule takes it again once the limit has reset, or "+again
+		k.End, k.Next = EndLimit, asItWas+"This doesn't count as a try. The schedule takes it again once the limit has reset. "+goOn+" before that, "+again
 	case ctx.Err() != nil:
-		k.End, k.Next = EndInterrupted, asItWas+goOn+again
+		k.End, k.Next = EndInterrupted, asItWas+goOn+", "+again
 	default:
 		k.End, k.Next = EndFailed, asItWas+"Once the cause is fixed, "+again
 	}

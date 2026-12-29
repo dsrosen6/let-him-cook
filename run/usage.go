@@ -331,7 +331,8 @@ func (r Runner) explain(ctx context.Context, s Session, err error) error {
 	fmt.Fprintln(r.Out, "The session ended without a word. A new reading shows whether that was at a usage limit.")
 	space := s.Workspace
 	// Not the workspace of the session, which can have changed the settings there.
-	space.Run, space.Also = strings.TrimSuffix(space.Run, reviewPart)+"-usage", ""
+	space.Run = strings.TrimSuffix(space.Run, reviewPart) + "-usage"
+	space.Also, space.Merge = "", ""
 	readErr := space.Make(ctx)
 	var u Usage
 	if readErr == nil {

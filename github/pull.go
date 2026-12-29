@@ -18,7 +18,7 @@ const pullQuery = textFields + `
 query($owner: String!, $name: String!, $number: Int!, $comments: String, $reviews: String) {
 	repository(owner: $owner, name: $name) {
 		pullRequest(number: $number) {
-			url title state headRefName headRefOid
+			url title state headRefName headRefOid baseRefName
 			headRepository { nameWithOwner }
 			...text
 			userContentEdits(first: 100) { ...edits }
@@ -53,6 +53,7 @@ type pull struct {
 	Title   string      `json:"title"`
 	State   string      `json:"state"`
 	Branch  string      `json:"headRefName"`
+	Base    string      `json:"baseRefName"`
 	Commit  string      `json:"headRefOid"`
 	Head    *repository `json:"headRepository"` // null when it was deleted
 	text    `json:",inline"`
@@ -118,7 +119,7 @@ func (r Repo) Pull(ctx context.Context, number int) (run.Pull, error) {
 			return run.Pull{}, errors.New("GitHub's answer holds no pull request")
 		}
 		if first {
-			got = run.Pull{Number: number, Address: found.Address, Title: found.Title, Branch: found.Branch, Commit: found.Commit,
+			got = run.Pull{Number: number, Address: found.Address, Title: found.Title, Branch: found.Branch, Commit: found.Commit, Base: found.Base,
 				Body: r.text(found.text, r.name, bot)}
 			got.Body.Edits = append(got.Body.Edits, found.Renames.read(bot)...)
 			got.Open, got.Merged = found.State == "OPEN", found.State == "MERGED"

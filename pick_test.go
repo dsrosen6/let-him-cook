@@ -123,9 +123,15 @@ func TestRunWithoutANumberShowsWhatIsNext(t *testing.T) {
 	r.hub.setPulls(
 		fakePull{Address: "https://example.com/pull/0", Body: "Closes #99\n", by: "colleague"},
 		fakePull{Address: "https://example.com/pull/1", Body: "Text"},
-		fakePull{Address: "https://example.com/pull/2", Body: "Part of #12\n\n<!-- let-him-cook: issue 12 -->\n"},
+		fakePull{Address: "https://example.com/pull/2", Head: "main", Body: "Part of #12\n\n<!-- let-him-cook: issue 12 -->\n"},
 	)
-	before := filesUnder(t, r.home())
+	// Only the runner's clone gets the branches.
+	kept := func() map[string]string {
+		files := filesUnder(t, r.home())
+		maps.DeleteFunc(files, func(path, _ string) bool { return strings.Contains(path, "/clone.git") })
+		return files
+	}
+	before := kept()
 	out := r.must("run")
 	const outsider = ", who has no write access, so "
 	want := `Next in owner/repo is issue 14: Accepted again
@@ -159,7 +165,7 @@ Passed over:
 	if len(r.hub.changes) > 0 {
 		t.Errorf("cook changed GitHub: %q", r.hub.changes)
 	}
-	if !maps.Equal(filesUnder(t, r.home()), before) {
+	if !maps.Equal(kept(), before) {
 		t.Error("cook changed what the server keeps")
 	}
 	if _, err := os.Stat(filepath.Join(r.madeUpServer.dir, "claude.sessions")); !os.IsNotExist(err) {
@@ -171,7 +177,7 @@ func TestRunWithoutANumberAndNothingToPick(t *testing.T) {
 	t.Parallel()
 	r := newRunnable(t)
 	r.hub.set(map[string]fakeIssue{"owner/repo#12": {title: "Export the list"}})
-	contains(t, r.must("run"), "Nothing in owner/repo would be picked now, because no open issue has the ready label and no pull request of cook's has a new comment.")
+	contains(t, r.must("run"), "Nothing in owner/repo would be picked now, because no open issue has the ready label and no pull request of cook's has a new comment or a conflict.")
 }
 
 func TestRunWithoutANumberKeepsToTheLimitOnPullRequests(t *testing.T) {
@@ -183,7 +189,7 @@ func TestRunWithoutANumberKeepsToTheLimitOnPullRequests(t *testing.T) {
 		r.mustApply()
 	}
 	own := func(issue int) fakePull {
-		return fakePull{Body: fmt.Sprintf("Closes #%d\n\n<!-- let-him-cook: issue %d -->\n", issue, issue)}
+		return fakePull{Head: "main", Body: fmt.Sprintf("Closes #%d\n\n<!-- let-him-cook: issue %d -->\n", issue, issue)}
 	}
 	fork, strangers, closed := own(20), own(21), own(22)
 	fork.fork, strangers.by, closed.closed = true, "stranger", true

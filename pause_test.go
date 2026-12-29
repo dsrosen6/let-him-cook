@@ -53,6 +53,7 @@ func TestPauseWhileAShiftPicksItsNextRun(t *testing.T) {
 		go func() {
 			out, _ := r.do("pause")
 			said <- out
+			close(said)
 		}()
 		eventually(t, "the schedule is off", func() bool { return len(r.isOn()) == 0 })
 		select {
@@ -60,7 +61,7 @@ func TestPauseWhileAShiftPicksItsNextRun(t *testing.T) {
 			t.Errorf("cook pause didn't wait for the shift:\n%s", out)
 		case <-time.After(300 * time.Millisecond):
 		}
-		go func() { <-said }()
+		t.Cleanup(func() { <-said }) // it still writes to the server
 	})
 	contains(t, r.shift("builds"), "The job is paused, so no scheduled run starts.")
 	r.nothingPublished()

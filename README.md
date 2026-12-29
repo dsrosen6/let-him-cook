@@ -27,9 +27,9 @@ Everything that the runner does on GitHub comes from the App's bot, such as `let
 | Issues, read and write | Reading issues, comments, labels, "blocked by", and the issue about a broken job |
 | Pull requests, read and write | Opening pull requests, reading what is said on them, and changing their text |
 | Metadata, read | GitHub adds it to every App |
-| Workflows, read and write | Only once a job has `lift = ["ci-workflows"]` |
+| Workflows, read and write | Once a job has `lift = ["ci-workflows"]`. Without that, it can still be needed to resolve a conflict, as below. |
 
-- **The key** lets whoever has it work as the bot on every repo that the App is installed on, and it doesn't end by itself. So the runner only makes tokens with it. Each is good for one repo and for the permissions above, ends after an hour, and is never saved. A run that takes longer gets new ones. Workflows is in a token only for a push that changes such a file. Whatever remote or login you use for git, the runner fetches and pushes over HTTPS with its own.
+- **The key** lets whoever has it work as the bot on every repo that the App is installed on, and it doesn't end by itself. So the runner only makes tokens with it. Each is good for one repo and for the permissions above, ends after an hour, and is never saved. A run that takes longer gets new ones. Workflows is in a token only for a push that changes such a file, also when the change comes from the base branch. Whatever remote or login you use for git, the runner fetches and pushes over HTTPS with its own.
 - **Another repo on the same server:** install the App on it too, on GitHub, and run `cook install` in a clone of it. That checks the installation and asks for nothing again.
 - **A repo of an organization:** an owner of the organization has to install the App. As a member, you can ask for that on the App's installation page. An App that belongs to you has to be public for that ("Advanced" in its settings), which only means that others can install it too. An App that belongs to the organization can stay private, but then works only on the organization's repos. To create one there, put `/organizations/NAME` before `/settings` in the printed link.
 - **One App per server:** `cook app` replaces it for every repo there. So when the repos belong to several owners, the App has to be public.
@@ -53,7 +53,7 @@ The run goes on in the background, and the terminal only follows it: Ctrl-C or c
 
 `cook run 12` refuses an issue that is closed, is being built, or has an open pull request that would close it or that the runner opened for it. It asks before it builds one that is blocked by an open issue or split into sub-issues.
 
-`cook run` without a number shows what would be picked next, and gives one reason and the smallest fix for everything else that is waiting. It starts nothing and changes nothing on GitHub. The schedule makes the same choice. Pull requests with a new comment come first, lowest number first. An issue counts as ready when the account that last added `ready` is a person with write access. The lowest number goes first, and these issues are passed over:
+`cook run` without a number shows what would be picked next, and gives one reason and the smallest fix for everything else that is waiting. It starts nothing and changes nothing on GitHub. The schedule makes the same choice. Pull requests with a new comment come first, then those with a conflict, and then ready issues, each lowest number first. A conflict waits until nothing has been merged into the base branch for 30 minutes. An issue counts as ready when the account that last added `ready` is a person with write access. These issues are passed over:
 
 - one that a run has already, or that has an open pull request which would close it or which the runner opened for it
 - one that is blocked by an open issue, split into sub-issues, or assigned to anyone
@@ -76,17 +76,17 @@ A start time sets off a shift, which takes one run after another:
 - There is never more than one shift of a job. An entry that starts during one puts its own `stop`, `max_5h` and `max_week` in force from the next run on. Of two in the same minute, the later one in the file wins. A run started by hand can go beside a shift.
 - With nothing to do, it ends without a Claude session. A start that was missed, such as while the server was off, isn't made up for.
 - Once the text of an issue is copied, a scheduled run checks again that it can be picked. So an edit by an outsider in the last moment is noticed too. The same goes for a pull request and its comments.
-- When a run ends and its work is still the next, such as when GitHub can't be told how it ended, the shift ends. It also ends as soon as the job is broken, as below. The next start tries again. A pull request that got another comment during its run is new work, so the shift goes on with that.
+- When a run ends and its work is still the next, such as when GitHub can't be told how it ended, the shift ends. It also ends as soon as the job is broken, as below. The next start tries again. A pull request that got another comment during its run is new work, so the shift goes on with that. A conflict that still has to wait doesn't keep a shift going, and the next start looks again.
 
 `max_5h` and `max_week` say at which percentage of the 5-hour window and of the week no new scheduled run starts, so that enough is left for your own work. The figures are for the whole Claude account, whatever else uses it.
 
-- **Where they come from:** Claude Code reports them during every session, and the server keeps the last ones for all repos in `~/.local/state/let-him-cook/usage.json`. Before a shift's first run, and only when some work could start, one very short session with the model of `build` makes a reading. It runs in the job unit, outside the repo.
+- **Where they come from:** Claude Code reports them during every session, and the server keeps the last ones for all repos in `~/.local/state/let-him-cook/usage.json`. Before a shift's first run, and only when some work could start, which a conflict that still has to wait can't, one very short session with the model of `build` makes a reading. It runs in the job unit, outside the repo.
 - **A model with a weekly limit of its own:** `max_week` counts for that too, for the models of `build` and `review`, once Claude Code has reported one. Most models have none.
 - **At a limit:** nothing starts until the window resets, and no new reading is made before that, unless a start has a higher limit than the last reading. The job isn't broken then, so no issue says so. The journal does, with the time of the reset.
 - **Without a reading** no scheduled run starts. Claude Code doesn't document these figures, so a new version may leave them out.
-- **Work that isn't held back:** finished work that waits to be pushed, and runs that you start. `cook run 12` first shows the last figures with their age, and starts no session for them.
+- **What isn't held back:** finished work that waits to be pushed, and runs that you start. Runs of the schedule that answer comments or resolve a conflict are held back like builds. `cook run 12` first shows the last figures with their age, and starts no session for them.
 
-A run that reaches a real usage limit ends, the shift ends too, and the issue or pull request stays as it was. That isn't a try. When the next run of the same issue ends that way too, it is handed to a person. When a session ends without a word, a reading shows whether that was at a limit. If none can be made, the run and the shift end, and that isn't a try either.
+A run that reaches a real usage limit ends, the shift ends too, and the issue or pull request stays as it was. That isn't a try. That goes for a build, for a reply to comments and for a conflict. When the next run of the same issue or pull request ends that way too, it is handed to a person. When a session ends without a word, a reading shows whether that was at a limit. If none can be made, the run and the shift end, and that isn't a try either.
 
 What the shifts and the crash reporter did is in `journalctl --user -u 'let-him-cook-*'`, and `cook status 12` shows the runs.
 
@@ -165,9 +165,19 @@ A comment on a pull request that the runner opened continues it. The next start 
 - **Keeping the runner away:** assign the pull request to anyone. `cook run 105` still works then, and asks first. Assigning or closing it while a run has it cancels the run, and nothing is pushed.
 - **Pushing to the branch yourself:** your commits stay. If they arrive during a run, it drops its work and starts again from yours, twice at most.
 - **Your own changes to the text:** a change to the code has the text written again, and only the open decisions and findings stay word for word. So put a note that has to stay in a comment, and link another issue in the sidebar, under "Development".
-- **When it can't go on:** nothing is pushed, the unfinished work is kept, and a comment says why. Only a new comment or `cook run 105` starts it again.
+- **When it can't go on:** nothing is pushed, the unfinished work is kept, and a comment says why. Only a new comment or `cook run 105` starts it again. What isn't a try, such as a first usage limit, leaves no comment, and a later start takes it again.
 
-Only pull requests that the runner opened are continued: they are by its bot, have its hidden tag with the issue's number, and have their branch in the repo itself. The checks run on the base branch first here too, so a broken base branch also holds back replies. A conflict with the base branch isn't resolved yet, by a shift or by hand.
+Only pull requests that the runner opened are continued: they are by its bot, have its hidden tag with the issue's number, and have their branch in the repo itself. The checks run on the base branch first here too, so a broken base branch also holds back replies.
+
+A conflict with the base branch also continues a pull request, without a comment. A branch that is only behind is left alone.
+
+- **When:** once the newest commit of the base branch is 30 minutes old, so that a round of merges is over. `cook run 105` doesn't wait, and neither does a run for a new comment. When there is both, one run takes care of the comment and the conflict.
+- **How:** the runner starts `git merge` in the workspace, and a session finishes it and commits it as a merge. When the two sides want different things, it asks. The checks and a new reviewer follow, who looks at how the conflict was resolved. The merge goes on top of the branch. Nothing is rebased or force-pushed.
+- **After that:** a short comment says that the conflict is resolved, and its hidden tag names the conflict. When the run can't go on, a comment says why, as above. The schedule then leaves that conflict alone, also when more is merged or pushed. A new comment, `cook run 105`, or merging the base branch yourself changes that.
+- **Changes to `.github/workflows` and to the job's own files** that come from the base branch don't count as the job's, as long as each file ends up as the base branch has it, or as git merges it by itself. Any other change there is refused, as below.
+- **The permission Workflows:** GitHub can refuse a push from an App without it, also when the change to a workflow file is only merged. The runner uses the permission when the App has it, and otherwise tries without. If GitHub refuses, a comment on the pull request says so, and you merge the base branch yourself or give the App the permission.
+
+Only pull requests that go into the repo's base branch have their conflicts resolved.
 
 A pull request starts with what a person has to decide, and leaves out what is empty:
 

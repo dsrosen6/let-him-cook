@@ -130,8 +130,11 @@ if [ -e waits ]; then
 	mv waits waits.reached
 	until [ -e goes-on ]; do sleep 0.01; done
 fi
+if [ -e strict ]; then
+	changed=yes
+fi
 if [ "$changed" = yes ] && [ "$COOK_WORKFLOWS" = false ]; then
-	echo "refusing to allow a GitHub App to create or update workflow without workflows permission" >&2
+	echo 'refusing to allow a GitHub App to create or update workflow ` + "`.github/workflows/ci.yml` without `workflows`" + ` permission' >&2
 	exit 1
 fi
 if [ -e refuse ]; then
@@ -267,6 +270,15 @@ func (g *fakeGitHub) whenAsked(f func()) {
 func (g *fakeGitHub) refusePushes() {
 	g.t.Helper()
 	if err := os.WriteFile(g.refused, nil, 0o600); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+// refuseWorkflows has the fake GitHub take each push for one that changes a CI workflow
+// file. The real one may do so when they come from another branch.
+func (g *fakeGitHub) refuseWorkflows() {
+	g.t.Helper()
+	if err := os.WriteFile(filepath.Join(g.repo, "strict"), nil, 0o600); err != nil {
 		g.t.Fatal(err)
 	}
 }
