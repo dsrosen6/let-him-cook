@@ -215,7 +215,7 @@ func newScheduled(t *testing.T, entries ...string) runnable {
 	}
 	r.mustResume()
 	t.Cleanup(func() {
-		if pid, err := os.ReadFile(filepath.Join(r.madeUpServer.dir, shiftUnit+".pid")); err == nil && r.shiftIsGoing() {
+		if pid, err := os.ReadFile(filepath.Join(r.madeUpServer.dir, shiftUnit+".pid")); err == nil && t.Failed() && r.shiftIsGoing() {
 			group, _ := strconv.Atoi(string(pid))
 			_ = syscall.Kill(-group, syscall.SIGKILL)
 		}

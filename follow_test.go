@@ -19,13 +19,9 @@ const inProgress = "in-progress"
 // eventually waits until something is so.
 func eventually(t *testing.T, what string, so func() bool) {
 	t.Helper()
-	for range 6000 {
-		if so() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !comes(so) {
+		t.Fatalf("it never happened: %s", what)
 	}
-	t.Fatalf("it never happened: %s", what)
 }
 
 // hanging starts a run in the background whose session hangs, and returns when it does.

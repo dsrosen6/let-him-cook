@@ -399,13 +399,10 @@ func TestNewClaudeCodeIsTriedInAStandInSession(t *testing.T) {
 // waitFor waits until the fake claude has left a file.
 func (r runnable) waitFor(name string) {
 	r.t.Helper()
-	for range 3000 {
-		if _, err := os.Stat(filepath.Join(r.madeUpServer.dir, name)); err == nil {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	r.t.Fatalf("%s never came", name)
+	eventually(r.t, name+" is there", func() bool {
+		_, err := os.Stat(filepath.Join(r.madeUpServer.dir, name))
+		return err == nil
+	})
 }
 
 func TestRunEndsASessionThatHangs(t *testing.T) {

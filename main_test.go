@@ -71,7 +71,11 @@ func TestMain(m *testing.M) {
 	case standIns[name] != nil:
 		os.Exit(standIns[name](os.Args[1:]))
 	default:
-		os.Exit(m.Run())
+		code := m.Run()
+		if standInFolder != "" {
+			_ = os.RemoveAll(standInFolder)
+		}
+		os.Exit(code)
 	}
 }
 
@@ -220,12 +224,10 @@ func startWithoutRestrictions(unit string) int {
 	if err := os.Chmod(folder, 0o750); err != nil {
 		panic(err)
 	}
-	for range 1000 {
-		if _, err := os.Stat(filepath.Join(folder, "command.json")); err == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	comes(func() bool {
+		_, err := os.Stat(filepath.Join(folder, "command.json"))
+		return err == nil
+	})
 	cmd := exec.Command(filepath.Join(folder, "cook"), "helper", folder)
 	cmd.Dir = server("workspaces/" + run)
 	if err := os.MkdirAll(cmd.Dir, 0o700); err != nil {
@@ -295,7 +297,7 @@ func newServer(t *testing.T, systemd, unit string) madeUpServer {
 	if os.Getuid() == 0 {
 		t.Skip("cook install refuses to run as root")
 	}
-	dir := t.TempDir()
+	dir := testFolder(t)
 	bin := filepath.Join(dir, "bin")
 	home := filepath.Join(dir, "home")
 	for _, d := range []string{bin, home} {
@@ -307,11 +309,15 @@ func newServer(t *testing.T, systemd, unit string) madeUpServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"cook", "prompt-test"}
-	for name := range standIns {
-		names = append(names, name)
+	standIn, err := standInProgram()
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, name := range names {
+	programs := map[string]string{"cook": program, "prompt-test": program}
+	for name := range standIns {
+		programs[name] = standIn
+	}
+	for name, program := range programs {
 		if err := os.Symlink(program, filepath.Join(bin, name)); err != nil {
 			t.Fatal(err)
 		}

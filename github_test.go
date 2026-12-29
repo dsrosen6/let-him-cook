@@ -445,7 +445,7 @@ func TestFakeGitHubFailsATestThatBreaksAHardLimit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			dir := t.TempDir()
+			dir := testFolder(t)
 			watched := &watchedTest{TB: t}
 			script := func(text string, env ...string) {
 				t.Helper()

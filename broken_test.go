@@ -501,6 +501,7 @@ func TestARunnerThatCrashesReportsItself(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		r.leavesUnits()
 		for _, path := range groups {
 			group, err := strconv.Atoi(r.left(filepath.Base(path)))
 			if err != nil {
