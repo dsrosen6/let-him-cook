@@ -288,7 +288,7 @@ func TestReviewerGetsItsPromptAndTheBuildersAnswer(t *testing.T) {
 		t.Error("the reviewer has the builder's session")
 	}
 	prompt := r.option("review.json", "--append-system-prompt")
-	contains(t, prompt, "# How to review", "- **Must fix:**", "they passed: `echo \"fast on", "the runner also runs", "# This repo's instructions\n\nBe brief.")
+	contains(t, prompt, "# How to review", "- **Must fix:**", "a co-author line is no choice, finding or decision.", "they passed: `echo \"fast on", "the runner also runs", "# This repo's instructions\n\nBe brief.")
 	lacks(t, prompt, "{{")
 	message := r.left("review.message")
 	contains(t, message, "Review the change for issue 12", "# Export the list\n\nAs CSV, please.", "Title: Add an export", "1. Named it so")
