@@ -37,6 +37,9 @@ type listed struct {
 	Why      string   `json:"why,omitzero"` // goes on after the number
 }
 
+// endedBefore is why a number got no run when the list ended because none could work.
+const endedBefore = "wasn't started, because the list ended before"
+
 func (i listed) waits() bool { return i.Run == "" && i.Why == "" }
 
 func (l list) String() string {
@@ -356,7 +359,7 @@ func (r Runner) CarryOutList(ctx context.Context, name string) error {
 		}
 		if why != nil {
 			fmt.Fprintf(r.Out, "\nNo other run could work either, so the list ends: %v\n", why)
-			if err := r.changeList(ctx, name, func(l *list) { l.giveUp("wasn't started, because the list ended before") }); err != nil {
+			if err := r.changeList(ctx, name, func(l *list) { l.giveUp(endedBefore) }); err != nil {
 				return err
 			}
 			break

@@ -44,6 +44,9 @@ func (g *fakeGitHub) queryIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case known && strings.Contains(asked.Query, "labelled: "):
+		g.queryLabelled(w, strings.Contains(asked.Query, "pullRequests("), v.Label, v.After)
+		return
 	case known && strings.Contains(asked.Query, "pullRequests(states: OPEN"):
 		g.queryPulls(w, v.After)
 		return

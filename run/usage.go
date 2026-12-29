@@ -188,10 +188,21 @@ const clockTime = "2006-01-02 15:04"
 
 func (w Window) percent() string { return fmt.Sprintf("%.0f%%", w.Used*100) }
 
+const noFigures = "Usage: no session has reported it yet."
+
 // text says what is known for a person who starts a run.
 func (u Usage) text(now time.Time) string {
+	lines := u.lines(now)
+	if len(lines) == 0 {
+		return noFigures
+	}
+	return "Usage, which holds back no run that is started by hand:\n" + strings.Join(lines, "\n")
+}
+
+// lines has one for each window, or none as long as there are no figures.
+func (u Usage) lines(now time.Time) []string {
 	if u.FiveHour.Resets.IsZero() && u.Week.Resets.IsZero() && len(u.Models) == 0 {
-		return "Usage: no session has reported it yet."
+		return nil
 	}
 	line := func(what string, w Window) string {
 		age := "just now"
@@ -207,11 +218,11 @@ func (u Usage) text(now time.Time) string {
 		}
 		return fmt.Sprintf("  %s: %s used, as reported %s. It resets at %s.", what, w.percent(), age, w.Resets.Local().Format(clockTime))
 	}
-	lines := []string{"Usage, which holds back no run that is started by hand:", line("5-hour window", u.FiveHour), line("week", u.Week)}
+	lines := []string{line("5-hour window", u.FiveHour), line("week", u.Week)}
 	for _, name := range slices.Sorted(maps.Keys(u.Models)) {
 		lines = append(lines, line("week for the model "+name, u.Models[name]))
 	}
-	return strings.Join(lines, "\n")
+	return lines
 }
 
 // sayUsage shows the last figures. It starts no session.
@@ -224,13 +235,17 @@ func (r Runner) sayUsage() {
 	fmt.Fprintln(r.Out, job.Printable(u.text(r.Clock.Now())))
 }
 
-// heldBack says whether a usage limit of the start holds back its next run. It makes a
-// reading when nothing was reported since the start, unless the last reading already is
-// at the limit: then that one holds until the window resets.
-func (r Runner) heldBack(ctx context.Context, jobName string, start note) (bool, error) {
+func (l usageLimit) String() string {
+	return fmt.Sprintf("%s of %s is used, and %s is %d", l.Window.percent(), l.what, l.setting, l.percent)
+}
+
+// heldBack says which usage limit of the start holds back its next run, or nothing. It
+// makes a reading when nothing was reported since the start, unless the last reading
+// already is at the limit: then that one holds until the window resets.
+func (r Runner) heldBack(ctx context.Context, jobName string, start note) (held string, err error) {
 	repo, theJob, err := r.approved()
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	u, err := readUsage(r.Home)
 	if err != nil {
@@ -239,34 +254,35 @@ func (r Runner) heldBack(ctx context.Context, jobName string, start note) (bool,
 	over := func() (usageLimit, bool) {
 		return u.reached(start.Limits, r.Clock.Now(), theJob.Build.Name, theJob.Review.Name)
 	}
-	limit, held := over()
+	limit, reached := over()
 	read := false
-	if !held && !u.since(start.began, r.Clock.Now()) {
+	if !reached && !u.since(start.began, r.Clock.Now()) {
 		err := r.takeReading(ctx, repo, theJob)
 		if brokenBy(err).Cause == AtLimit { // and it didn't say until when
-			fmt.Fprintf(r.Out, "No run starts: %v\n", err)
+			held := fmt.Sprintf("No run starts: %v", err)
+			fmt.Fprintln(r.Out, held)
 			r.worked(ctx, jobName)
-			return true, nil
+			return held, nil
 		}
 		if err != nil {
-			return false, err
+			return "", err
 		}
 		if u, err = readUsage(r.Home); err != nil {
-			return false, noUsage(err)
+			return "", noUsage(err)
 		}
 		read = true
-		limit, held = over()
+		limit, reached = over()
 	}
-	if !held {
-		return false, nil
+	if !reached {
+		return "", nil
 	}
-	fmt.Fprintf(r.Out, "%s of %s is used, and %s is %d, so no run starts. It resets at %s.\n",
-		limit.Window.percent(), limit.what, limit.setting, limit.percent, limit.Resets.Local().Format(clockTime))
+	held = fmt.Sprintf("%s, so no run starts. It resets at %s.", limit, limit.Resets.Local().Format(clockTime))
+	fmt.Fprintln(r.Out, held)
 	// An old reading doesn't show that a new one can be made, or that a run would work.
 	if t, _, err := readTrouble(troublePath(r.Home, r.Repo, jobName)); read || err == nil && t.Cause == MayPass {
 		r.worked(ctx, jobName)
 	}
-	return true, nil
+	return held, nil
 }
 
 // takeReading has a session of its own report the usage, before a scheduled run.

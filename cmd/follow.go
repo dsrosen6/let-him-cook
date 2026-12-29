@@ -16,56 +16,34 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newStatusCmd(outside Outside) *cobra.Command {
-	return &cobra.Command{
-		Use:   "status NUMBER",
-		Short: "Show the runs of an issue or pull request",
-		Long: `Show the runs of an issue or pull request: the step that a run is at, or how it
-ended and what to do. For a number that waits in a list of cook run, it shows which list
-that is and what comes before it.
-
-Run it in a clone of the repo. It reads what this server keeps and asks GitHub
-nothing.`,
-		Example: "  cook status 12",
-		Args:    cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			number, err := numberOf(args[0], "cook status")
-			if err != nil {
-				return err
-			}
-			home, repo, err := here(cmd.Context())
-			if err != nil {
-				return err
-			}
-			runs, err := run.Runs(home, repo, number)
-			if err != nil {
-				return fmt.Errorf("reading the records of %s: %w", repo, err)
-			}
-			place, listed, err := run.PlaceOf(home, repo, number)
-			if err != nil {
-				return fmt.Errorf("reading the lists of %s: %w", repo, err)
-			}
-			// Why it got no run in a list is old news once there was a later run.
-			listed = listed && (place.Waits || place.Why != "" && (len(runs) == 0 || !runs[len(runs)-1].Started.After(place.Started)))
-			out := cmd.OutOrStdout()
-			switch {
-			case len(runs) > 0:
-				fmt.Fprintf(out, "%d of %s: %s\n", number, repo, job.Printable(runs[len(runs)-1].Title))
-			case listed:
-				fmt.Fprintf(out, "%d of %s has no run yet.\n", number, repo)
-			default:
-				fmt.Fprintf(out, "There is no run of %d in %s. Start one with: cook run %d\n", number, repo, number)
-			}
-			for _, r := range runs {
-				fmt.Fprintf(out, "\n%s\n", heading(r))
-				writeState(out, r, outside.Clock.Now())
-			}
-			if listed {
-				writePlace(out, number, place)
-			}
-			return nil
-		},
+// writeRuns shows the runs of one issue or pull request, and its place in a list.
+func writeRuns(out io.Writer, home, repo string, number int, now time.Time) error {
+	runs, err := run.Runs(home, repo, number)
+	if err != nil {
+		return fmt.Errorf("reading the records of %s: %w", repo, err)
 	}
+	place, listed, err := run.PlaceOf(home, repo, number)
+	if err != nil {
+		return fmt.Errorf("reading the lists of %s: %w", repo, err)
+	}
+	// Why it got no run in a list is old news once there was a later run.
+	listed = listed && (place.Waits || place.Why != "" && (len(runs) == 0 || !runs[len(runs)-1].Started.After(place.Started)))
+	switch {
+	case len(runs) > 0:
+		fmt.Fprintf(out, "%d of %s: %s\n", number, repo, job.Printable(runs[len(runs)-1].Title))
+	case listed:
+		fmt.Fprintf(out, "%d of %s has no run yet.\n", number, repo)
+	default:
+		fmt.Fprintf(out, "There is no run of %d in %s. Start one with: cook run %d\n", number, repo, number)
+	}
+	for _, r := range runs {
+		fmt.Fprintf(out, "\n%s\n", heading(r))
+		writeState(out, r, now)
+	}
+	if listed {
+		writePlace(out, number, place)
+	}
+	return nil
 }
 
 func writePlace(out io.Writer, number int, p run.Place) {

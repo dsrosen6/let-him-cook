@@ -106,7 +106,7 @@ func (r Runner) paused(ctx context.Context, jobName string) (bool, error) {
 		return false, fmt.Errorf("looking whether the job is paused: %w", err)
 	}
 	if !on {
-		fmt.Fprintln(r.Out, "The job is paused, so no scheduled run starts.")
+		fmt.Fprintln(r.Out, isPaused)
 	}
 	return !on, nil
 }

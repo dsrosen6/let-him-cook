@@ -91,6 +91,7 @@ func TestSystemdTimersSetOffShifts(t *testing.T) {
 		t.Errorf("these issues were built: %v", got)
 	}
 	contains(t, r.must("status", "12"), "by the schedule", "It opened a pull request")
+	contains(t, r.must("status"), "The job build-issues of ", "Last start: ", "Next start: ", "Waits on a person:")
 	state, _ := exec.CommandContext(t.Context(), "loginctl", "show-user", "--property=State", "--value", fmt.Sprint(os.Getuid())).Output()
 	t.Logf("to logind, the account is %s", state) // lingering, when nobody is logged in
 }
@@ -422,6 +423,8 @@ func TestSystemdRehearsal(t *testing.T) {
 	if state, _ := r.trySystemctl("is-enabled", targetUnit); state != "disabled" {
 		t.Errorf("the schedule is %s", state)
 	}
+
+	contains(t, r.must("status"), "Last start: none yet.", "Last rehearsal: 2026-12-27 12:00. It passed.")
 
 	r.systemctl("enable", targetUnit)
 	r.startTime()

@@ -230,6 +230,58 @@ func checkStarts(ctx context.Context, repo job.Repo) error {
 	return errors.Join(refused...)
 }
 
+// Comparison is how the job files of the last commit differ from the approved copy.
+type Comparison struct {
+	Branch string // that is checked out here, or HEAD when none is
+	Kind   Kind
+	Err    error // why the files can't be used, when they are Unusable
+	// Uncommitted says that there are changes in the job files that aren't committed.
+	Uncommitted bool
+}
+
+// Kind is what cook apply would find.
+type Kind int
+
+const (
+	Same       Kind = iota
+	Different       // also when the approved copy is gone or damaged
+	NoJob           // cook apply would remove the job
+	NoJobFiles      // the same, because the last commit has none
+	Unusable        // cook apply would refuse them
+)
+
+// Compare compares the last commit of the current folder's clone with the approved copy,
+// and changes nothing.
+func Compare(ctx context.Context, home, repo string) (Comparison, error) {
+	var c Comparison
+	branch, err := git(ctx, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return c, err
+	}
+	c.Branch = strings.TrimSpace(branch)
+	changed, err := git(ctx, "status", "--porcelain", "--", ":/"+job.Folder)
+	if err != nil {
+		return c, err
+	}
+	c.Uncommitted = changed != ""
+	files, err := committed(ctx)
+	if err != nil {
+		return c, err
+	}
+	now, err := job.Read(files)
+	switch approved, approvedErr := job.Approved(home, repo); {
+	case len(files) == 0:
+		c.Kind = NoJobFiles
+	case err != nil:
+		c.Kind, c.Err = Unusable, err
+	case len(now.Jobs) == 0:
+		c.Kind = NoJob
+	case approvedErr != nil || !same(approved, files):
+		c.Kind = Different
+	}
+	return c, nil
+}
+
 func same(a, b job.Files) bool {
 	if len(a) != len(b) {
 		return false

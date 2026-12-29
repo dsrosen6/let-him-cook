@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -30,10 +31,54 @@ type note struct {
 	began time.Time // when the shift took it up
 }
 
+// started says whether there was a start. A rehearsal before the first one leaves a note
+// without.
+func (n note) started() bool { return !n.At.IsZero() }
+
 func (n note) is(other note) bool { return n.Entry == other.Entry && n.At.Equal(other.At) }
 
 func notePath(home, repo, jobName string) string {
 	return filepath.Join(job.StateFolder(home, repo), "starts", jobName+".json")
+}
+
+// shiftEnd is how the last shift ended for its start time. As in a Record, fields are only
+// ever added.
+type shiftEnd struct {
+	Start time.Time `json:"start"` // that of the note
+	Ended time.Time `json:"ended"`
+	Why   string    `json:"why"` // for the server only; it can hold output and paths
+	// Failed says that the reason is one that makes a job broken, at once or in time.
+	Failed bool `json:"failed"`
+}
+
+func endPath(home, repo, jobName string) string {
+	return filepath.Join(job.StateFolder(home, repo), "ends", jobName+".json")
+}
+
+// noteEnd writes down how a shift ended, for cook status. Nothing else depends on it.
+func (r Runner) noteEnd(jobName string, start note, why string, failed bool) {
+	text, err := json.Marshal(shiftEnd{Start: start.At, Ended: r.Clock.Now().UTC(), Why: why, Failed: failed})
+	if err == nil {
+		err = job.Keep(endPath(r.Home, r.Repo, jobName), text)
+	}
+	if err != nil {
+		fmt.Fprintf(r.Out, "Why the shift ended couldn't be written down: %v\n", err)
+	}
+}
+
+func readEnd(home, repo, jobName string) (e shiftEnd, found bool, err error) {
+	path := endPath(home, repo, jobName)
+	text, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return shiftEnd{}, false, nil
+	}
+	if err != nil {
+		return shiftEnd{}, false, err
+	}
+	if err := json.Unmarshal(text, &e); err != nil {
+		return shiftEnd{}, false, fmt.Errorf("reading %s: %w", path, err)
+	}
+	return e, true, nil
 }
 
 // lockNote waits until nobody else has the note of a job. The lock ends with unlock or
@@ -129,9 +174,9 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 	path := notePath(r.Home, r.Repo, jobName)
 	var (
 		start note
-		fresh bool // nothing was done for this start yet
-		last  Work // that this start took
-		over  bool
+		fresh bool   // nothing was done for this start yet
+		last  Work   // that this start took
+		over  string // why this start is over, once it is
 	)
 	for {
 		unlock, err := lockNote(path)
@@ -170,11 +215,11 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 				unlock()
 				return fmt.Errorf("noting that the start time is taken up: %w", err)
 			}
-			start, last, over, fresh = now, Work{}, false, true
+			start, last, over, fresh = now, Work{}, "", true
 			start.began = r.Clock.Now()
 			fmt.Fprintf(r.Out, "Start time %d (%s) is in force.\n", start.Entry, start.Limits.At)
 		}
-		if over {
+		if over != "" {
 			return nil // and the lock stays
 		}
 		unlock()
@@ -184,7 +229,18 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 		}
 		var why error
 		last, over, why = r.next(ctx, jobName, start, last)
-		if why != nil && ctx.Err() == nil {
+		if ctx.Err() != nil {
+			fmt.Fprintln(r.Out, "The shift was ended from outside.")
+			r.noteEnd(jobName, start, "It was ended from outside, such as by cook pause --now or a shutdown.", false)
+			return nil
+		}
+		if why != nil {
+			over = why.Error()
+		}
+		if over != "" { // before what follows, which can take a while or fail
+			r.noteEnd(jobName, start, over, why != nil)
+		}
+		if why != nil {
 			err = r.failed(ctx, jobName, start.At, why)
 		}
 		if ctx.Err() != nil {
@@ -197,56 +253,64 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 	}
 }
 
-// next makes one run and returns what it took, or says that the shift is over, and why
-// if that isn't how a shift should end. The last work is what the run before had.
-func (r Runner) next(ctx context.Context, jobName string, start note, last Work) (took Work, over bool, why error) {
+// What a shift says when it ends for one of these reasons.
+const (
+	stopPassed  = "The stop time has passed."
+	isPaused    = "The job is paused, so no scheduled run starts."
+	nothingLeft = "Nothing is left to do."
+)
+
+// next makes one run and returns what it took. Over says why the shift is over, if it is,
+// and the error the same if that isn't how a shift should end. The last work is what the
+// run before had.
+func (r Runner) next(ctx context.Context, jobName string, start note, last Work) (took Work, over string, why error) {
 	if r.stopTimePassed(start) {
-		return last, true, nil
+		return last, stopPassed, nil
 	}
 	if _, err := r.approvedJob(jobName); err != nil {
-		return last, true, err
+		return last, "", err
 	}
 	if paused, err := r.paused(ctx, jobName); paused || err != nil {
-		return last, true, err
+		return last, isPaused, err
 	}
 	if err := r.lookAtSetup(ctx, jobName); err != nil {
-		return last, true, err
+		return last, "", err
 	}
 	switch over, err := r.sendFinished(ctx); {
 	case err != nil:
-		return last, true, err
+		return last, "", err
 	case len(over) > 0:
 		r.worked(ctx, jobName)
 		last = Work{} // after a push of a person it can be picked again
 	}
 	choice, err := r.Pick(ctx)
 	if err != nil {
-		return last, true, err
+		return last, "", err
 	}
 	if err := r.HandBack(ctx, choice); err != nil {
 		fmt.Fprintln(r.Out, err) // those issues aren't picked, so the others go on
 	}
 	work := choice.Next
 	if work.Number != 0 && !work.same(last) {
-		if held, err := r.heldBack(ctx, jobName, start); held || err != nil {
-			return last, true, err
+		if held, err := r.heldBack(ctx, jobName, start); held != "" || err != nil {
+			return last, held, err
 		}
 	}
 	// Once more, because all of that takes a while.
 	if paused, err := r.paused(ctx, jobName); paused || err != nil {
-		return last, true, err
+		return last, isPaused, err
 	}
 	if r.stopTimePassed(start) {
-		return last, true, nil
+		return last, stopPassed, nil
 	}
 	switch {
 	case work.Number == 0:
-		fmt.Fprintln(r.Out, "Nothing is left to do.")
+		fmt.Fprintln(r.Out, nothingLeft)
 		r.worked(ctx, jobName)
-		return last, true, nil
+		return last, nothingLeft, nil
 	case work.same(last):
 		// Its run changed nothing, so another one now would most likely end the same way.
-		return last, true, fmt.Errorf("%s is still to be done after its run, so the shift ends and the next start tries again", work)
+		return last, "", fmt.Errorf("%s is still to be done after its run, so the shift ends and the next start tries again", work)
 	}
 	if work.Kind == Build {
 		err = r.Build(ctx, work.Number)
@@ -254,18 +318,19 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 		err = r.Continue(ctx, work.Number)
 	}
 	if errors.Is(err, errClaimed) {
-		return last, false, nil // by a run by hand, since it was picked
+		return last, "", nil // by a run by hand, since it was picked
 	}
 	if ctx.Err() != nil {
-		return work, true, err
+		return work, "", err
 	}
 	if brokenBy(err).Cause == AtLimit { // the job works, and any other run would end the same way
-		fmt.Fprintf(r.Out, "The run of %s ended: %v\n", work, err)
+		over := fmt.Sprintf("The run of %s ended: %v", work, err)
+		fmt.Fprintln(r.Out, over)
 		r.worked(ctx, jobName)
-		return work, true, nil
+		return work, over, nil
 	}
 	if brokenBy(err).Cause != "" {
-		return work, true, fmt.Errorf("the run of %s ended: %w", work, err)
+		return work, "", fmt.Errorf("the run of %s ended: %w", work, err)
 	}
 	if err != nil {
 		fmt.Fprintf(r.Out, "The run of %s ended: %v\n", work, err)
@@ -273,7 +338,7 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 	if showsTheJobWorks(err) {
 		r.worked(ctx, jobName)
 	}
-	return work, false, nil
+	return work, "", nil
 }
 
 // stopTimePassed says so if it has.
@@ -282,7 +347,7 @@ func (r Runner) stopTimePassed(start note) bool {
 	if !set || r.Clock.Now().Before(stop) {
 		return false
 	}
-	fmt.Fprintln(r.Out, "The stop time has passed.")
+	fmt.Fprintln(r.Out, stopPassed)
 	return true
 }
 
