@@ -277,6 +277,7 @@ func (r Runner) worked(ctx context.Context, jobName string) {
 
 func (r Runner) closeReport(ctx context.Context, jobName string) error {
 	path := troublePath(r.Home, r.Repo, jobName)
+	defer r.sendMessages(ctx) // after the unlock
 	unlock, err := job.Lock(ctx, path+".lock")
 	if err != nil {
 		return err
@@ -307,6 +308,7 @@ func (r Runner) closeReport(ctx context.Context, jobName string) error {
 			}
 		}
 	}
+	r.tellWorks(ctx, jobName, t) // before the file goes, so that a crash in between loses nothing
 	return os.Remove(path)
 }
 
@@ -316,6 +318,7 @@ func (r Runner) closeReport(ctx context.Context, jobName string) error {
 func (r Runner) failed(ctx context.Context, jobName string, at time.Time, why error) error {
 	fmt.Fprintln(r.Out, why)
 	path := troublePath(r.Home, r.Repo, jobName)
+	defer r.sendMessages(ctx) // after the unlock
 	unlock, err := job.Lock(ctx, path+".lock")
 	if err != nil {
 		return err
@@ -359,6 +362,9 @@ func (r Runner) failed(ctx context.Context, jobName string, at time.Time, why er
 	}
 	if t.Cause == IssuesOff || t.Cause == NotApproved {
 		fmt.Fprintln(r.Out, "The job is broken, and no issue on GitHub can say so.")
+		if paused, err := r.paused(ctx, jobName); err != nil || !paused {
+			r.tellBroken(ctx, jobName, t)
+		}
 		return nil
 	}
 	if paused, err := r.paused(ctx, jobName); err != nil {
@@ -370,13 +376,16 @@ func (r Runner) failed(ctx context.Context, jobName string, at time.Time, why er
 	if err := r.report(ctx, jobName, path, &t); err != nil {
 		fmt.Fprintf(r.Out, "The job is broken, and no issue on GitHub could be made to say so: %v\n", err)
 	}
+	r.tellBroken(ctx, jobName, t)
 	return nil
 }
 
 // aDayAfter says whether one start came a full day after another. A daily one can come
 // a moment earlier the next time, or an hour when the clocks change.
-func aDayAfter(at, first time.Time) bool {
-	return !at.Local().Truncate(time.Minute).Before(first.Local().Truncate(time.Minute).AddDate(0, 0, 1))
+func aDayAfter(at, first time.Time) bool { return daysAfter(1, at, first) }
+
+func daysAfter(days int, at, first time.Time) bool {
+	return !at.Local().Truncate(time.Minute).Before(first.Local().Truncate(time.Minute).AddDate(0, 0, days))
 }
 
 // report has the one issue about a broken job say what is wrong now.

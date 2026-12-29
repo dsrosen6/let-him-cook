@@ -76,7 +76,7 @@ func (s Server) All(ctx context.Context, ask *Asker) error {
 	}
 	fmt.Fprintf(out, "  - Every other unit of cook's in %s\n", schedule.Folder(s.Home))
 	folders := install.WithTarget(job.ServerFolder(s.Home))
-	fmt.Fprintf(out, "  - %s, with the GitHub App's key and the usage figures\n", strings.Join(folders, " and "))
+	fmt.Fprintf(out, "  - %s, with the GitHub App's key, the choice of cook notify and the usage figures\n", strings.Join(folders, " and "))
 	for _, program := range programs {
 		fmt.Fprintf(out, "  - The program %s\n", program)
 	}

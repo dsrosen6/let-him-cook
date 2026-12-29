@@ -225,6 +225,8 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 		unlock()
 		if fresh {
 			r.cleanUp(ctx, jobName)
+			r.tellTokenEnds(ctx)
+			r.sendMessages(ctx)
 			fresh = false
 		}
 		var why error
@@ -265,6 +267,9 @@ const (
 // run before had.
 func (r Runner) next(ctx context.Context, jobName string, start note, last Work) (took Work, over string, why error) {
 	if r.stopTimePassed(start) {
+		if last.Number == 0 { // nothing was started for this start
+			r.lookIfHeld(ctx, jobName)
+		}
 		return last, stopPassed, nil
 	}
 	if _, err := r.approvedJob(jobName); err != nil {
@@ -293,6 +298,9 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 	work := choice.Next
 	if work.Number != 0 && !work.same(last) {
 		if held, err := r.heldBack(ctx, jobName, start); held != "" || err != nil {
+			if err == nil {
+				r.held(ctx, work)
+			}
 			return last, held, err
 		}
 	}
@@ -301,10 +309,14 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 		return last, isPaused, err
 	}
 	if r.stopTimePassed(start) {
+		if work.Number != 0 {
+			r.held(ctx, work)
+		}
 		return last, stopPassed, nil
 	}
 	switch {
 	case work.Number == 0:
+		r.notHeld()
 		fmt.Fprintln(r.Out, nothingLeft)
 		r.worked(ctx, jobName)
 		return last, nothingLeft, nil

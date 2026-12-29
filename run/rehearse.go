@@ -297,8 +297,10 @@ func (r Runner) rehearsal(ctx context.Context, jobName, name string) error {
 	}
 	// Last, so that the next rehearsal finds nothing of this one.
 	defer goes.Close()
-	err = r.rehearseFor(ctx, jobName, name)
-	return errors.Join(err, r.forgetRehearsal(jobName, name))
+	if err := r.rehearseFor(ctx, jobName, name); err != nil {
+		return err // and the note still says to the crash reporter that this was a rehearsal
+	}
+	return r.forgetRehearsal(jobName, name)
 }
 
 func (r Runner) rehearseFor(ctx context.Context, jobName, name string) error {

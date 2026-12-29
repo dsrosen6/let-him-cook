@@ -246,6 +246,7 @@ func (r *Record) killed() {
 // newRun completes the record of a run that starts now, and makes its empty logs. Its
 // name also keeps apart the branches that the runs of one issue push.
 func (r Runner) newRun(record Record) (Record, error) {
+	r.notHeld() // some work starts
 	now := r.Clock.Now().UTC()
 	record.Scheduled, record.Started, record.StepSince = r.Scheduled, now, now
 	record.Step = fmt.Sprintf("Reading the %s.", record.kind())
@@ -291,6 +292,9 @@ type keeping struct {
 	leftover bool
 	// rehearses says that this is a rehearsal, which tries also what worked before.
 	rehearses bool
+	// titleCounts says that nobody without write access can have written the title of the
+	// issue, or of the pull request in a follow-up.
+	titleCounts bool
 }
 
 // keep opens the logs of a run that newRun made.
