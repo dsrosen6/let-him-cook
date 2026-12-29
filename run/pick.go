@@ -104,7 +104,7 @@ func (c Choice) Write(out io.Writer, repo string) {
 	case len(c.Skipped) > 0:
 		fmt.Fprintf(out, "Nothing in %s would be picked now.\n", repo)
 	default:
-		fmt.Fprintf(out, "Nothing in %s would be picked now, because no open issue has the ready label and no pull request of cook's has a new comment or a conflict.\n", repo)
+		fmt.Fprintf(out, "Nothing in %s would be picked now, because no open issue has the ready label and no pull request of cook's has a new comment, a conflict or checks that fail once it is merged.\n", repo)
 	}
 	if len(c.Skipped) > 0 {
 		fmt.Fprintln(out, "\nPassed over:")
@@ -117,7 +117,7 @@ func (c Choice) Write(out io.Writer, repo string) {
 // candidates is all that a choice depends on.
 type candidates struct {
 	followUps []Work
-	held      []Skipped // pull requests with a new comment or a conflict that can't be continued now
+	held      []Skipped // pull requests that can't be continued now, or still have to be tested
 	issues    []Marked
 	building  map[int]bool    // issues that a run has
 	writers   map[string]bool // whether an account has write access

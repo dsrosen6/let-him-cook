@@ -102,8 +102,9 @@ func TestQuestionGetsOnlyAReply(t *testing.T) {
 	contains(t, r.unfinished(), "There is no unfinished work")
 
 	// It isn't new any more, and the runner's own reply never was.
-	lacks(t, r.must("run"), "100")
+	contains(t, r.must("run"), notPicked, "The checks still have to run on it merged with main")
 	contains(t, r.mustFailFor("100"), "has no new comment") // once the merge is tested, as the branch is behind
+	lacks(t, r.must("run"), "100")
 	contains(t, r.mustFailFor("100"), "has no comment that waits for an answer")
 }
 

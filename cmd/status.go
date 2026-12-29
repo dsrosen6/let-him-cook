@@ -129,7 +129,7 @@ func writeOverview(ctx context.Context, out io.Writer, r run.Runner, version str
 	if t.Passed != nil {
 		none := "No other work is passed over."
 		if t.Next == "" {
-			none = "No issue is ready, and no pull request of cook's has a new comment or a conflict."
+			none = "No issue is ready, and no pull request of cook's has a new comment, a conflict or checks that fail once it is merged."
 		}
 		writeItems(out, "Passed over:", none, t.Passed)
 	}

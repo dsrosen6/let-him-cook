@@ -263,29 +263,30 @@ func (r Runner) decide(pull *followed, base string) error {
 	about := pull.needsMerge() || pull.untested
 	r.kept.OnlyConflict = !comments
 	r.kept.FailedMerge = about && len(pull.conflicts) == 0
-	r.kept.ids = pull.ids()
-	if about {
+	r.kept.testing, r.kept.gaveUp = pull.untested && !comments, before
+	r.kept.ids = append([]string{}, pull.ids()...) // not nil, because they are settled
+	if pull.needsMerge() {                         // a merge that no check failed on is nothing to give up on
 		r.kept.ids = append(r.kept.ids, pull.id())
 	}
 	return nil
 }
 
-// openIDs returns what a follow-up would be about that ended before it was settled. With
-// nothing else to do, that is also a merge that nobody tested, which the run does first.
-func (r Runner) openIDs(ctx context.Context, pull Pull, repo job.Repo) ([]string, error) {
+// openIDs returns what a follow-up would be about that ended before it was settled.
+// Untested says that nobody ran the checks on its merge with the base branch yet.
+func (r Runner) openIDs(ctx context.Context, pull Pull, repo job.Repo) (ids []string, untested bool, err error) {
 	said, err := reader{r.Tracker, map[string]bool{}}.said(ctx, pull)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	ids := said.ids()
+	ids = said.ids()
 	b, err := (&conflicts{runner: r, repo: repo}).of(ctx, pull)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if b.needsMerge() || b.untested && len(ids) == 0 {
+	if b.needsMerge() {
 		ids = append(ids, b.id())
 	}
-	return ids, nil
+	return ids, b.untested, nil
 }
 
 // startMerge has the base branch merged into the workspace as far as git can do that by

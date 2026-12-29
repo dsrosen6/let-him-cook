@@ -357,8 +357,8 @@ type Item struct {
 // OnTracker is the part of an overview that has to be asked for.
 type OnTracker struct {
 	Problems []Problem
-	// Waiting has what waits on a person, and Passed what is ready, or has a new comment or
-	// a conflict, and isn't picked. Both are nil when that isn't known.
+	// Waiting has what waits on a person, and Passed what is ready, or has a new comment,
+	// a conflict or checks that fail once it is merged, and isn't picked. Both are nil when that isn't known.
 	Waiting, Passed []Item
 	Next            string // what would be picked, and when
 	Unread          []string

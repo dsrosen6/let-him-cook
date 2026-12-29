@@ -199,9 +199,14 @@ func (r Runner) followUps(ctx context.Context, own []OwnPull, access reader, rep
 				return nil, nil, nil, fmt.Errorf("looking when something was last merged into %s: %w", repo.Base, err)
 			}
 			if b.untested {
-				if calm && !going && len(pull.Assignees) == 0 {
+				if going || len(pull.Assignees) > 0 {
+					continue
+				}
+				if calm {
 					untested = append(untested, untestedMerge{pull.Number, b})
 				}
+				skipped = append(skipped, Skipped{Work: Work{Conflict, pull.Number, pull.Title, b.id()},
+					Why: fmt.Sprintf("The checks still have to run on it merged with %s, so wait, or have that done now with: cook run %d", repo.Base, pull.Number)})
 				continue
 			}
 			work.Kind, work.about, wish = Conflict, b.id(), "its conflict resolved"
@@ -239,11 +244,11 @@ func (r Runner) pullByHand(ctx context.Context, pull Pull, repo job.Repo, confir
 	case !pull.Open:
 		return Record{}, unfit("pull request %d is closed; reopen it to have it continued", pull.Number)
 	}
-	ids, err := r.openIDs(ctx, pull, repo)
+	ids, untested, err := r.openIDs(ctx, pull, repo)
 	if err != nil {
 		return Record{}, err
 	}
-	if len(ids) == 0 {
+	if len(ids) == 0 && !untested {
 		return Record{}, unfit("pull request %d has no comment that waits for an answer, and no conflict with %s; say there what to do, then run this again",
 			pull.Number, repo.Base)
 	}
@@ -295,7 +300,7 @@ type followed struct {
 
 // readPull copies the pull request as it is now, with the issue that it was built for.
 func (r Runner) readPull(ctx context.Context) (request, error) {
-	r.kept.head, r.kept.ids = "", nil
+	r.kept.head, r.kept.ids, r.kept.testing = "", nil, false
 	pull, err := r.openPull(ctx)
 	if err != nil {
 		return request{}, err
@@ -621,7 +626,7 @@ func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) erro
 	if lookErr == nil && r.kept.ids == nil { // it was stopped before it settled them
 		var repo job.Repo
 		if repo, _, lookErr = r.approved(); lookErr == nil {
-			r.kept.ids, lookErr = r.openIDs(context.WithoutCancel(ctx), pull, repo)
+			r.kept.ids, _, lookErr = r.openIDs(context.WithoutCancel(ctx), pull, repo)
 		}
 	}
 	if lookErr != nil {
@@ -632,6 +637,8 @@ func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) erro
 	switch {
 	case e.question:
 		next = "Answer in a new comment"
+	case r.kept.testing && !r.kept.gaveUp:
+		next = "To have it tested again, wait for the next start"
 	case e.raise:
 		next = "Ask for less at a time, or " + raiseLimit + ". Then comment on this pull request"
 	}
@@ -645,6 +652,8 @@ func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) erro
 	case r.kept.pushed:
 		why = "The new commits are here, but the comments got no answer, because " + why
 	case e.refused:
+	case r.kept.testing:
+		why = "The checks on this pull request merged with " + prompt.Code(r.kept.base) + " didn't finish, because " + why
 	case r.kept.OnlyConflict && r.kept.FailedMerge:
 		why = "The merge with " + prompt.Code(r.kept.base) + " isn't repaired and nothing was pushed, because " + why
 	case r.kept.OnlyConflict:
@@ -655,11 +664,14 @@ func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) erro
 	if kept {
 		why += keptOnServer
 	}
-	tag := gaveUpOnTag(r.kept.ids)
-	commentErr := r.comment(ctx, number, tag+"\n"+why+"\n\n"+next+".")
+	tag := ""
+	if len(r.kept.ids) > 0 {
+		tag = gaveUpOnTag(r.kept.ids) + "\n"
+	}
+	commentErr := r.comment(ctx, number, tag+why+"\n\n"+next+".")
 	if refusal, refused := errors.AsType[limit.Refusal](commentErr); refused {
 		err = errors.Join(err, commentErr)
-		commentErr = r.comment(ctx, number, tag+"\n"+refusal.Comment()+"\n\n"+next+".")
+		commentErr = r.comment(ctx, number, tag+refusal.Comment()+"\n\n"+next+".")
 	}
 	if commentErr != nil {
 		return errors.Join(err, fmt.Errorf("saying on pull request %d why the run ended: %w", number, commentErr))

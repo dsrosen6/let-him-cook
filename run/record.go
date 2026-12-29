@@ -75,8 +75,8 @@ type Record struct {
 	Continues string `json:"continues,omitzero"`
 	// OnlyConflict says that such a run resolves a conflict and answers no comment.
 	OnlyConflict bool `json:"only_conflict,omitzero"`
-	// FailedMerge says that git sees no conflict there, and that the checks fail on the
-	// merge.
+	// FailedMerge says that git sees no conflict there, and that the run is about the
+	// checks on the merge.
 	FailedMerge bool `json:"failed_merge,omitzero"`
 	// Skipped are the steps that the repo's docs ask for and that the finished work went
 	// without. It is nil when the run finished no commit, or an older version wrote this.
@@ -297,6 +297,9 @@ type keeping struct {
 	head string
 	ids  []string
 	base string // the base branch
+	// testing says that the run is only about a merge that the checks still have to run
+	// on, and gaveUp that an earlier run gave up on that merge.
+	testing, gaveUp bool
 	// pushed says that its commits are on the pull request.
 	pushed bool
 	// leftover says that a workspace of the run couldn't be deleted.

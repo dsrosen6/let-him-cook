@@ -57,7 +57,8 @@ func TestTwoPullRequestsThatAddTheSameNumber(t *testing.T) {
 	r := newScheduled(t)
 	id, before := r.numbered(startOfTests)
 	r.setClock(startOfTests.Add(hour))
-	contains(t, r.must("run"), notPicked) // which runs no checks
+	contains(t, r.must("run"), notPicked, // which runs no checks
+		"  100: Add users\n     The checks still have to run on it merged with main, so wait, or have that done now with: cook run 100")
 	r.order()
 
 	out := r.shift("merges and renumbers")
@@ -173,6 +174,52 @@ func TestMergeThatIsNotRepaired(t *testing.T) {
 	r.at(3*hour, "merges and renumbers")
 	contains(t, r.left("claude.message"), "Both lists.", "It also fails a check once it is merged with `main`", "two migrations 12")
 	contains(t, r.lastComment("replied to", "C_1", id), "Both.\n\nThe checks failed once `main` was merged. It is merged now, and they pass.")
+	r.resolved(before)
+}
+
+func TestMergesAreTestedBeforeIssuesAreBuilt(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t)
+	id, _ := r.numbered(startOfTests)
+	r.hub.addIssue(13, "Another", "")
+	r.order()
+	r.at(hour, "in turn, merges and renumbers, builds")
+	r.lastComment("replied to", id)
+	r.wantSessions(0, 2)
+	order := r.order()
+	if want := "check on build it"; order[0] != "check on Try the merge" || order[len(order)-2] != want {
+		t.Errorf("this ran: %q", order)
+	}
+}
+
+// A test that was stopped has shown nothing, so the next start makes it again.
+func TestStopWhileAMergeIsTested(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t)
+	r.link("sleep")
+	id, before := r.numbered(startOfTests)
+	// The first check on a merge hangs, and later ones don't.
+	r.setChecks([]string{`case "$(git log -1 --format=%s)" in "Try the merge")
+test -e "$STANDIN_SERVER/hanging" || { : > "$STANDIN_SERVER/hanging"; sleep 3600; } ;; esac`, oneTwelve}, nil)
+	going := r.start("crashes", "100")
+	if err := going.Start(); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor("hanging")
+	r.must("stop", "100")
+	_ = going.Wait()
+	all := r.hub.pull().comments
+	if want := "The checks on this pull request merged with `main` didn't finish, because this run was stopped by hand.\n\n" +
+		"To have it tested again, wait for the next start."; len(all) != 1 || all[0].body != want {
+		t.Errorf("the comments are %+v, want %q", all, want)
+	}
+	r.waits(before)
+	if n := r.sessions(); n != 0 {
+		t.Errorf("%d sessions started", n)
+	}
+
+	r.at(hour, "merges and renumbers")
+	r.lastComment("replied to", id)
 	r.resolved(before)
 }
 
