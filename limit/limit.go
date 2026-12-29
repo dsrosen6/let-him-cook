@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/prompt"
 	"github.com/dsrosen6/let-him-cook/workspace"
 )
 
@@ -104,6 +105,7 @@ type Push struct {
 	Merged string
 	Base   string   // the base branch, which is never pushed to
 	Lift   []string // the hard limits that a person lifted for the job
+	Locked []string // the files and folders that a person keeps the job from changing
 	// Texts are what is sent once the branch is there, such as the text of its pull
 	// request. A find in them has to stop the push too.
 	Texts []string
@@ -146,6 +148,9 @@ func (c *Check) Push(ctx context.Context, p Push, base string) (Workflows, error
 				"which a job may never do. It is kept on the server.",
 		}
 	}
+	if err := unlocked(ctx, p, base); err != nil {
+		return Unchanged, err
+	}
 	ci, err := changed(ctx, p, base, workflows)
 	if err != nil {
 		return Unchanged, err
@@ -172,6 +177,45 @@ func (c *Check) Push(ctx context.Context, p Push, base string) (Workflows, error
 		}
 	}
 	return Unchanged, nil
+}
+
+// unlocked refuses a push that changes what a person locked for the job.
+func unlocked(ctx context.Context, p Push, base string) error {
+	if len(p.Locked) == 0 {
+		return nil // git would take no path for every path
+	}
+	// A folder above a locked path can be replaced as well, such as by a link to another
+	// one. So git looks at everything from the top folder down.
+	var tops []string
+	for _, path := range p.Locked {
+		top, _, _ := strings.Cut(path, "/")
+		tops = append(tops, top)
+	}
+	files, err := changed(ctx, p, base, tops...)
+	if err != nil {
+		return err
+	}
+	var found, hit []string
+	for _, path := range p.Locked {
+		in := slices.DeleteFunc(slices.Clone(files), func(file string) bool {
+			return file != path && !strings.HasPrefix(file, path+"/") && !strings.HasPrefix(path, file+"/")
+		})
+		if len(in) > 0 {
+			found = append(found, in...)
+			hit = append(hit, prompt.Code(path))
+		}
+	}
+	if len(hit) == 0 {
+		return nil
+	}
+	slices.Sort(found)
+	return Refusal{
+		fmt.Sprintf("the work changes files that are locked for this job: %s; "+
+			"to allow it, take them out of locked in job.toml, commit it and run: cook apply", names(slices.Compact(found))),
+		"The work wasn't published, because it changes files that are locked for this job: " + strings.Join(hit, ", ") + ". " +
+			"It is kept on the server.\n\n" +
+			"To allow such changes, take them out of `locked` in the job's `job.toml`, commit it and run `cook apply`.",
+	}
 }
 
 // NeedsWorkflows is the refusal of a push that only brings in what the base branch did to
@@ -202,11 +246,11 @@ func (c *Check) objects(ctx context.Context, p Push, base string) error {
 	return nil
 }
 
-// changed returns the files in a folder that the job changes with the push. It looks at
-// the result, and at each commit, because an undone change would be on GitHub as well.
-// What came in by merging the base branch isn't a change, also when the other side of the
-// merge changed the same file and git put both together.
-func changed(ctx context.Context, p Push, base, folder string) ([]string, error) {
+// changed returns the files at or under some paths that the job changes with the push. It
+// looks at the result, and at each commit, because an undone change would be on GitHub as
+// well. What came in by merging the base branch isn't a change, also when the other side of
+// the merge changed the same file and git put both together.
+func changed(ctx context.Context, p Push, base string, paths ...string) ([]string, error) {
 	known := cmp.Or(p.Merged, base)
 	list := func(which string) (string, error) {
 		commits, err := workspace.Git(ctx, p.Clone, "rev-list", which, p.Commit, "--not", base, known)
@@ -224,13 +268,13 @@ func changed(ctx context.Context, p Push, base, folder string) ([]string, error)
 		return nil, err
 	}
 	// A commit alone on a line is compared with its parent.
-	files, err := compared(ctx, p.Clone, commits, folder)
+	files, err := compared(ctx, p.Clone, commits, paths...)
 	if err != nil {
 		return nil, err
 	}
 	for merge := range strings.FieldsSeq(merges) {
 		// With -c, only the files that are unlike the ones in every parent.
-		own, err := compared(ctx, p.Clone, merge, folder)
+		own, err := compared(ctx, p.Clone, merge, paths...)
 		if err != nil {
 			return nil, err
 		}
@@ -240,7 +284,7 @@ func changed(ctx context.Context, p Push, base, folder string) ([]string, error)
 		}
 		// Git makes no merge of more than two by itself that could be compared.
 		if two := strings.Fields(parents); len(own) > 0 && len(two) == 2 {
-			if own, err = byHand(ctx, p.Clone, two[0], two[1], merge, own, folder); err != nil {
+			if own, err = byHand(ctx, p.Clone, two[0], two[1], merge, own, paths...); err != nil {
 				return nil, err
 			}
 		}
@@ -252,13 +296,13 @@ func changed(ctx context.Context, p Push, base, folder string) ([]string, error)
 			return nil, fmt.Errorf("finding where the work left the base branch: %w", err)
 		}
 	}
-	result, err := differ(ctx, p.Clone, known, p.Commit, folder)
+	result, err := differ(ctx, p.Clone, known, p.Commit, paths...)
 	if err != nil {
 		return nil, err
 	}
 	// What the branch had before the job stays its own, beside what the base branch did.
 	if p.Merged != "" && len(result) > 0 {
-		if result, err = byHand(ctx, p.Clone, base, p.Merged, p.Commit, result, folder); err != nil {
+		if result, err = byHand(ctx, p.Clone, base, p.Merged, p.Commit, result, paths...); err != nil {
 			return nil, err
 		}
 	}
@@ -269,12 +313,12 @@ func changed(ctx context.Context, p Push, base, folder string) ([]string, error)
 
 // byHand returns those of the files that a commit has otherwise than git would when it
 // merges the other two by itself. One with a conflict always counts.
-func byHand(ctx context.Context, clone, ours, theirs, commit string, files []string, folder string) ([]string, error) {
+func byHand(ctx context.Context, clone, ours, theirs, commit string, files []string, paths ...string) ([]string, error) {
 	auto, err := workspace.AutoMerge(ctx, clone, ours, theirs)
 	if err != nil {
 		return nil, err
 	}
-	other, err := differ(ctx, clone, auto.Tree, commit, folder)
+	other, err := differ(ctx, clone, auto.Tree, commit, paths...)
 	if err != nil {
 		return nil, err
 	}
@@ -283,23 +327,23 @@ func byHand(ctx context.Context, clone, ours, theirs, commit string, files []str
 	}), nil
 }
 
-// differ returns the files in a folder that two commits or trees have otherwise.
-func differ(ctx context.Context, clone, a, b, folder string) ([]string, error) {
-	files, err := workspace.Git(ctx, clone, "diff-tree", "-r", "-z", "--name-only", a, b, "--", folder)
+// differ returns the files at or under some paths that two commits or trees have otherwise.
+func differ(ctx context.Context, clone, a, b string, paths ...string) ([]string, error) {
+	files, err := workspace.Git(ctx, clone, append([]string{"--literal-pathspecs", "diff-tree", "-r", "-z", "--name-only", a, b, "--"}, paths...)...)
 	if err != nil {
 		return nil, fmt.Errorf("comparing the work with the base branch: %w", err)
 	}
 	return split(files), nil
 }
 
-// compared returns the files in a folder that commits have otherwise than their parents.
-func compared(ctx context.Context, clone, commits, folder string) ([]string, error) {
+// compared returns the files at or under some paths that commits have otherwise than their parents.
+func compared(ctx context.Context, clone, commits string, paths ...string) ([]string, error) {
 	if commits == "" {
 		return nil, nil // git would print an empty line back
 	}
 	var out strings.Builder
 	if err := workspace.GitStream(ctx, clone, strings.NewReader(commits+"\n"), &out,
-		"diff-tree", "--stdin", "--root", "-r", "-c", "-z", "--no-commit-id", "--name-only", "--", folder); err != nil {
+		append([]string{"--literal-pathspecs", "diff-tree", "--stdin", "--root", "-r", "-c", "-z", "--no-commit-id", "--name-only", "--"}, paths...)...); err != nil {
 		return nil, fmt.Errorf("looking at the commits that are about to be pushed: %w", err)
 	}
 	return split(out.String()), nil

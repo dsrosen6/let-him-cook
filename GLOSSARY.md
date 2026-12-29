@@ -108,6 +108,10 @@ _Avoid_: Rule, guideline, guardrail
 To let the runner do something for a job that a hard limit otherwise refuses, such as changing CI workflow files. Only a person lifts a limit.
 _Avoid_: Override, disable, allow
 
+**Locked**:
+Said of a file or folder that a person keeps a job from changing, beyond the job's own files and the CI workflow files. It is a hard limit that a person adds.
+_Avoid_: Protected (a branch on GitHub), forbidden, read-only
+
 **Grant**:
 Access to something outside its own work that a person gives a job's sessions, such as an internet host. It never lifts a hard limit.
 _Avoid_: Permission, exception, allowlist entry

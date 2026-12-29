@@ -68,6 +68,49 @@ func TestRunPublishesALiftedWorkflowChange(t *testing.T) {
 	contains(t, r.message(), "Left out of issue owner/repo#12: 1 comment.")
 }
 
+func TestRunPublishesNoChangeToALockedFile(t *testing.T) {
+	t.Parallel()
+	lock := func(r runnable, path string) {
+		r.write("jobs/build-issues/job.toml", strings.Replace(jobToml, "lift = []", `lift = ["ci-workflows"]`+"\nlocked = [\""+path+"\"]", 1))
+		r.commit()
+		r.mustApply()
+		r.hub.changeApp(workflowsToo)
+	}
+	for name, tt := range map[string]struct{ claude, locked string }{
+		"a file":             {"builds", "built.txt"},
+		"a workflow, lifted": {"changes a CI workflow", ".github"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRunnable(t)
+			lock(r, tt.locked)
+			out, err := r.run(tt.claude, "12")
+			if err == nil {
+				t.Error("cook run succeeded")
+			}
+			r.kept(out)
+			r.nothingPublished()
+			comments := r.hub.commentsOn(12)
+			if len(comments) != 1 {
+				t.Fatalf("the issue has the comments %q, want one", comments)
+			}
+			contains(t, comments[0], "wasn't published", "locked for this job: `"+tt.locked+"`.", "take them out of `locked`")
+		})
+	}
+	t.Run("in a follow-up", func(t *testing.T) {
+		t.Parallel()
+		r := newRunnable(t)
+		r.opened("says", nil)
+		lock(r, "more.txt")
+		tip := r.hub.tip(r.hub.pull().Head)
+		r.hub.commentOnPull(comments("Do it.")...)
+		r.answers(map[string]any{"reply": "Done."})
+		contains(t, r.mustFailOn("continues", "100"), "locked for this job: more.txt")
+		r.waits(tip)
+		contains(t, r.lastComment("gave up on", "C_0"), "locked for this job: `more.txt`.")
+	})
+}
+
 func TestRunNeedsATokenToLookFor(t *testing.T) {
 	t.Parallel()
 	r := newRunnable(t)
@@ -104,6 +147,8 @@ func TestPushComparesWithTheBaseBranch(t *testing.T) {
 		// Not the job's change, but the fake GitHub has these files together on no branch.
 		ask   = "GitHub doesn't take that from the App without the permission Workflows"
 		ownNo = "changes the job's own files, which a job may never do: " + own
+		// Each of these histories is pushed with the two paths in locks locked.
+		no = "changes files that are locked for this job: "
 	)
 	tests := []struct {
 		name, script string
@@ -143,7 +188,20 @@ func TestPushComparesWithTheBaseBranch(t *testing.T) {
 		{"a merge of unrelated history", "git checkout -q --orphan other; git rm -q -r -f .; put " + ci + " new; git checkout -q work; git merge -q -s ours --allow-unrelated-histories -m x other", nil, ciNo},
 		{"the token in unrelated history", "git checkout -q --orphan other; git rm -q -r -f .; put README " + madeUpToken + "; git checkout -q work; git merge -q -s ours --allow-unrelated-histories -m x other", nil, "the Claude token is in what was about to be published"},
 		{"the token in the name of an author", "git commit -q --allow-empty -m x --author '" + madeUpToken + " <a@example.com>'", nil, "the Claude token is in what was about to be published"},
+		{"locked: another file", "put README new; put scripts/other.sh new; put scripts/release.sh.md new; put .claude/hooks.md new", nil, ""},
+		{"locked: a changed file", "put scripts/release.sh new", nil, no + "scripts/release.sh"},
+		{"locked: a deleted file", "put scripts/release.sh new; git branch -f main; git -C \"$hub\" fetch -q \"$PWD\" main:main; git rm -q scripts/release.sh; git commit -q -m x", nil, no + "scripts/release.sh"},
+		{"locked: a file in a folder", "put .claude/hooks/a/b.sh new", nil, no + ".claude/hooks/a/b.sh"},
+		{"locked: an undone change", "put scripts/release.sh new; git revert --no-edit HEAD", nil, no + "scripts/release.sh"},
+		{"locked: an undone change in a merged branch", "git checkout -q -b side; put scripts/release.sh new; git revert --no-edit HEAD; git checkout -q work; put README new; git merge -q -m x side", nil, no + "scripts/release.sh"},
+		{"locked: a link in place of the folder above", "put elsewhere/release.sh new; ln -s elsewhere scripts; git add scripts; git commit -q -m x", nil, no + "scripts"},
+		{"locked: a link in place of the folder", "ln -s ../elsewhere .claude/hooks; git add .claude; git commit -q -m x", nil, no + ".claude/hooks"},
+		{"locked: a lift doesn't open it", "put scripts/release.sh new", []string{job.CIWorkflows}, no + "scripts/release.sh"},
+		{"locked: a merge of the base branch", "put README new; git checkout -q main; put scripts/release.sh new; git checkout -q work; git -C \"$hub\" fetch -q \"$PWD\" main:main; git merge -q -m x main", nil, ""},
+		{"resolved: locked: a merge of the base branch", "put README new; git checkout -q main; put scripts/release.sh new; git checkout -q work; git -C \"$hub\" fetch -q \"$PWD\" main:main; onto; git merge -q -m x main", nil, ""},
+		{"resolved: locked: a merge that slips in a change", "put README new; git checkout -q main; put scripts/release.sh new; git checkout -q work; git -C \"$hub\" fetch -q \"$PWD\" main:main; onto; git merge -q --no-commit main; echo slipped >scripts/release.sh; git add .; git commit -q -m x", nil, no + "scripts/release.sh"},
 	}
+	locks := []string{"scripts/release.sh", ".claude/hooks"}
 	const helpers = `put() { mkdir -p "$(dirname "$1")"; echo "$2" >"$1"; git add "$1"; git commit -q -m "change $1"; }
 base() { git checkout -q main; put ` + ci + ` newer; put .github/workflows/new.yml new; put ` + own + ` newer; git checkout -q work; git -C "$hub" fetch -q "$PWD" main:main; }
 long() { git checkout -q main; seq 20 >lines; put ` + ci + ` "$(cat lines)"; git checkout -q work; git merge -q main; put ` + ci + ` "$(sed s/^3$/mine/ lines)"
@@ -190,6 +248,9 @@ onto() { git -C "$hub" fetch -q "$PWD" work:new; git branch from; }
 				t.Fatal(err)
 			}
 			p := limit.Push{Clone: dir, Commit: hub.git(dir, "rev-parse", "work"), Branch: "new", Base: "main", Lift: tt.lift}
+			if strings.Contains(tt.name, "locked: ") {
+				p.Locked = locks
+			}
 			if strings.HasPrefix(tt.name, "resolved: ") {
 				p.From, p.Merged = hub.git(dir, "rev-parse", "from"), hub.git(dir, "rev-parse", "main")
 				err := repo.Push(t.Context(), p)

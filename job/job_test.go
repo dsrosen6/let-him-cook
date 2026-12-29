@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -83,7 +84,7 @@ func TestReadOtherValues(t *testing.T) {
 	files["repo.toml"] = strings.NewReplacer(
 		`env = {}`, `env = { PATH = "/opt/x:/usr/bin", EMPTY = "" }`).Replace(repoToml)
 	files[jobFile] = strings.NewReplacer(
-		`lift = []`, `lift = ["ci-workflows"]`,
+		`lift = []`, `lift = ["ci-workflows"]`+"\n"+`locked = [".claude/settings.json", "scripts/", "app/[id]"]`,
 		`= 5 `, `= "none" `,
 		`usd = 25`, `usd = 2.5`,
 		`stop = "none"`, `stop = "07:00"`).Replace(jobToml)
@@ -100,9 +101,24 @@ func TestReadOtherValues(t *testing.T) {
 	if len(job.Lift) != 1 || job.MaxOpenPullRequests != 0 || job.SessionUSD != 2.5 || job.Schedule[0].Stop != "07:00" {
 		t.Errorf("got %+v", job)
 	}
+	if want := []string{".claude/settings.json", "scripts", "app/[id]"}; !slices.Equal(job.Locked, want) {
+		t.Errorf("locked is %q, want %q", job.Locked, want)
+	}
 	if len(repo.Jobs) != 2 || len(repo.Jobs[1].Schedule) != 0 {
 		t.Errorf("a job without a start: %+v", repo.Jobs)
 	}
+}
+
+// A path that never matches a file would lock nothing, and nobody would notice.
+func TestReadReportsPathsThatCannotBeLocked(t *testing.T) {
+	for _, path := range []string{"", " ", "/", ".", "./", "./a", "..", "../a", "a/../b", "/etc", "a//b", "a//", "*.sh", "a/?", " a", "a\\nb", "\\u202e"} {
+		files := example()
+		files[jobFile] = `locked = ["` + path + `"]` + "\n" + jobToml
+		fails(t, files, 1, Folder+"/"+jobFile+": locked has ", "the path of a file or folder from the top of the repo")
+	}
+	files := example()
+	files[jobFile] = "locked = \"scripts\"\n" + jobToml
+	fails(t, files, 1, `locked is "scripts", but it has to be a list`)
 }
 
 // Taking out any one setting has to be reported by its name and file, with a

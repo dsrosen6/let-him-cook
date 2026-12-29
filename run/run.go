@@ -597,6 +597,7 @@ func (r Runner) open(ctx context.Context, repo job.Repo, theJob job.Job, f finis
 		Branch: p.Head,
 		Base:   p.Base,
 		Lift:   theJob.Lift,
+		Locked: theJob.Locked,
 		// A token that was cut in half wouldn't be found in the other two.
 		Texts: []string{p.Title, p.Body, f.Summary.Answer.Title, whole},
 	}); err != nil {

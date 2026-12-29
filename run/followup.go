@@ -454,7 +454,8 @@ func (r Runner) update(ctx context.Context, theJob job.Job, f finished) error {
 	}
 	was := readText(pull.Body.Body)
 	title, body := pull.Title, was.without(f.Summary.Answer.Settled)
-	push := limit.Push{Clone: r.clone(), Commit: f.Commit, Branch: f.Branch, Base: f.Base, From: f.From, Merged: f.Merged, Lift: theJob.Lift}
+	push := limit.Push{Clone: r.clone(), Commit: f.Commit, Branch: f.Branch, Base: f.Base, From: f.From, Merged: f.Merged,
+		Lift: theJob.Lift, Locked: theJob.Locked}
 	switch {
 	case f.Rewritten || f.Text != "" && sameText(f.Text, pull.Body.Body):
 		body = pull.Body.Body // again would list the new decisions twice

@@ -314,7 +314,7 @@ func TestSessionGetsTheBuildersPrompt(t *testing.T) {
 	}
 	r.mustRun("builds", "12")
 	prompt := option("--append-system-prompt")
-	contains(t, prompt, "# How to work", "- **Must fix:**", "`git log -1`.", "`.claude/let-him-cook`, `.github/workflows`")
+	contains(t, prompt, "# How to work", "- **Must fix:**", "`git log -1`.", "`.claude/let-him-cook`, `.github/workflows`. If")
 	if !strings.HasSuffix(prompt, "# This repo's instructions\n\n"+instructions+"\n") {
 		t.Errorf("the prompt doesn't end with the job's instructions:\n%s", prompt)
 	}
@@ -329,7 +329,8 @@ func TestSessionGetsTheBuildersPrompt(t *testing.T) {
 	contains(t, message, "Build issue 12.", "a fresh branch from `main`", "# Export the list\n\nAs CSV, please.")
 	lacks(t, message, "{{")
 
-	r.write("jobs/build-issues/job.toml", strings.Replace(jobToml, "lift = []", `lift = ["ci-workflows"]`, 1))
+	r.write("jobs/build-issues/job.toml", strings.Replace(jobToml, "lift = []",
+		`lift = ["ci-workflows"]`+"\n"+`locked = [".claude/settings.json", "scripts/"]`, 1))
 	r.write("repo.toml", strings.NewReplacer(`["git log -1"]`, "[]", "full_checks = []", `full_checks = ["echo a", "echo b"]`).Replace(repoToml))
 	r.commit()
 	r.mustApply()
@@ -337,7 +338,8 @@ func TestSessionGetsTheBuildersPrompt(t *testing.T) {
 	r.setClock(startOfTests.Add(time.Hour))
 	r.mustRun("builds", "12")
 	prompt = option("--append-system-prompt")
-	contains(t, prompt, "this repo has none", "the runner also runs `echo a`, `echo b`.")
+	contains(t, prompt, "this repo has none", "the runner also runs `echo a`, `echo b`.",
+		"anything in `.claude/let-him-cook`, and these files and folders: `.claude/settings.json`, `scripts`. If")
 	if strings.Contains(prompt, ".github/workflows") {
 		t.Errorf("the prompt forbids what a person allowed:\n%s", prompt)
 	}
