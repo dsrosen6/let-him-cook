@@ -2,7 +2,8 @@
 # Runs the tests of the real job unit in an LXD container that is deleted
 # afterwards. Nothing on this machine's own systemd is touched. Needs LXD, an
 # account in the lxd group, Go, and Claude Code, which gets no login. Arguments go
-# to the test program, such as -test.run TestSystemdAttack.
+# to the test program, such as -test.run TestSystemdAttack. $COOK_RELEASE_BEFORE can name
+# a folder with the downloads of a release, for the tests of an update from it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -34,5 +35,11 @@ lxc exec "$container" -- sh -euc '
 	timeout 60 sh -c "until getent hosts github.com >/dev/null; do sleep 0.2; done"
 	useradd --create-home --shell /bin/bash maintainer
 	echo "maintainer ALL=(ALL) NOPASSWD: ALL" >/etc/sudoers.d/maintainer'
+before=()
+if [ -n "${COOK_RELEASE_BEFORE:-}" ]; then
+	lxc exec "$container" -- mkdir /opt/before
+	lxc file push --mode 0755 "$COOK_RELEASE_BEFORE"/* "$container/opt/before/"
+	before=(COOK_RELEASE_BEFORE=/opt/before)
+fi
 lxc exec "$container" -- sudo -iu maintainer \
-	env COOK_THROWAWAY_MACHINE=yes /opt/tests -test.v "$@"
+	env "${before[@]}" COOK_THROWAWAY_MACHINE=yes /opt/tests -test.v "$@"

@@ -137,6 +137,26 @@ func TestUpdateAndBack(t *testing.T) {
 	contains(t, u.shift("builds"), "Nothing is left to do.")
 	u.wantVersion("0.1.0")
 
+	// Whatever else is in the server's state folder stays as it is, there and back.
+	others := map[string]string{"notify.json": `{"to":"a phone"}`, "messages/1.json": `{"text":"waits"}`}
+	for name, text := range others {
+		path := filepath.Join(u.serverState(), name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	othersStay := func() {
+		t.Helper()
+		for name, want := range others {
+			if got, err := os.ReadFile(filepath.Join(u.serverState(), name)); err != nil || string(got) != want {
+				t.Errorf("%s has %q (%v), want %q", name, got, err, want)
+			}
+		}
+	}
+
 	out := u.mustNotUpdate("n")
 	inOrder(t, out, "What is new from version 0.1.0 to 0.10.0:", "Version 0.10.0\n", "feat: all of 0.10.0", "Version 0.2.0\n", "feat: all of 0.2.0",
 		"These settings are new for the job files:\n  - job.toml: locked\n", "Nothing in it needs root.",
@@ -146,6 +166,7 @@ func TestUpdateAndBack(t *testing.T) {
 	inOrder(t, u.mustUpdate(), "Version 0.10.0 tests the job unit", "out of reach", "cook is version 0.10.0 now.",
 		"The schedule of the job build-issues is on.", "cook update --undo")
 	u.wantVersion("0.10.0")
+	othersStay()
 	if ran := u.asRoot(); ran != "" {
 		t.Errorf("these ran as root:\n%s", ran)
 	}
@@ -185,6 +206,7 @@ func TestUpdateAndBack(t *testing.T) {
 	inOrder(t, out, "goes back from version 0.10.0 of cook to version 0.1.0", "These settings don't exist in that version:\n  - job.toml: locked\n",
 		"Version 0.1.0 tests the job unit", "cook is version 0.1.0 now.", "The schedule of the job build-issues is on.")
 	u.wantVersion("0.1.0")
+	othersStay()
 	contains(t, u.must("status", "13"), "It opened a pull request")
 	contains(t, u.status(0), "Last start: 2026-12-27 12:00. It ended", "Version 0.10.0 of cook is waiting.")
 	contains(t, u.must("status", "12"), "It opened a pull request")

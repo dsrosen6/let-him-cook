@@ -161,6 +161,10 @@ func (g *fakeGitHub) asApp(r *http.Request) int {
 func (g *fakeGitHub) signedIn(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		login := r.Header.Get("Authorization")
+		if _, password, _ := r.BasicAuth(); g.person != nil && (password == personsToken || login == "Bearer "+personsToken) {
+			g.person.ServeHTTP(w, r)
+			return
+		}
 		g.mu.Lock()
 		var accepted bool
 		status := http.StatusUnauthorized

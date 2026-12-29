@@ -58,8 +58,9 @@ type fakeGitHub struct {
 	saved     []string       // the labels that were saved, unchanged
 	noLabels  []string       // labels that the repo doesn't have
 	issuesOff bool
-	opened    int    // issues that cook opened
-	beforeGit func() // called once, before the next request of git, if it is set
+	opened    int          // issues that cook opened
+	beforeGit func()       // called once, before the next request of git, if it is set
+	person    http.Handler // answers the maintainer's own token, if it is set, see letIn
 	releases  []published
 }
 
@@ -117,6 +118,9 @@ func gitHubAt(url string) github.Server {
 
 // receive runs for each push, also for one that is then refused.
 const receive = `#!/bin/sh
+if [ "$COOK_PERSON" = yes ]; then
+	exit 0
+fi
 none=0000000000000000000000000000000000000000
 changed=
 while read -r old new ref; do
@@ -161,19 +165,9 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 	if err := os.WriteFile(filepath.Join(repo, "hooks/pre-receive"), []byte(receive), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	mux := http.NewServeMux()
 	mux.Handle("/owner/repo.git/", g.losing(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		(&cgi.Handler{
-			Path: git, Args: []string{"http-backend"},
-			// A setting of this machine could keep the hook from running.
-			Env: []string{"GIT_PROJECT_ROOT=" + dir, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
-				fmt.Sprint("COOK_WORKFLOWS=", g.permits(r, "workflows"))},
-		}).ServeHTTP(w, r)
+		g.serveGit(w, r, fmt.Sprint("COOK_WORKFLOWS=", g.permits(r, "workflows")))
 	})))
 	mux.HandleFunc("POST /api/graphql", g.queryIssue)
 	mux.HandleFunc("GET /api/repos/owner/repo/collaborators/{account}/permission", g.getPermission)
@@ -208,6 +202,20 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 		}
 	})
 	return g
+}
+
+// serveGit answers git, and gives the hook above a variable.
+func (g *fakeGitHub) serveGit(w http.ResponseWriter, r *http.Request, variable string) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		panic(err)
+	}
+	(&cgi.Handler{
+		Path: git, Args: []string{"http-backend"},
+		// A setting of this machine could keep the hook from running.
+		Env: []string{"GIT_PROJECT_ROOT=" + filepath.Dir(filepath.Dir(g.repo)), "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_CONFIG_NOSYSTEM=1", variable},
+	}).ServeHTTP(w, r)
 }
 
 // git runs git in a folder, away from this machine's settings.

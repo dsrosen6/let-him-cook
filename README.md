@@ -307,6 +307,8 @@ A job that gets another name, or that is removed while the repo has others, lose
 | `make test` | The everyday tests. They need no root, no GitHub App and no Claude usage. |
 | `make systemd-test` | Installs the real job unit and real timers in an LXD container, attacks the unit and has stand-in sessions in it, then deletes the container. It copies your Claude Code there without a login, and never touches your own systemd. |
 | `make prompt-test` | A trial of the prompts with real sessions, which spend Claude usage. It asks before it starts. |
+| `make scratch-test` | The tests in `on_github_test.go` on the real GitHub, in a private scratch repo that they empty |
+| `make release` | Runs `make scratch-test` on the newest commit of `main`, and pushes its version tag only if it passes |
 | `make vet` | `go vet` and `shellcheck` |
 
 The systemd tests need the internet. Docker's firewall rules can keep LXD containers on the same machine offline. These two commands let them through until a reboot:
@@ -316,7 +318,7 @@ sudo iptables -I DOCKER-USER -i lxdbr0 -j ACCEPT
 sudo iptables -I DOCKER-USER -o lxdbr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 ```
 
-CI runs all of them on every push. Four machines share the everyday tests of the root package, which take the longest: `scripts/test-part.sh 1/4` runs what the first of them does. The systemd tests run on GitHub's own Ubuntu 26.04 machine. It also runs them once a week with the newest Claude Code, because an update of it can break something when nothing was pushed.
+CI runs the everyday tests, the systemd tests and `make vet` on every push. Four machines share the everyday tests of the root package, which take the longest: `scripts/test-part.sh 1/4` runs what the first of them does. The systemd tests run on GitHub's own Ubuntu 26.04 machine. It also runs them once a week with the newest Claude Code, because an update of it can break something when nothing was pushed.
 
 Run `make prompt-test` when the wording of a prompt in `prompt/` or the default model setting changes, and only then. It needs a server on which `cook install` has run, and Go outside your home folder, because the job unit can't see in there. A builder builds an issue of a made-up repo, and a reviewer then reads another change to it, with planted faults. The builder fixes what it finds, and a second reviewer reads the fix. It keeps each session's message, answer and change in a new folder under `~/.local/state/let-him-cook/prompt-tests/`, where `report.md` lists the planted faults and what the reviewers found. It doesn't say whether that is good enough: a person or an agent reads it and decides. CI never runs it. The made-up repo and its default models are in `prompttest/`.
 
@@ -326,8 +328,38 @@ The stand-ins are the test program itself. Under the race detector they are a se
 
 A setting in the job unit comes with an attack in `jobunit/attacks.go` that fails without it, and a line in `TestSystemdRunInAWeakenedUnit` that shows so.
 
-The plugin is the folder `plugin`, and the version in its manifest is also the version of `cook`. Pushing the tag `v` plus that version runs every test, publishes the downloads and then moves the `release` branch, which holds the plugin with their checksums. `scripts/release.sh build` and then `scripts/release.sh dry-run` show the result without publishing.
-
 The tests of `cook update` publish stand-in releases on the fake GitHub: the test program with a version, other job units or a setting that it doesn't know written after its end (`release_program_test.go`). One version of `cook` has another one take the steps of an update, as [ADR 0007](docs/adr/0007-each-version-says-what-it-needs.md) says, so those steps have to stay. A new optional setting is read with `has` in `job/job.go`, so that `cook update` can name it.
 
 The vocabulary is in [GLOSSARY.md](GLOSSARY.md) and the decisions are in [docs/adr](docs/adr).
+
+### Releasing
+
+The plugin is the folder `plugin`, and the version in its manifest is also the version of `cook`. To release, raise that version on `main` and run `make release` on the newest commit of `main`:
+
+1. It says whether the prompts or the default models of the prompt test changed since the last release, whether the weekly runs with the newest Claude Code are on, and how GitHub's checks of the commit ended. If those failed, it stops. When the prompts changed, it asks whether somebody read a prompt test of them, so that `make prompt-test` can come first.
+2. It runs `make scratch-test`. A test that fails or is skipped, or a file that changes meanwhile, ends it without a tag.
+3. It pushes the tag `v` plus the version. GitHub Actions then runs every other test, publishes the downloads if all pass, and moves the `release` branch, which holds the plugin with their checksums.
+
+It names what it doesn't test on your server, before and after. Those are the everyday tests, the systemd tests, the downloads and the comparison with earlier releases, which all run on GitHub once the tag is there.
+
+From the second release on, the workflow also runs `scripts/earlier-releases.sh`. It has this version read the job files in `job/testdata/saved` and `.claude/let-him-cook` as each earlier release had them, and runs the tests named `TestSystemdUpdateFromARelease…`, which find the downloads of the release before in the folder `$COOK_RELEASE_BEFORE`. If one of them doesn't run and pass, nothing is published. To run them in the container, set that variable for `scripts/systemd-tests.sh`. Before the second release it says that there is nothing to compare with.
+
+`scripts/release.sh build` and then `scripts/release.sh dry-run` show the result without publishing.
+
+#### The scratch repo
+
+The tests in `on_github_test.go` run on the fake GitHub with the everyday tests, and on the real one with `make scratch-test`. They expect the same from both, so one that fails only there shows where the fake one is wrong. All other tests need what only a fake can do, such as another person, a fault or another time.
+
+They close every issue and pull request in the scratch repo, delete its branches and overwrite `main`, before and after each test. They refuse a repo that is public or doesn't have the topic `let-him-cook-scratch`. To make one:
+
+1. Create a private repo with a README, so that it has the branch `main`, and add the topic `let-him-cook-scratch`.
+2. Install the GitHub App that `cook` has on this server on it.
+3. Open an issue with the title `Attached image`, and drop a PNG or another image into its text. GitHub's API can't attach one, so this issue stays.
+4. Create a fine-grained token for only this repo, with read and write access to Contents, Issues, Pull requests and Workflows. The tests use it as the person who opens issues and comments.
+5. Put both into `~/.config/let-him-cook/scratch.json`, and run `chmod 600` on it:
+
+```json
+{"repo": "you/scratch", "token": "github_pat_…"}
+```
+
+Nothing of this belongs in the settings of this repo on GitHub.

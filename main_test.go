@@ -21,8 +21,10 @@ import (
 	"time"
 
 	"github.com/dsrosen6/let-him-cook/cmd"
+	"github.com/dsrosen6/let-him-cook/github"
 	"github.com/dsrosen6/let-him-cook/jobunit"
 	"github.com/dsrosen6/let-him-cook/prompttest"
+	"github.com/dsrosen6/let-him-cook/run"
 	"golang.org/x/sys/unix"
 )
 
@@ -37,8 +39,12 @@ func TestMain(m *testing.M) {
 		jobunit.Inside = func(run string) string { return filepath.Join(jobunit.Handover(), run) }
 		outside = cmd.Outside{GitHub: gitHubAt(os.Getenv("STANDIN_GITHUB")), Clock: setClock{filepath.Join(dir, "clock")}}
 	}
+	// On the scratch repo, GitHub and the time are the real ones.
+	if os.Getenv("STANDIN_GITHUB") == github.Public.Git {
+		outside = cmd.Outside{GitHub: github.Public, Clock: run.SystemClock{}}
+	}
 	// With the real job units, only GitHub and the clock are made up.
-	if hub := os.Getenv("STANDIN_GITHUB"); hub != "" && os.Getenv("STANDIN_SERVER") == "" {
+	if hub := os.Getenv("STANDIN_GITHUB"); hub != "" && hub != github.Public.Git && os.Getenv("STANDIN_SERVER") == "" {
 		outside = cmd.Outside{GitHub: gitHubAt(hub), Clock: setClock{os.Getenv("STANDIN_CLOCK")}}
 	}
 	var this release

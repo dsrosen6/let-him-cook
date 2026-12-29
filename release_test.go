@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -15,6 +16,19 @@ import (
 // with the file "draft" in it until it is published.
 func init() {
 	standIns["gh"] = func(args []string) int {
+		// What scripts/tag-release.sh and scripts/earlier-releases.sh ask for, by the command
+		// and as gh prints it.
+		switch args[0] + " " + args[1] {
+		case "release list":
+			fmt.Print(os.Getenv("STANDIN_RELEASES"))
+			return 0
+		case "run list":
+			fmt.Println(cmp.Or(os.Getenv("STANDIN_CI"), "success"))
+			return 0
+		case "api repos/{owner}/{repo}/actions/workflows/ci.yml":
+			fmt.Println(cmp.Or(os.Getenv("STANDIN_WEEKLY"), "active"))
+			return 0
+		}
 		release := os.Getenv("STANDIN_GITHUB")
 		draft := filepath.Join(release, "draft")
 		_, noDraft := os.Stat(draft)
