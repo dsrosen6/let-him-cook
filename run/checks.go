@@ -49,6 +49,7 @@ type failure struct {
 	how     string // such as "ended with exit code 1"
 	output  string // the end of it
 	whole   bool   // the output is all of it
+	rest    string // says where more of it is
 }
 
 // end returns the last bytes of the output.
@@ -61,7 +62,10 @@ func (f failure) String() string {
 	if f.output == "" {
 		return text + ", and it printed nothing"
 	}
-	return text + "; the end of what it printed:\n" + f.end(shownEnd)
+	if f.whole && len(f.output) <= shownEnd {
+		return text + "; what it printed:\n" + f.output
+	}
+	return text + "; only the end of what it printed is below. " + f.rest + "\n" + f.end(shownEnd)
 }
 
 // base returns a BrokenError with the cause when the commands fail twice on the base
@@ -134,16 +138,16 @@ func (c checks) on(ctx context.Context, what, commit string, commands []string) 
 	defer cancel()
 	for _, command := range commands {
 		var out tail
-		fmt.Fprintf(c.runner.kept, "$ %s\n", command)
+		name := c.runner.kept.check(command)
 		exit, err := space.Check(limited, []string{"sh", "-c", command}, io.MultiWriter(&out, c.runner.kept))
 		switch {
 		case err == nil && exit == 0:
 		case err == nil:
-			return out.failure(command, fmt.Sprintf("ended with exit code %d", exit)), nil
+			return out.failure(command, fmt.Sprintf("ended with exit code %d", exit), c.runner.kept.rest(name)), nil
 		case ctx.Err() != nil:
 			return nil, fmt.Errorf("the checks were interrupted: %w", err)
 		case context.Cause(limited) == tooLong:
-			return out.failure(command, tooLong.Error()), nil
+			return out.failure(command, tooLong.Error(), c.runner.kept.rest(name)), nil
 		default:
 			return nil, fmt.Errorf("running the check %q: %w", job.Printable(command), err)
 		}
@@ -259,8 +263,8 @@ func (t *tail) trim() {
 
 // failure returns the failure of the command that wrote this. Its text is safe in a
 // terminal.
-func (t *tail) failure(command, how string) *failure {
+func (t *tail) failure(command, how, rest string) *failure {
 	t.trim()
 	text := job.Printable(strings.ToValidUTF8(string(bytes.TrimSpace(t.end)), "?"))
-	return &failure{command, how, text, !t.cut}
+	return &failure{command, how, text, !t.cut, rest}
 }

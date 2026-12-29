@@ -242,6 +242,7 @@ type keeping struct {
 	Record
 	log, progress *os.File
 	left          int // of maxLog
+	checks        int // that started
 	// handed says that the issue or pull request was handed over, or that it was tried.
 	handed bool
 	// In a follow-up, head is where the branch ended when the run read it, and ids are
@@ -289,6 +290,26 @@ func (k *keeping) Write(p []byte) (int, error) {
 		}
 	}
 	return len(p), nil
+}
+
+// check notes in the full log that a check starts, under a name that no other one has,
+// because the same command can run many times. A log that is full gets the name too.
+func (k *keeping) check(command string) (name string) {
+	k.checks++
+	name = fmt.Sprintf("check %d of %s", k.checks, k.Run)
+	fmt.Fprintf(k.log, "=== %s ===\n$ %s\n", name, command)
+	return name
+}
+
+// rest says where all is that the check with this name printed, which was the last.
+func (k *keeping) rest(name string) string {
+	switch {
+	case k.Number == 0:
+		return "The rest wasn't kept, because the checks were only tried again, without a run"
+	case k.left <= 0:
+		return fmt.Sprintf("The log of the run is full, so not all of it was kept. To see what was, run cook logs %d and look for: %s", k.Number, name)
+	}
+	return fmt.Sprintf("To see all of it, run cook logs %d and look for: %s", k.Number, name)
 }
 
 // step says what the run does next, also in its record.
