@@ -288,6 +288,8 @@ func (r Runner) handBack(ctx context.Context, number int, edit Edit, labels job.
 	if err := r.Tracker.RemoveLabel(ctx, number, labels.Ready); err != nil {
 		return err
 	}
+	r.tellEdited(ctx, number, edit)
+	defer r.sendMessages(ctx)
 	ctx = context.WithoutCancel(ctx)
 	return errors.Join(
 		r.Tracker.AddLabel(ctx, number, labels.Waiting),

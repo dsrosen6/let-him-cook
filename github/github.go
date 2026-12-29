@@ -63,6 +63,11 @@ func (s Server) Repo(name string, check *limit.Check, appFile string, now func()
 
 var client = &http.Client{Timeout: time.Minute}
 
+// Address is the page of an issue. GitHub leads on from there to a pull request.
+func (r Repo) Address(number int) string {
+	return fmt.Sprintf("%s/%s/issues/%d", r.server.Git, r.name, number)
+}
+
 // OpenPullRequest opens a pull request, which isn't a draft.
 func (r Repo) OpenPullRequest(ctx context.Context, p run.PullRequest) (run.Opened, error) {
 	send := struct {

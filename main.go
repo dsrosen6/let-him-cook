@@ -12,6 +12,7 @@ import (
 
 	"github.com/dsrosen6/let-him-cook/cmd"
 	"github.com/dsrosen6/let-him-cook/github"
+	"github.com/dsrosen6/let-him-cook/notify"
 	"github.com/dsrosen6/let-him-cook/run"
 )
 
@@ -21,7 +22,7 @@ import (
 var manifest []byte
 
 // outside is a variable only because the everyday tests have stand-ins for it.
-var outside = cmd.Outside{GitHub: github.Public, Clock: run.SystemClock{}}
+var outside = cmd.Outside{GitHub: github.Public, Clock: run.SystemClock{}, Ntfy: notify.Public}
 
 func main() {
 	os.Exit(cook())

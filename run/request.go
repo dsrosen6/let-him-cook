@@ -81,6 +81,8 @@ type request struct {
 	images     []image
 	files      map[string][]byte // the images by name
 	pull       *followed         // in a follow-up
+	// titleCounts is that of a run, see keeping.
+	titleCounts bool
 }
 
 // part is one issue of a request.
@@ -114,12 +116,18 @@ func (r Runner) read(ctx context.Context, number int, pull *followed) (request, 
 	if err != nil {
 		return request{}, fmt.Errorf("reading issue %d: %w", number, err)
 	}
+	titleCounts := pull != nil && !pull.textLeftOut
+	if pull == nil {
+		// Only a message to a person depends on it, so a run doesn't fail over it.
+		counts, err := tracker.counts(ctx, issue.Body)
+		titleCounts = counts && err == nil
+	}
 	if pull != nil {
 		if err := issue.asOf(ctx, tracker, pull.Pull); err != nil {
 			return request{}, err
 		}
 	}
-	made := request{issue: issue, files: map[string][]byte{}, pull: pull}
+	made := request{issue: issue, files: map[string][]byte{}, pull: pull, titleCounts: titleCounts}
 	if pull == nil {
 		if made.rejected, err = r.rejections(ctx, tracker, number); err != nil {
 			return request{}, err

@@ -163,8 +163,7 @@ var claudeFormat = regexp.MustCompile(`^sk-ant-oat[A-Za-z0-9_-]+$`)
 // Claude is the token with which every session on the server signs in.
 func Claude(home string, now time.Time, check func(ctx context.Context, text string) error) Token {
 	const day = time.DateOnly
-	// Claude Code doesn't tell when a token ends.
-	endPath := filepath.Join(job.ServerFolder(home), "claude-token-end")
+	endPath := jobunit.TokenEndPath(home)
 	return Token{
 		Name:    "the Claude token",
 		Command: "cook token claude",

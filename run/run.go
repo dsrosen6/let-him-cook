@@ -15,6 +15,7 @@ import (
 	"github.com/dsrosen6/let-him-cook/job"
 	"github.com/dsrosen6/let-him-cook/jobunit"
 	"github.com/dsrosen6/let-him-cook/limit"
+	"github.com/dsrosen6/let-him-cook/notify"
 	"github.com/dsrosen6/let-him-cook/prompt"
 	"github.com/dsrosen6/let-him-cook/workspace"
 )
@@ -23,6 +24,8 @@ import (
 // methods change anything there, and each of them returns a limit.Refusal in place
 // of sending what breaks a hard limit.
 type Tracker interface {
+	// Address is the page of an issue.
+	Address(number int) string
 	// Issue returns an issue with text from anyone, or ErrNoAccess.
 	Issue(ctx context.Context, ref Ref) (Issue, error)
 	// CanWrite says whether an account has write access to the repo.
@@ -211,6 +214,8 @@ type Runner struct {
 	// Lacks is what keeps every run from starting, such as that there is no Claude Code.
 	// A shift returns it, once a rehearsal has said what is wrong.
 	Lacks error
+	// Ntfy is the address of the ntfy server.
+	Ntfy string
 
 	kept *keeping // of the run that is going
 }
@@ -319,6 +324,7 @@ func (r Runner) attempt(ctx context.Context, repo job.Repo, theJob job.Job, fold
 	if err != nil {
 		return workspace.Work{}, err
 	}
+	r.kept.titleCounts = request.titleCounts
 	does, title := "Building", request.issue.Title
 	if request.pull != nil {
 		does, title = "Continuing", request.pull.Title
@@ -564,6 +570,10 @@ func (r Runner) publish(ctx context.Context, repo job.Repo, theJob job.Job, f fi
 	fmt.Fprintf(r.Out, "Opened %s\n", job.Printable(opened.Address))
 	r.kept.Link, r.kept.Reviewed = opened.Address, f.Reviewed
 	r.save()
+	r.tell(ctx, runEvent(r.kept.Run), notify.Message{
+		Headline: fmt.Sprintf("Pull request %d of %s is open", opened.Number, r.Repo),
+		Text:     r.title(f.Summary.Answer, f.Space), Link: opened.Address,
+	})
 	if err := errors.Join(
 		os.WriteFile(filepath.Join(runFolder(r.Home, r.Repo, r.kept.Run), published), nil, 0o600),
 		r.Tracker.AddLabel(ctx, opened.Number, repo.Labels.Waiting),

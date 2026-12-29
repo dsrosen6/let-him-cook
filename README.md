@@ -17,7 +17,7 @@ Its only way to the internet is a proxy in `cook`, which lets HTTPS through to t
 | The Client ID and private key of a GitHub App | A link that `cook install` prints opens GitHub's page for a new App with everything filled in | GitHub has to accept the key. Then the App has to be installed on the repo with the permissions below. | Only the runner |
 | The Claude token | `claude setup-token` | Claude Code asks the smallest model for one word | Each session, from systemd. The checks that the runner starts don't get it. |
 
-`cook app` and `cook token claude` replace one later. The Claude token lasts a year, and Claude Code doesn't say when one ends, so `cook` counts from the day that you enter it and shows that date. A session can read the Claude token and could send it to any host that you grant.
+`cook app` and `cook token claude` replace one later. The Claude token lasts a year, and Claude Code doesn't say when one ends, so `cook` counts from the day that you enter it and shows that date. From 14 days before it, `cook status` says so, and there is [a message](#hearing-that-something-needs-you). A session can read the Claude token and could send it to any host that you grant.
 
 Everything that the runner does on GitHub comes from the App's bot, such as `let-him-cook-you[bot]`: branches, pull requests, comments, labels and issues. You create the App once and install it on each repo that has a job. It needs no webhook, and these permissions for the repo:
 
@@ -126,7 +126,7 @@ A job is broken when it can't work until a person fixes something other than an 
 
 - The issue says what kind of thing happened and the smallest fix, and names the job, a label or the base branch. Output, paths, hosts and accounts stay on the server, in the journal.
 - Each start time tries again what failed. Until that works, no session starts and no issue changes its labels. The runner then comments on its issue, closes it, and goes on with the shift. If a person closes it while the job is still broken, the next start opens it again.
-- No issue opens while the job is paused, when the approved copy can't be read, or when GitHub Issues is off. A GitHub App that can't write issues can't report itself either: its key is refused, it isn't installed on the repo or is suspended, or it lacks that permission. All of these are only in the journal.
+- No issue opens while the job is paused, when the approved copy can't be read, or when GitHub Issues is off. A GitHub App that can't write issues can't report itself either: its key is refused, it isn't installed on the repo or is suspended, or it lacks that permission. All of these are in the journal and `cook status`, and all but a paused job are in [a message](#hearing-that-something-needs-you), if you chose to get them.
 - A run by hand reports nothing, because `cook run` says it in the terminal.
 
 Work that passed its checks and reviews isn't built twice. The server keeps it until all of it is on GitHub, also through a reboot or a lost network. When GitHub refuses the push, such as because of a rule of the repo, or can't be reached:
@@ -255,19 +255,52 @@ Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake 
 `cook status`, run in a clone, says what the job is doing, when it starts next, and why it isn't doing more. It starts no session and changes nothing about the job or on GitHub.
 
 - **State:** whether the job is working, rehearsing, idle, paused or broken, why the last start ended, how the last rehearsal ended, and the next start
-- **What needs you:** each problem with the smallest fix, as a command when there is one. Examples are a broken job, job files in the last commit that differ from the approved copy, finished work that waits to be pushed, a list that ended before every number had its turn, and a removal that stopped partway.
+- **What needs you:** each problem with the smallest fix, as a command when there is one. Examples are a broken job, job files in the last commit that differ from the approved copy, finished work that waits to be pushed, a list that ended before every number had its turn, a Claude token that ends within 14 days, a message that couldn't be sent, and a removal that stopped partway.
 - **Steps that the job skips:** those that the repo's docs ask for and the newest finished work went without
 - **Usage:** the last figures with their age, and which start times they hold back
 - **From GitHub:** what waits on a person, what is next, and why each other ready issue isn't picked
 
 When GitHub can't be reached or the approved copy is damaged, it shows the rest and says what it couldn't read. It exits with 0 whenever it could show the job, also when that is broken.
 
+## Hearing that something needs you
+
+`cook notify` asks how you want to hear it, saves that on the server for every repo there, and sends a test message. Without a choice, nothing is sent.
+
+| Command | How messages reach you |
+|---|---|
+| `cook notify none` | Not at all. `cook status` shows what needs you. |
+| `cook notify github` | Through GitHub's own emails. `cook` sends nothing, and says how to set them up. |
+| `cook notify ntfy` | As a push message through [ntfy.sh](https://ntfy.sh), with a random topic that it prints for the app. Whoever knows the topic can read the messages, and so can the operator of ntfy.sh. |
+| `cook notify command '…'` | Through a command of your own, which gets the message as text on its input |
+
+There is one message when:
+
+- a pull request opens, or a follow-up finishes
+- an issue or pull request gets a question or is given up on, or an issue is handed back because an outsider edited it
+- the job breaks, and when it works again. There is none while it is paused, and none about a rehearsal.
+- the Claude token ends within 14 days. The key of the GitHub App doesn't end, and the runner renews what it makes with it.
+- work has been ready for three days, and usage limits or stop times have kept all of it from starting. The next such message comes only after some work has started.
+
+A message has the repo, the number, the title and a link. The title of an issue is left out when somebody without write access may have written it.
+
+GitHub's emails need "All Activity" in each repo's "Watch" menu, so they come for everything else there too. They can't tell you about the end of the Claude token or about work that is held back, and not that the job is broken while the App or GitHub Issues doesn't work.
+
+This command posts to a webhook of Slack, with `jq` and `curl` installed:
+
+```sh
+cook notify command 'jq -Rs "{text: .}" | curl -fsS --json @- https://hooks.slack.com/services/…'
+```
+
+Your command runs with `sh`, as your account, for two minutes at most. It gets `PATH` as it is when you choose, and a few variables such as `HOME`. `cook` never hands it the Claude token, or the App's key or tokens. Like every program that you run, it could still read the files that your account can.
+
+A message that can't be sent stops nothing. `cook status` shows it for a week. When it certainly reached nobody, such as without a network, the next start or run sends it again. When it may have arrived, such as when your command failed, it isn't sent again. So no event is sent twice, also after a reboot.
+
 ## Removing it
 
 | Command | What it removes |
 |---|---|
 | `cook apply`, in a clone, once a commit has deleted the job's folder | The job: its timers, approved copy, logs, records and the runner's own clone. The jobs of other repos and what they share stay. |
-| `cook uninstall`, anywhere | Everything: each job, the units, the root rule, the job account, the App's key, the Claude token, the cache and the program. It needs no plugin and no complete installation, so it also clears one that stopped halfway, and it can be run again after an error. |
+| `cook uninstall`, anywhere | Everything: each job, the units, the root rule, the job account, the App's key, the Claude token, the choice of `cook notify`, the cache and the program. It needs no plugin and no complete installation, so it also clears one that stopped halfway, and it can be run again after an error. |
 
 Both ask before they change anything:
 
@@ -302,7 +335,7 @@ CI runs all of them on every push. Four machines share the everyday tests of the
 
 Run `make prompt-test` when the wording of a prompt in `prompt/` or the default model setting changes, and only then. It needs a server on which `cook install` has run, and Go outside your home folder, because the job unit can't see in there. A builder builds an issue of a made-up repo, and a reviewer then reads another change to it, with planted faults. The builder fixes what it finds, and a second reviewer reads the fix. It keeps each session's message, answer and change in a new folder under `~/.local/state/let-him-cook/prompt-tests/`, where `report.md` lists the planted faults and what the reviewers found. It doesn't say whether that is good enough: a person or an agent reads it and decides. CI never runs it. The made-up repo and its default models are in `prompttest/`.
 
-Most tests run `cook` as a person would, with stand-ins for what is outside it: a fake `claude` (`claude_test.go`), a fake GitHub with a local git repo and an App of its own (`github_test.go`, `app_github_test.go`), a plain process for the job unit, an imitation of your own systemd that never starts anything by itself (`shift_test.go`), and a clock that the test sets. The fake GitHub fails any test in which it receives a merge, an approval, a force-push, a push to the base branch, a request for a token that is good for more than the runner needs, or a request that it doesn't know.
+Most tests run `cook` as a person would, with stand-ins for what is outside it: a fake `claude` (`claude_test.go`), a fake GitHub with a local git repo and an App of its own (`github_test.go`, `app_github_test.go`), a fake ntfy (`notify_test.go`), a plain process for the job unit, an imitation of your own systemd that never starts anything by itself (`shift_test.go`), and a clock that the test sets. The fake GitHub fails any test in which it receives a merge, an approval, a force-push, a push to the base branch, a request for a token that is good for more than the runner needs, or a request that it doesn't know.
 
 The stand-ins are the test program itself. Under the race detector they are a second build of it without that, because each start then takes a quarter of the time, and a run starts dozens. `cook` and the tests keep the race detector. When a test has ended, nothing that it started may still run (`leftover_test.go`). Whatever stays fails the test, unless the test killed a runner, whose job unit goes on as it would with systemd.
 
