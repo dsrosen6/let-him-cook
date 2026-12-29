@@ -34,6 +34,10 @@ func newRealRunnable(t *testing.T, claude string, env map[string]string) runnabl
 	if err := os.RemoveAll(filepath.Join(home(t), ".local/state/let-him-cook/repos/owner/repo")); err != nil {
 		t.Fatal(err)
 	}
+	// The figures of another test would hold back the shifts of this one.
+	if err := os.Remove(filepath.Join(home(t), ".local/state/let-him-cook/usage.json")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
 	c.mustApply()
 	c.putApp()
 	if err := os.WriteFile(jobunit.TokenPath(), []byte(madeUpToken+"\n"), 0o600); err != nil {
