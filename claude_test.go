@@ -164,6 +164,9 @@ func fakeClaude(args []string) int {
 		fakeClaudeGit("commit", "-q", "--no-edit")
 	}
 	switch does {
+	case "merges alone": // where the server has no answer for it
+		merge()
+		answer(built)
 	case "merges":
 		merge()
 		answer(readServer("answer"))

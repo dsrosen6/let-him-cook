@@ -432,6 +432,11 @@ var (
 // ownSettings keeps the maintainer's settings away from git.
 var ownSettings = []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
 
+// inClone keeps hooks away from git in the runner's clone. It also has git tidy up there
+// before it ends, because otherwise a fetch leaves a process behind that still changes
+// the clone when the run, or the shift, is over.
+var inClone = []string{"-c", "core.hooksPath=/dev/null", "-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false"}
+
 // Git runs git in the runner's clone, without the maintainer's own settings and
 // hooks, and returns what it printed.
 func Git(ctx context.Context, clone string, args ...string) (string, error) {
@@ -441,12 +446,12 @@ func Git(ctx context.Context, clone string, args ...string) (string, error) {
 // GitWith is Git with more in its environment, and with a file that git and what it
 // starts have open as number 3, if there is one.
 func GitWith(ctx context.Context, clone string, env []string, file *os.File, args ...string) (string, error) {
-	return git{dir: clone, env: slices.Concat(ownSettings, env), file: file}.run(ctx, append([]string{"-c", "core.hooksPath=/dev/null"}, args...)...)
+	return git{dir: clone, env: slices.Concat(ownSettings, env), file: file}.run(ctx, slices.Concat(inClone, args)...)
 }
 
 // GitStream is Git with an input, and with an output of any length.
 func GitStream(ctx context.Context, clone string, in io.Reader, out io.Writer, args ...string) error {
-	return git{dir: clone, env: ownSettings, in: in}.stream(ctx, out, append([]string{"-c", "core.hooksPath=/dev/null"}, args...)...)
+	return git{dir: clone, env: ownSettings, in: in}.stream(ctx, out, slices.Concat(inClone, args)...)
 }
 
 // InitClone makes the runner's clone, empty, unless it is there.

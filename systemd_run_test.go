@@ -108,7 +108,8 @@ func TestSystemdRun(t *testing.T) {
 
 // The merge starts in the unit too, where the session finds it.
 func TestSystemdRunResolvesAConflict(t *testing.T) {
-	r := newRealRunnable(t, "merges", nil)
+	r := newRealRunnable(t, "merges alone", nil)
+	r.hub.addIssue(12, "Export the list", "As CSV, please.")
 	const head = "let-him-cook/12-20261227T110000Z"
 	r.hub.git(r.hub.repo, "branch", head, "main")
 	r.hub.pushAs("maintainer", head, theirs, "built\n")
