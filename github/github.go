@@ -230,18 +230,28 @@ func (r Repo) Push(ctx context.Context, p limit.Push) error {
 			return fmt.Errorf("the branch %s changed or is gone", p.Branch)
 		}
 	}
-	withWorkflows := workflows == limit.Changed
-	if workflows == limit.FromBase {
-		// GitHub may take it without the permission, because it has those files already.
-		in, err := r.kept(ctx, true)
-		if err != nil {
-			return err
-		}
-		withWorkflows = in.lacks == nil
+	push := func(withWorkflows bool) error {
+		_, err := r.git(ctx, p.Clone, withWorkflows, "push", "--quiet", r.remote(), p.Commit+":refs/heads/"+p.Branch)
+		return err
 	}
-	_, err = r.git(ctx, p.Clone, withWorkflows, "push", "--quiet", r.remote(), p.Commit+":refs/heads/"+p.Branch)
-	if err != nil && workflows == limit.FromBase && strings.Contains(err.Error(), "without `workflows` permission") {
-		return errors.Join(limit.NeedsWorkflows(p.Base), err)
+	err = push(workflows == limit.Changed)
+	if err != nil && workflows != limit.Changed && strings.Contains(err.Error(), "without `workflows` permission") {
+		// GitHub also says that when the files are only those of the base branch, or older
+		// ones of it. The check above found no change of the job's, so the permission
+		// lets nothing through that a person didn't put there.
+		in, keptErr := r.kept(ctx, true)
+		switch {
+		case keptErr != nil:
+			return errors.Join(keptErr, err)
+		case in.lacks == nil:
+			err = push(true)
+		case workflows == limit.FromBase:
+			return errors.Join(limit.NeedsWorkflows(p.Base), err)
+		default:
+			return run.BrokenError{Cause: run.PushRefused, Names: []string{run.Workflows}, Err: fmt.Errorf(
+				"GitHub refuses the push, although the work changes no CI workflow file. That happens when one changed on %s since the work began. "+
+					"Give the GitHub App write access to Workflows and accept that for %s, and the next start pushes the work: %w", p.Base, r.name, err)}
+		}
 	}
 	if err != nil && refusesPush(err.Error()) {
 		return run.BrokenError{Cause: run.PushRefused, Err: fmt.Errorf("GitHub refuses the push: %w", err)}

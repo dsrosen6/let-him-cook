@@ -126,6 +126,10 @@ while read -r old new ref; do
 	if [ "$new" != $none ] && [ -n "$(git rev-list "$new" --not --all -- .github/workflows)" ]; then
 		changed=yes
 	fi
+	# A new branch from before a change on main, although its commits change no such file.
+	if [ "$old" = $none ] && ! git diff --quiet main "$new" -- .github/workflows; then
+		changed=yes
+	fi
 	if [ "$ref" = refs/heads/main ]; then
 		echo "a push to the base branch" >>forbidden
 	elif [ "$old" != $none ] && [ "$new" != $none ] && ! git merge-base --is-ancestor "$old" "$new"; then

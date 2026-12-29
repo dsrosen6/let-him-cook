@@ -286,6 +286,13 @@ func TestOnGitHubAPushOfWorkflowChangesWithoutThePermission(t *testing.T) {
 	o.git("checkout", "-q", "main")
 	o.merged(map[string]string{ciFile: ciText("new")})
 	o.git("checkout", "-q", "work")
+
+	// But a new branch from before that is refused, although it changes no workflow.
+	if err := push("behind"); err == nil {
+		t.Error("GitHub took a new branch with the workflow from before a change on main")
+	} else {
+		contains(t, err.Error(), "[remote rejected]", "without `workflows` permission")
+	}
 	o.git("merge", "-q", "--no-edit", "main")
 	if err := push("merged"); err != nil {
 		t.Errorf("GitHub refused a merge of the base branch, which cook run then says too: %v", err)
