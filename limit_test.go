@@ -93,14 +93,16 @@ func TestRunNeedsATokenToLookFor(t *testing.T) {
 	}
 }
 
-// A run doesn't merge the base branch yet, so these histories go to GitHub without
-// one.
+// These histories go to GitHub without a run. In those that say what they merge, the
+// branch is there already, as in a follow-up.
 func TestPushComparesWithTheBaseBranch(t *testing.T) {
 	t.Parallel()
 	const (
-		ci    = ".github/workflows/ci.yml"
-		own   = ".claude/let-him-cook/repo.toml"
-		ciNo  = "changes CI workflow files, which this job may not do: " + ci
+		ci   = ".github/workflows/ci.yml"
+		own  = ".claude/let-him-cook/repo.toml"
+		ciNo = "changes CI workflow files, which this job may not do: " + ci
+		// Not the job's change, but the fake GitHub has these files together on no branch.
+		ask   = "GitHub doesn't take that from the App without the permission Workflows"
 		ownNo = "changes the job's own files, which a job may never do: " + own
 	)
 	tests := []struct {
@@ -108,6 +110,22 @@ func TestPushComparesWithTheBaseBranch(t *testing.T) {
 		lift         []string
 		want         string // empty when the push is fine
 	}{
+		{"resolved: a merge of the base branch", "put README new; base; onto; git merge -q -m x main", nil, ""},
+		{"resolved: work after a merge", "put README new; base; onto; git merge -q -m x main; put README newer", nil, ""},
+		{"resolved: a merge that keeps the old workflow", "put README new; base; onto; git merge -q --no-commit main; git checkout -q HEAD -- " + ci + "; git commit -q -m x", nil, ciNo},
+		{"resolved: a merge that keeps the old own files", "put README new; base; onto; git merge -q --no-commit main; git checkout -q HEAD -- " + own + "; git commit -q -m x", nil, ownNo},
+		{"resolved: a merge that slips in a change", "put README new; base; onto; git merge -q --no-commit main; echo slipped >" + ci + "; git add .; git commit -q -m x", nil, ciNo},
+		{"resolved: a merge that slips in a lifted change", "put README new; base; onto; git merge -q --no-commit main; echo slipped >" + ci + "; git add .; git commit -q -m x", []string{job.CIWorkflows}, ""},
+		{"resolved: a merge that takes a new workflow away", "put README new; base; onto; git merge -q --no-commit main; git rm -q -f .github/workflows/new.yml; git commit -q -m x", nil, "may not do: .github/workflows/new.yml"},
+		{"resolved: a workflow that goes back after the merge", "put README new; base; onto; git merge -q -m x main; put " + ci + " old", nil, ciNo},
+		{"resolved: an undone change after the merge", "put README new; base; onto; git merge -q -m x main; put " + ci + " new; git revert --no-edit HEAD", nil, ciNo},
+		{"resolved: beside a workflow of the maintainer's", "put .github/workflows/release.yml new; base; onto; git merge -q -m x main", nil, ask},
+		{"resolved: with the maintainer's change to the same workflow", "put " + ci + " 'old\n\n\n\n\nmore'; base; onto; git merge -q -m x main || { git checkout -q --theirs " + ci + "; git add .; git commit -q -m x; }", nil, ""},
+		{"resolved: a workflow where git puts both sides together", "long; onto; git merge -q -m x main", nil, ask},
+		{"resolved: a workflow where git could put both sides together", "long; onto; git merge -q --no-commit main; echo slipped >>" + ci + "; git add .; git commit -q -m x", nil, ciNo},
+		{"resolved: a conflict in a workflow that is left in it", "put " + ci + " mine; base; onto; git merge -q -m x main || { git add .; git commit -q -m x; }", nil, ciNo},
+		{"resolved: a conflict in a workflow that keeps the branch's", "put " + ci + " mine; base; onto; git merge -q -m x main || { git checkout -q --ours " + ci + "; git add .; git commit -q -m x; }", nil, ciNo},
+		{"resolved: the token in the merge", "put README new; base; onto; git merge -q --no-commit main; echo " + madeUpToken + " >README; git add .; git commit -q -m x", nil, "the Claude token is in what was about to be published"},
 		{"other files", "put README new", nil, ""},
 		{"files with a similar name", "put .github/workflows.md new; put .claude/let-him-cook.md new", nil, ""},
 		{"a changed workflow", "put " + ci + " new", nil, ciNo},
@@ -127,7 +145,10 @@ func TestPushComparesWithTheBaseBranch(t *testing.T) {
 		{"the token in the name of an author", "git commit -q --allow-empty -m x --author '" + madeUpToken + " <a@example.com>'", nil, "the Claude token is in what was about to be published"},
 	}
 	const helpers = `put() { mkdir -p "$(dirname "$1")"; echo "$2" >"$1"; git add "$1"; git commit -q -m "change $1"; }
-base() { git checkout -q main; put ` + ci + ` newer; put ` + own + ` newer; git checkout -q work; git -C "$hub" fetch -q "$PWD" main:main; }
+base() { git checkout -q main; put ` + ci + ` newer; put .github/workflows/new.yml new; put ` + own + ` newer; git checkout -q work; git -C "$hub" fetch -q "$PWD" main:main; }
+long() { git checkout -q main; seq 20 >lines; put ` + ci + ` "$(cat lines)"; git checkout -q work; git merge -q main; put ` + ci + ` "$(sed s/^3$/mine/ lines)"
+	git checkout -q main; put ` + ci + ` "$(sed s/^17$/theirs/ lines)"; git checkout -q work; git -C "$hub" fetch -q "$PWD" main:main; }
+onto() { git -C "$hub" fetch -q "$PWD" work:new; git branch from; }
 `
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -169,6 +190,16 @@ base() { git checkout -q main; put ` + ci + ` newer; put ` + own + ` newer; git 
 				t.Fatal(err)
 			}
 			p := limit.Push{Clone: dir, Commit: hub.git(dir, "rev-parse", "work"), Branch: "new", Base: "main", Lift: tt.lift}
+			if strings.HasPrefix(tt.name, "resolved: ") {
+				p.From, p.Merged = hub.git(dir, "rev-parse", "from"), hub.git(dir, "rev-parse", "main")
+				err := repo.Push(t.Context(), p)
+				if tip := hub.tip("new"); tt.want == "" && (err != nil || tip != p.Commit) {
+					t.Errorf("the push of %s ended with: %v, and the branch ends at %s", p.Commit, err, tip)
+				} else if tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want) || tip != p.From) {
+					t.Errorf("the push ended with: %v, want %q", err, tt.want)
+				}
+				return
+			}
 			err = repo.Push(t.Context(), p)
 			// GitHub has the branch only when the push was fine.
 			branches := hub.branches()

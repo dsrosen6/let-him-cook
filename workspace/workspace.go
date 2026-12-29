@@ -48,6 +48,9 @@ type Workspace struct {
 	// Also is one more commit that Make puts into the copy, if it is set. It need not
 	// be in the history of the start.
 	Also string
+	// Merge is a commit of another branch that StartMerge merges into the start, if it is
+	// set. Its history isn't the run's work.
+	Merge string
 	// Hosts are the internet hosts granted to the run's sessions and checks.
 	Hosts []string
 	// Env is set for the run's sessions and checks.
@@ -72,13 +75,13 @@ type Work struct {
 
 // Make creates the workspace at the start commit.
 func (w Workspace) Make(ctx context.Context) error {
-	refs := []string{w.ref("start")}
-	if _, err := w.git(ctx, "update-ref", w.ref("start"), w.Start); err != nil {
-		return err
-	}
-	if w.Also != "" {
-		refs = append(refs, w.ref("also"))
-		if _, err := w.git(ctx, "update-ref", w.ref("also"), w.Also); err != nil {
+	var refs []string
+	for _, put := range []struct{ name, commit string }{{"start", w.Start}, {"also", w.Also}, {"merge", w.Merge}} {
+		if put.commit == "" {
+			continue
+		}
+		refs = append(refs, w.ref(put.name))
+		if _, err := w.git(ctx, "update-ref", w.ref(put.name), put.commit); err != nil {
 			return err
 		}
 	}
@@ -95,6 +98,12 @@ func (w Workspace) Make(ctx context.Context) error {
 		return copyFile(filepath.Join(folder, startBundle), bundle)
 	}
 	return w.cook(ctx, handIn, nil, "make", w.Start)
+}
+
+// StartMerge starts to merge the commit in Merge, which is of the branch, and leaves the
+// rest to a session: nothing is committed, also when there is no conflict.
+func (w Workspace) StartMerge(ctx context.Context, branch string) error {
+	return w.cook(ctx, nil, nil, "merge", w.Merge, branch)
 }
 
 // Session carries out command in the workspace, with the restrictions of a
@@ -191,7 +200,11 @@ func (w Workspace) fetch(ctx context.Context) (Work, error) {
 	}
 	defer os.Remove(file.Name()) // fails once the file has its real name
 	defer file.Close()
-	if err := w.cook(ctx, nil, file, "pack", w.Start); err != nil {
+	pack := []string{"pack", w.Start}
+	if w.Merge != "" {
+		pack = append(pack, w.Merge)
+	}
+	if err := w.cook(ctx, nil, file, pack...); err != nil {
 		return Work{}, err
 	}
 
@@ -459,11 +472,29 @@ func (w Workspace) git(ctx context.Context, args ...string) (string, error) {
 // FollowsStart says whether a commit descends from the one that the run started
 // from. That of a session that rewrote history doesn't.
 func (w Workspace) FollowsStart(ctx context.Context, commit string) (bool, error) {
-	_, err := w.git(ctx, "merge-base", "--is-ancestor", w.Start, commit)
-	if failed, ok := errors.AsType[*exec.ExitError](err); ok && failed.ExitCode() == 1 {
+	return w.contains(ctx, commit, w.Start)
+}
+
+// Merged says whether a commit has the one in Merge in its history, so that the merge is
+// finished.
+func (w Workspace) Merged(ctx context.Context, commit string) (bool, error) {
+	return w.contains(ctx, commit, w.Merge)
+}
+
+func (w Workspace) contains(ctx context.Context, commit, earlier string) (bool, error) {
+	_, err := w.git(ctx, "merge-base", "--is-ancestor", earlier, commit)
+	if exitCode(err) == 1 {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// exitCode returns that of a git that failed, or 0 for any other error and for none.
+func exitCode(err error) int {
+	if failed, ok := errors.AsType[*exec.ExitError](err); ok {
+		return failed.ExitCode()
+	}
+	return 0
 }
 
 // readHeader returns the commits that a bundle names. It refuses any name but the

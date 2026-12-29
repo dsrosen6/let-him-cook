@@ -28,6 +28,13 @@ const (
 		"These changes were in the workspace and in no commit when the session ended.\n"
 )
 
+// ownName is for what this program itself does with git. WriteAs has it replaced in what
+// is published.
+var ownName = []string{
+	"GIT_AUTHOR_NAME=let-him-cook", "GIT_AUTHOR_EMAIL=let-him-cook@localhost",
+	"GIT_COMMITTER_NAME=let-him-cook", "GIT_COMMITTER_EMAIL=let-him-cook@localhost",
+}
+
 // Make creates the workspace at the commit, from the bundle that the runner put
 // beside this program.
 func Make(ctx context.Context, commit string) (err error) {
@@ -56,6 +63,24 @@ func Make(ctx context.Context, commit string) (err error) {
 	return nil
 }
 
+// Merge starts to merge a commit that the workspace has, and commits nothing. A session
+// finds the branch that the commit is of where it would be after a git fetch.
+func Merge(ctx context.Context, commit, branch string) error {
+	repo := git{dir: repoFolder, env: ownName}
+	from := "refs/remotes/origin/" + branch
+	if _, err := repo.run(ctx, "update-ref", from, commit); err != nil {
+		return err
+	}
+	_, err := repo.run(ctx, "merge", "--quiet", "--no-ff", "--no-commit", "-m", fmt.Sprintf("Merge branch '%s'", branch), from)
+	if err != nil && exitCode(err) != 1 { // which says that there are conflicts
+		return err
+	}
+	if _, headErr := repo.run(ctx, "rev-parse", "--verify", "MERGE_HEAD"); headErr != nil {
+		return errors.Join(err, headErr)
+	}
+	return nil
+}
+
 // Reset puts the workspace back to a commit that it has.
 func Reset(ctx context.Context, commit string) error {
 	repo := git{dir: repoFolder}
@@ -66,10 +91,10 @@ func Reset(ctx context.Context, commit string) error {
 	return err
 }
 
-// Pack writes a bundle with what the workspace has and the commit start doesn't:
-// the commits up to HEAD, and a separate commit with the changes that are in no
-// commit. It writes nothing when there is neither.
-func Pack(ctx context.Context, start string, out io.Writer) error {
+// Pack writes a bundle with what the workspace has and the runner doesn't, which has the
+// commits in known: the commits up to HEAD, and a separate commit with the changes that
+// are in no commit. It writes nothing when there is neither.
+func Pack(ctx context.Context, out io.Writer, known ...string) error {
 	repo, err := filepath.Abs(repoFolder)
 	if err != nil {
 		return err
@@ -99,14 +124,12 @@ func Pack(ctx context.Context, start string, out io.Writer) error {
 	if err := os.WriteFile(filepath.Join(clean, "objects/info/alternates"), []byte(objects+"\n"), 0o600); err != nil {
 		return err
 	}
-	pack := git{dir: repo, env: []string{
+	pack := git{dir: repo, env: append([]string{
 		"GIT_DIR=" + clean, "GIT_WORK_TREE=" + repo, "GIT_NO_REPLACE_OBJECTS=1",
-		"GIT_AUTHOR_NAME=let-him-cook", "GIT_AUTHOR_EMAIL=let-him-cook@localhost",
-		"GIT_COMMITTER_NAME=let-him-cook", "GIT_COMMITTER_EMAIL=let-him-cook@localhost",
-	}}
+	}, ownName...)}
 
 	var refs []string
-	added, err := pack.run(ctx, "rev-list", "--count", head, "^"+start)
+	added, err := pack.run(ctx, append([]string{"rev-list", "--count", head, "--not"}, known...)...)
 	if err != nil {
 		return err
 	}
@@ -129,8 +152,7 @@ func Pack(ctx context.Context, start string, out io.Writer) error {
 	if len(refs) == 0 {
 		return nil
 	}
-	args := append([]string{"bundle", "create", "--quiet", "--version=2", "-"}, refs...)
-	return pack.stream(ctx, out, append(args, "^"+start)...)
+	return pack.stream(ctx, out, slices.Concat([]string{"bundle", "create", "--quiet", "--version=2", "-"}, refs, []string{"--not"}, known)...)
 }
 
 // commitTheRest returns a commit on top of head with the changes that are in no

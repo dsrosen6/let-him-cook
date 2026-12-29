@@ -106,6 +106,22 @@ func TestSystemdRun(t *testing.T) {
 	}
 }
 
+// The merge starts in the unit too, where the session finds it.
+func TestSystemdRunResolvesAConflict(t *testing.T) {
+	r := newRealRunnable(t, "merges", nil)
+	const head = "let-him-cook/12-20261227T110000Z"
+	r.hub.git(r.hub.repo, "branch", head, "main")
+	r.hub.pushAs("maintainer", head, theirs, "built\n")
+	r.hub.setPulls(fakePull{Number: 100, Title: "Add an export", Body: "Closes #12\n\n<!-- let-him-cook: issue 12 -->\n", Head: head, Base: "main",
+		Address: r.hub.url + "/owner/repo/pull/100"})
+	before, id := r.hub.tip(head), r.conflict()
+	r.mustRun("", "100")
+	r.lastComment("replied to", id)
+	if got := r.hub.git(r.hub.repo, "show", "--no-patch", "--format=%P %s", head); got != before+" "+r.hub.tip("main")+" Merge branch 'main'" {
+		t.Errorf("the branch ends with %s", got)
+	}
+}
+
 func TestSystemdRunsAtOnceAllFinish(t *testing.T) {
 	r := newRealRunnable(t, "builds", nil)
 	r.runAtOnce("", 12, 13)

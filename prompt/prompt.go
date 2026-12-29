@@ -26,6 +26,12 @@ var (
 	build string
 	//go:embed follow-up.md
 	followUp string
+	//go:embed conflict.md
+	conflict string
+	//go:embed also-conflict.md
+	alsoConflict string
+	//go:embed merge.md
+	merge string
 	//go:embed builder.schema.json
 	builderForm string
 	//go:embed checks-failed.md
@@ -40,6 +46,8 @@ var (
 	review string
 	//go:embed review-again.md
 	reviewAgain string
+	//go:embed review-merge.md
+	reviewMerge string
 	//go:embed reviewer.schema.json
 	reviewerForm string
 )
@@ -91,12 +99,39 @@ func Build(number int, base, mark string) string {
 	return fill(build, "N", strconv.Itoa(number), "BASE", base, "MARK", mark)
 }
 
-// FollowUp returns the start of the message for a run that continues a pull request,
-// which was built for the issue. The base is the commit where its branch left the base
-// branch. The comments, the pull request and the issue follow, between tags whose names
-// end in the mark.
-func FollowUp(pull, issue int, base, mark string) string {
-	return fill(followUp, "PR", strconv.Itoa(pull), "N", strconv.Itoa(issue), "BASE", base, "MARK", mark)
+// PullTask is what a run that continues a pull request is about.
+type PullTask struct {
+	Pull, Issue int
+	Base        string   // the commit where its branch left the base branch
+	Branch      string   // the base branch
+	Conflicts   []string // files with a conflict in the merge that the runner started
+	Mark        string   // the end of each tag's name
+}
+
+// FollowUp returns the start of the message for a run that answers comments on a pull
+// request, which was built for the issue. The comments, the pull request and the issue
+// follow, between tags whose names end in the mark.
+func FollowUp(t PullTask) string {
+	also := ""
+	if len(t.Conflicts) > 0 {
+		also = fill(alsoConflict, "BASE", t.Branch, "MERGE", t.merge()) + "\n"
+	}
+	return fill(followUp, "PR", strconv.Itoa(t.Pull), "N", strconv.Itoa(t.Issue), "BASE", t.Base, "ALSO", also, "MARK", t.Mark)
+}
+
+// Conflict returns the start of the message for a run that only resolves a conflict of a
+// pull request with the base branch. The same follows as after FollowUp.
+func Conflict(t PullTask) string {
+	return fill(conflict, "PR", strconv.Itoa(t.Pull), "N", strconv.Itoa(t.Issue), "BASE", t.Branch, "MERGE", t.merge(), "MARK", t.Mark)
+}
+
+// merge says how to finish the merge that the runner started.
+func (t PullTask) merge() string {
+	var files strings.Builder
+	for _, file := range t.Conflicts {
+		fmt.Fprintf(&files, "- %s\n", Code(job.Printable(file)))
+	}
+	return fill(merge, "FILES", strings.TrimSuffix(files.String(), "\n"), "BASE", t.Branch)
 }
 
 // ReviewTask is what a review is about.
@@ -108,6 +143,8 @@ type ReviewTask struct {
 	// Seen is the commit up to which an earlier reviewer read the change, and Earlier
 	// holds the findings that are still open. Seen is empty for the first review.
 	Seen, Earlier string
+	// Merge is the commit that merged the base branch, which is Branch, since then.
+	Merge, Branch string
 	Mark          string // the end of each tag's name
 }
 
@@ -115,7 +152,12 @@ type ReviewTask struct {
 func Review(t ReviewTask) string {
 	again := ""
 	if t.Seen != "" {
-		again = fill(reviewAgain, "SEEN", t.Seen, "EARLIER", cmp.Or(t.Earlier, "None is open."), "MARK", t.Mark) + "\n"
+		text := reviewAgain
+		if t.Merge != "" {
+			text = reviewMerge
+		}
+		again = fill(text, "SEEN", t.Seen, "MERGE", t.Merge, "BASE", t.Branch,
+			"EARLIER", cmp.Or(t.Earlier, "None is open."), "MARK", t.Mark) + "\n"
 	}
 	return fill(review, "WHAT", t.What, "BASE", t.Base, "AGAIN", again, "REQUEST", t.Request, "ANSWER", t.Answer, "MARK", t.Mark)
 }

@@ -337,8 +337,18 @@ func (r Repo) app() (App, error) {
 	return app, nil
 }
 
-// signIn returns a token that is good for a while, and makes one if there is none.
+// signIn returns a token that is good for a while, and an error when the App lacks a
+// permission.
 func (r Repo) signIn(ctx context.Context, workflows bool) (signIn, error) {
+	in, err := r.kept(ctx, workflows)
+	if err == nil && in.lacks != nil && !r.reports {
+		return signIn{}, in.lacks
+	}
+	return in, err
+}
+
+// kept returns a token that is good for a while, and makes one if there is none.
+func (r Repo) kept(ctx context.Context, workflows bool) (signIn, error) {
 	s := r.signIns
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -352,9 +362,6 @@ func (r Repo) signIn(ctx context.Context, workflows bool) (signIn, error) {
 			return signIn{}, fmt.Errorf("signing in to GitHub: %w", err)
 		}
 		s.have[workflows] = in
-	}
-	if in.lacks != nil && !r.reports {
-		return signIn{}, in.lacks
 	}
 	return in, nil
 }

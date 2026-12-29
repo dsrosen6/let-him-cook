@@ -38,10 +38,14 @@ type finished struct {
 	Sent bool `json:"sent"`
 
 	// The rest is for a follow-up. From is where the branch ended before it, and IDs are
-	// the comments and reviews that it answers.
+	// the comments, the reviews and the conflict that it is about.
 	From   string   `json:"from"`
 	IDs    []string `json:"ids"`
 	Pushed bool     `json:"pushed"`
+	// Conflict says that it was also about a conflict with the base branch, and Merged is
+	// the commit of that one that the work merges.
+	Conflict bool   `json:"conflict"`
+	Merged   string `json:"merged"`
 	// Text is what the pull request was about to get, and Rewritten says that it did.
 	Text      string `json:"text"`
 	Rewritten bool   `json:"rewritten"`
@@ -97,6 +101,9 @@ func (r Runner) publishFinished(ctx context.Context, reviews *reviews, b built, 
 	}
 	if pull != nil {
 		f.Branch, f.From, f.IDs = pull.Branch, space.Start, r.kept.ids
+		if f.Conflict = space.Merge != ""; b.work.Commit != "" {
+			f.Merged = space.Merge
+		}
 		f.Whole = !b.dropped && (b.work.Commit != "" || b.work.Unfinished == "")
 	} else {
 		f.Issue = reviews.request.issue.words()

@@ -68,7 +68,7 @@ func newStandInCmd() *cobra.Command {
 func newWorkspaceCmd() *cobra.Command {
 	parent := &cobra.Command{
 		Use:    "workspace",
-		Short:  "Make, reset, pack or clean the workspace, inside the job unit",
+		Short:  "Make, merge into, reset, pack or clean the workspace, inside the job unit",
 		Hidden: true,
 		Args:   cobra.NoArgs,
 	}
@@ -82,6 +82,14 @@ func newWorkspaceCmd() *cobra.Command {
 			},
 		},
 		&cobra.Command{
+			Use:   "merge COMMIT BRANCH",
+			Short: "Start to merge a commit of a branch, for a session to finish",
+			Args:  cobra.ExactArgs(2),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				return workspace.Merge(cmd.Context(), args[0], args[1])
+			},
+		},
+		&cobra.Command{
 			Use:   "reset COMMIT",
 			Short: "Put the workspace back to a commit that it has",
 			Args:  cobra.ExactArgs(1),
@@ -90,11 +98,11 @@ func newWorkspaceCmd() *cobra.Command {
 			},
 		},
 		&cobra.Command{
-			Use:   "pack COMMIT",
-			Short: "Print a git bundle with what the workspace has since a commit",
-			Args:  cobra.ExactArgs(1),
+			Use:   "pack COMMIT...",
+			Short: "Print a git bundle with what the workspace has and these commits don't",
+			Args:  cobra.MinimumNArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				return workspace.Pack(cmd.Context(), args[0], cmd.OutOrStdout())
+				return workspace.Pack(cmd.Context(), cmd.OutOrStdout(), args...)
 			},
 		},
 		&cobra.Command{

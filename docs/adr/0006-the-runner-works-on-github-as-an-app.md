@@ -4,7 +4,7 @@ Everything the runner does on GitHub comes from the bot of a GitHub App: branche
 
 The runner now recognises its own texts by their author, so whatever comes from the maintainer's account is the maintainer's. Hidden tags stay only where they say something that the author doesn't: which issue a pull request was built for, which comments a reply answers, that a comment is a question, the last number of a decision, and which job an issue reports.
 
-The App's private key never leaves the runner's process and one file of the maintainer's account. The runner makes tokens with it that end after an hour, for one repo and only with the permissions that the runner uses. It keeps them in memory, renews them before they end, and hands git one through a file descriptor. One for changing CI workflow files is made only for a push that does so.
+The App's private key never leaves the runner's process and one file of the maintainer's account. The runner makes tokens with it that end after an hour, for one repo and only with the permissions that the runner uses. It keeps them in memory, renews them before they end, and hands git one through a file descriptor. One for changing CI workflow files is made only for a push that does so, by the job or by merging the base branch.
 
 ## Considered options
 
