@@ -133,11 +133,15 @@ func (r Runner) standIn(ctx context.Context, s Session) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if string(passed) == version {
+	if string(passed) == version && !r.kept.rehearses {
 		return nil
 	}
 
-	r.step("Claude Code %s is new here. A stand-in session, which spends no usage, tries it first.", job.Printable(version))
+	if r.kept.rehearses {
+		r.step("A stand-in session, which spends no usage, tries Claude Code %s.", job.Printable(version))
+	} else {
+		r.step("Claude Code %s is new here. A stand-in session, which spends no usage, tries it first.", job.Printable(version))
+	}
 	space := s.Workspace
 	s.Workspace.Merge = "" // it has nothing to finish
 	s.StandIn, s.USD = true, standInUSD
@@ -155,7 +159,7 @@ func (r Runner) standIn(ctx context.Context, s Session) error {
 		// issue.
 		err = fmt.Errorf("cook doesn't work with Claude Code %s, so no real session was started and the issue stays as it is: "+
 			"in a stand-in session, %v", job.Printable(version), err)
-		if len(passed) > 0 {
+		if len(passed) > 0 && string(passed) != version {
 			err = fmt.Errorf("%w\nTo go back to the last version that worked, run: claude install %s", err, job.Printable(string(passed)))
 		}
 		return BrokenError{Cause: ClaudeCode, Err: err}

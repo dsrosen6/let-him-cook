@@ -75,11 +75,25 @@ Each `[[schedule]]` entry in `job.toml` is a timer in `~/.config/systemd/user`. 
 
 | Command, in a clone | What it does |
 |---|---|
+| `cook rehearse` | Shows that a start time could start work, and what it would pick, without starting any |
 | `cook pause` | Starts no more scheduled runs, also after a reboot. The scheduled run that is going finishes. |
 | `cook pause --now` | Ends that run too. Its issue or pull request stays as it was, without a comment, and a new run takes it once the schedule is on again. |
 | `cook resume` | Turns scheduled runs on and shows the next start. As long as no run in the repo has opened a pull request that was reviewed, it says so and asks first. Missed starts aren't made up for. |
 
 Neither kind of pause touches a run that was started by hand. `cook pause` names those that are going, and `cook stop 12` ends one. `cook run 12` works while the job is paused.
+
+`cook rehearse` has systemd start the job the way a timer does, and the terminal follows it. It works while the job is paused, and while a shift is going it says so and starts nothing. It checks:
+
+- Claude Code, the Claude token, and the GitHub App with its permissions
+- the repo with its labels and base branch, a push that is only a dry run of a new branch, and write access to issues, by saving a label unchanged
+- the job unit, with the same attacks as `cook install`
+- a stand-in session, which spends no usage, and one very short real session that reads the usage. Being over a usage limit is no failure, but a reading that can't be made is.
+- `checks` on the base branch. A pass on the same commit from before counts, and `full_checks` aren't run.
+
+What fails is shown with its cause and its fix, and the checks that don't depend on it still go on. Write access to pull requests shows only in a trial run, such as `cook run 12`, because there is no way to test it without opening one. So does a rule of the repo that refuses a push.
+
+A rehearsal works on no issue or pull request and leaves nothing on GitHub. Ctrl-C or closing the terminal ends it, unlike a run, and it cleans up first. A start time that comes meanwhile waits until it has ended. The server keeps the result of the last one.
+
 
 A start time sets off a shift, which takes one run after another:
 
@@ -244,7 +258,7 @@ Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake 
 
 Both ask before they change anything:
 
-1. If a run or a list is going, they ask whether to wait for its end (`w`) or to end it now (`e`). `w` waits for the whole list. `e` ends the current run, which keeps its work and leaves its issue as it was, and nothing more of the list starts. Both turn the schedule off first, and it stays off until `cook resume` if you then stop. Any other answer changes nothing.
+1. If a run, a list or a rehearsal is going, they ask whether to wait for its end (`w`) or to end it now (`e`). `w` waits for the whole list. `e` ends the current run, which keeps its work and leaves its issue as it was, and nothing more of the list starts. Both turn the schedule off first, and it stays off until `cook resume` if you then stop. Any other answer changes nothing.
 2. They list unfinished work, finished work that waits to be pushed, and what runs left out of their pull requests, such as changes that were never committed. They offer to save it as the branches that `cook unfinished` names. That needs no network, and changes no branch that is there. `cook uninstall` asks for the path of a clone when it isn't run in one of that repo. Answers to comments that wait to be sent have no commits, so no branch can hold them.
 3. They say what goes and what stays, and name the work that would be lost. `cook uninstall` also shows each command that needs root. Then `cook apply` wants a code typed back, and `cook uninstall` a yes.
 

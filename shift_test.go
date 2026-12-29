@@ -65,6 +65,14 @@ func userSystemctl(args []string) int {
 			continue
 		case args[0] == "stop" && strings.HasPrefix(unit, "let-him-cook-start-") && strings.HasSuffix(unit, "-*.service"):
 			continue // elapse waits for these
+		case args[0] == "is-active" && strings.HasPrefix(unit, "let-him-cook-start-"):
+			fmt.Println("inactive") // the same
+			return 3
+		case args[0] == "start" && strings.HasPrefix(unit, startUnit):
+			if status := startStart(unit); status != 0 {
+				return status
+			}
+			continue
 		case args[0] == "reset-failed":
 			continue
 		case strings.Contains(unit, "*"): // one for shifts
@@ -111,6 +119,24 @@ func userSystemctl(args []string) int {
 					_ = os.Remove(server("active/" + timer.Name()))
 				}
 			}
+		}
+	}
+	return 0
+}
+
+// startStart carries out the service of the start times, with what comes after the @.
+func startStart(unit string) int {
+	text, err := os.ReadFile(userUnit(startUnit + ".service"))
+	if err != nil {
+		panic(err)
+	}
+	instance := strings.TrimSuffix(strings.TrimPrefix(unit, startUnit), ".service")
+	for _, line := range linesOf(string(text), "ExecStart") {
+		cmd := execStart(strings.ReplaceAll(line, "%i", instance))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			appendTo("shift.log", string(out))
+			fmt.Fprintln(os.Stderr, "Job for", unit, "failed because the control process exited with error code.")
+			return 1
 		}
 	}
 	return 0

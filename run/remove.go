@@ -26,10 +26,12 @@ type Going struct {
 	Lists []list
 	// Shift says that a shift is going, which can be between two runs.
 	Shift bool
+	// Rehearsal says that a rehearsal is going, or about to.
+	Rehearsal bool
 }
 
 // Any says whether anything goes on.
-func (g Going) Any() bool { return g.Shift || len(g.Runs) > 0 || len(g.Lists) > 0 }
+func (g Going) Any() bool { return g.Shift || g.Rehearsal || len(g.Runs) > 0 || len(g.Lists) > 0 }
 
 // Lines describes each thing that goes on.
 func (g Going) Lines() []string {
@@ -51,7 +53,9 @@ func (g Going) Lines() []string {
 		}
 		lines = append(lines, fmt.Sprintf("%s of cook run, in which %s", l, waits))
 	}
-	if g.Shift && !slices.ContainsFunc(g.Runs, func(r Record) bool { return r.Scheduled }) {
+	if g.Rehearsal {
+		lines = append(lines, "a rehearsal, which starts no run")
+	} else if g.Shift && !slices.ContainsFunc(g.Runs, func(r Record) bool { return r.Scheduled }) {
 		lines = append(lines, "the shift of the schedule, which is between two runs")
 	}
 	return lines
@@ -71,6 +75,9 @@ func GoingOn(ctx context.Context, home, repo string) (g Going, err error) {
 		if has, hasErr := schedule.Has(home, repo); has || hasErr != nil {
 			return Going{}, errors.Join(err, hasErr)
 		}
+	}
+	if g.Rehearsal, err = rehearsalIsGoing(home, repo); err != nil {
+		return Going{}, fmt.Errorf("looking for a rehearsal: %w", err)
 	}
 	if g.Lists, err = goingLists(ctx, home, repo); err != nil {
 		return Going{}, fmt.Errorf("looking for lists: %w", err)
@@ -138,6 +145,11 @@ func AwaitEnd(ctx context.Context, home, repo string, now bool, out io.Writer) e
 		g, err := GoingOn(ctx, home, repo)
 		if err != nil || !g.Any() {
 			return err
+		}
+		if now && g.Rehearsal && g.Shift { // it was about to start before
+			if err := schedule.EndShift(ctx, repo); err != nil {
+				return fmt.Errorf("ending the rehearsal: %w", err)
+			}
 		}
 		if now {
 			// Before the runs, because a list starts its next one when one ends.
@@ -261,7 +273,7 @@ func OnGitHub(home, repo string) (inProgress, reports []int, err error) {
 // gone. The records, the logs and the work belong to the repo. It returns the issues that
 // report such a job as broken.
 func ForgetOthers(home, repo string, jobs []job.Job) (reports []int, err error) {
-	for _, path := range []string{notePath(home, repo, "*"), troublePath(home, repo, "*")} {
+	for _, path := range []string{notePath(home, repo, "*"), troublePath(home, repo, "*"), rehearsalPath(home, repo, "*")} {
 		// The lock files too, which can be there alone.
 		files, err := filepath.Glob(path + "*")
 		if err != nil {

@@ -286,6 +286,8 @@ type keeping struct {
 	pushed bool
 	// leftover says that a workspace of the run couldn't be deleted.
 	leftover bool
+	// rehearses says that this is a rehearsal, which tries also what worked before.
+	rehearses bool
 }
 
 // keep opens the logs of a run that newRun made.
@@ -337,7 +339,7 @@ func (k *keeping) check(command string) (name string) {
 func (k *keeping) rest(name string) string {
 	switch {
 	case k.Number == 0:
-		return "The rest wasn't kept, because the checks were only tried again, without a run"
+		return "The rest wasn't kept, because this was no run, so it has no log"
 	case k.left <= 0:
 		return fmt.Sprintf("The log of the run is full, so not all of it was kept. To see what was, run cook logs %d and look for: %s", k.Number, name)
 	}

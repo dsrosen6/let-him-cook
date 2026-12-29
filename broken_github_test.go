@@ -169,3 +169,23 @@ func (g *fakeGitHub) turnIssues(on bool) {
 	defer g.mu.Unlock()
 	g.issuesOff = !on
 }
+
+// label gives a label of the repo, or saves it. A change fails the test.
+func (g *fakeGitHub) label(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	name := r.PathValue("name")
+	if slices.Contains(g.noLabels, name) {
+		respond(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+		return
+	}
+	is := map[string]any{"name": name, "color": "d73a4a", "description": "Of the maintainer", "default": false}
+	if r.Method == http.MethodPatch {
+		var sent map[string]any
+		if err := json.UnmarshalRead(r.Body, &sent); err != nil || !maps.Equal(sent, map[string]any{"color": is["color"]}) {
+			g.forbidden = append(g.forbidden, fmt.Sprintf("a change of the label %s: %v (%v)", name, sent, err))
+		}
+		g.saved = append(g.saved, name)
+	}
+	respond(w, http.StatusOK, is)
+}

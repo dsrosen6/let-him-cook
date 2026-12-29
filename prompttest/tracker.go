@@ -38,6 +38,8 @@ func (t tracker) Fetch(ctx context.Context, clone, branch string) (string, error
 
 func (t tracker) Push(context.Context, limit.Push) error { return nil }
 
+func (t tracker) TryPush(context.Context, string, string, string) error { return nil }
+
 func (t tracker) OpenPullRequest(_ context.Context, p run.PullRequest) (run.Opened, error) {
 	path := filepath.Join(t.folder, "pull-request.md")
 	return run.Opened{Address: path}, os.WriteFile(path, fmt.Appendf(nil, "# %s\n\n%s", p.Title, p.Body), 0o600)
@@ -72,6 +74,8 @@ func (t tracker) DeleteBranch(context.Context, string, string, string) error { r
 func (t tracker) AddLabel(context.Context, int, string) error { return nil }
 
 func (t tracker) RemoveLabel(context.Context, int, string) error { return nil }
+
+func (t tracker) SaveLabel(context.Context, string) error { return nil }
 
 // AddBlocker finds no other issue, because there is only the one.
 func (t tracker) AddBlocker(context.Context, int, int) error { return run.ErrCannotBlock }

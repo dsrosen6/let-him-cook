@@ -72,7 +72,7 @@ func units(program, repo string, j job.Job) (map[string]string, error) {
 	files[shift] = fill(shiftService)
 	files[crash+".service"] = fill(crashService)
 	files[targetOf(name)] = strings.ReplaceAll(fill(target), "{{timers}}", strings.Join(timers, " "))
-	if longest := crash + "shift.service"; len(longest) > jobunit.MaxUnitName {
+	if longest := crash + Rehearsal + ".service"; len(longest) > jobunit.MaxUnitName {
 		return nil, fmt.Errorf("the unit's name %s is longer than systemd allows; use a shorter name for the job", longest)
 	}
 	return files, nil
