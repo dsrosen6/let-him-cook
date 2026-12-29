@@ -177,8 +177,20 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 		fresh bool   // nothing was done for this start yet
 		last  Work   // that this start took
 		over  string // why this start is over, once it is
+		stays bool   // with this program, because the new one can't be started
+		hold  *Hold  // from one look at the note to the next
 	)
+	defer func() { hold.Close() }()
 	for {
+		hold.Close()
+		var err error
+		if hold, err = r.awaitHold(ctx); ctx.Err() != nil {
+			r.endedOutside(jobName, start, over)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		unlock, err := lockNote(path)
 		if err != nil {
 			return err
@@ -187,6 +199,16 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 		if err != nil {
 			unlock()
 			return fmt.Errorf("reading which start time set off this shift: %w", err)
+		}
+		inForce := !start.began.IsZero() && over == ""
+		if program, is := replacement(); is && !stays && (inForce || !now.Taken || now.Rehearsal != "") {
+			err := r.handOn(program, path, now, inForce)
+			signal.Notify(stopped, stopSignal)
+			stays = true
+			if err != nil {
+				unlock()
+				return err
+			}
 		}
 		if now.Rehearsal != "" {
 			unlock()
@@ -232,8 +254,7 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 		var why error
 		last, over, why = r.next(ctx, jobName, start, last)
 		if ctx.Err() != nil {
-			fmt.Fprintln(r.Out, "The shift was ended from outside.")
-			r.noteEnd(jobName, start, "It was ended from outside, such as by cook pause --now or a shutdown.", false)
+			r.endedOutside(jobName, start, "")
 			return nil
 		}
 		if why != nil {
@@ -253,6 +274,31 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 			return err // which has systemd start the crash reporter
 		}
 	}
+}
+
+// endedOutside says so. A start that was over by then has its reason already.
+func (r Runner) endedOutside(jobName string, start note, over string) {
+	fmt.Fprintln(r.Out, "The shift was ended from outside.")
+	if !start.began.IsZero() && over == "" {
+		r.noteEnd(jobName, start, "It was ended from outside, such as by cook pause --now or a shutdown.", false)
+	}
+}
+
+// handOn has the shift go on as the program that cook update put in the place of this
+// one. The caller has the lock of the note, which ends with this program. The start that
+// is in force becomes one that nobody took up yet. It returns only when the new program
+// can't be started, and then everything is as before.
+func (r Runner) handOn(program, path string, now note, inForce bool) error {
+	before := now
+	if inForce && now.Taken {
+		now.Taken = false
+		if err := now.save(path); err != nil {
+			return fmt.Errorf("handing the start time on to the new version: %w", err)
+		}
+	}
+	fmt.Fprintln(r.Out, "cook was updated, so the shift goes on with the new version.")
+	fmt.Fprintf(r.Out, "That can't be started, so it goes on with this one: %v\n", goOnAs(program))
+	return before.save(path)
 }
 
 // What a shift says when it ends for one of these reasons.

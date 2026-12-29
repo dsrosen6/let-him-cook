@@ -169,7 +169,7 @@ func (g *fakeGitHub) signedIn(next http.Handler) http.Handler {
 		var accepted bool
 		status := http.StatusUnauthorized
 		switch path := r.URL.Path; {
-		case strings.HasPrefix(path, "/signed/"):
+		case strings.HasPrefix(path, "/signed/"), strings.Contains(path, "/dsrosen6/let-him-cook/releases"):
 			if accepted = true; login != "" {
 				g.forbidden = append(g.forbidden, "a login at a signed address")
 			}

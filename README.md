@@ -295,6 +295,24 @@ Your command runs with `sh`, as your account, for two minutes at most. It gets `
 
 A message that can't be sent stops nothing. `cook status` shows it for a week. When it certainly reached nobody, such as without a network, the next start or run sends it again. When it may have arrived, such as when your command failed, it isn't sent again. So no event is sent twice, also after a reboot.
 
+## Updating
+
+| Command | What it does |
+|---|---|
+| `cook update`, anywhere | Updates the plugin, shows what is new and which settings were added, and asks. Then it puts the plugin's version of `cook` in place. |
+| `cook update --undo`, anywhere | Goes back to the version from before the last update. Only one is kept, and an undo uses it up. The plugin stays as it is. |
+
+Updating the plugin alone, as Claude Code can do by itself, changes nothing in scheduled work. `cook status` then says that a version is waiting.
+
+1. **The download has to match the checksum in the plugin.** The two come from different places: the release's page and the `release` branch.
+2. **The new version is tried before it takes over.** It has to read every approved copy and pass the test of the job unit. If it can't, nothing changes. `--undo` does the same with the older version, and names the setting in the way when an approved copy has one that the older version doesn't know. What a newer version wrote down about runs, an older one still reads.
+3. **A run that is going keeps its version.** The shift or the list that it belongs to goes on with the new one from its next run. A schedule stays on or off.
+4. **Some versions change a part that needs root,** which is a job unit or the root rule. Then each root command is shown before the question. After a yes, no new run starts, and the update lists the runs and rehearsals that are going and waits for them. Meanwhile `cook run` and `cook rehearse` start nothing. Ctrl-C calls the update off while it waits. If the new parts don't pass the test, the old ones are put back.
+
+It replaces the file that the timers start, so your account has to be able to write in its folder, such as `~/.local/bin`. A `cook` that you built yourself with the version of a release is offered the released one.
+
+If an update was killed halfway, run it again.
+
 ## Removing it
 
 | Command | What it removes |
@@ -343,6 +361,8 @@ The stand-ins are the test program itself. Under the race detector they are a se
 
 A setting in the job unit comes with an attack in `jobunit/attacks.go` that fails without it, and a line in `TestSystemdRunInAWeakenedUnit` that shows so.
 
+The tests of `cook update` publish stand-in releases on the fake GitHub: the test program with a version, other job units or a setting that it doesn't know written after its end (`release_program_test.go`). One version of `cook` has another one take the steps of an update, as [ADR 0007](docs/adr/0007-each-version-says-what-it-needs.md) says, so those steps have to stay. A new optional setting is read with `has` in `job/job.go`, so that `cook update` can name it.
+
 The vocabulary is in [GLOSSARY.md](GLOSSARY.md) and the decisions are in [docs/adr](docs/adr).
 
 ### Releasing
@@ -355,7 +375,7 @@ The plugin is the folder `plugin`, and the version in its manifest is also the v
 
 It names what it doesn't test on your server, before and after. Those are the everyday tests, the systemd tests, the downloads and the comparison with earlier releases, which all run on GitHub once the tag is there.
 
-From the second release on, the workflow also runs `scripts/earlier-releases.sh`. It has this version read the job files in `job/testdata/saved` and `.claude/let-him-cook` as each earlier release had them, and runs the tests named `TestSystemdUpdateFromARelease…`, which find the downloads of the release before in the folder `$COOK_RELEASE_BEFORE`. If there is no such test by then, nothing is published. Before the second release it says that there is nothing to compare with.
+From the second release on, the workflow also runs `scripts/earlier-releases.sh`. It has this version read the job files in `job/testdata/saved` and `.claude/let-him-cook` as each earlier release had them, and runs the tests named `TestSystemdUpdateFromARelease…`, which find the downloads of the release before in the folder `$COOK_RELEASE_BEFORE`. If one of them doesn't run and pass, nothing is published. To run them in the container, set that variable for `scripts/systemd-tests.sh`. Before the second release it says that there is nothing to compare with.
 
 `scripts/release.sh build` and then `scripts/release.sh dry-run` show the result without publishing.
 

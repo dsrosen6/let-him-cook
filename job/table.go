@@ -17,6 +17,8 @@ type table struct {
 	problems *[]string
 	// absent means that the table itself was reported, so what it lacks isn't.
 	absent bool
+	// known gets the name of each setting that is asked for, if it is set.
+	known *[]string
 }
 
 func (t *table) problem(format string, args ...any) {
@@ -25,10 +27,30 @@ func (t *table) problem(format string, args ...any) {
 	}
 }
 
+// has says whether an optional setting is there.
+func (t *table) has(name string) bool {
+	if slices.Contains(Unknown, name) {
+		return false // so done reports it
+	}
+	t.asked(name)
+	_, found := t.values[name]
+	return found
+}
+
+func (t *table) asked(name string) {
+	if t.known == nil {
+		return
+	}
+	if setting := t.file + ": " + name + t.place; !slices.Contains(*t.known, setting) {
+		*t.known = append(*t.known, setting)
+	}
+}
+
 // take returns a required setting. The rule says what is accepted, and the
 // example is a line that could go in the file.
 func (t *table) take[T any](name, rule, example string, accept func(T) bool) T {
 	var none T
+	t.asked(name)
 	raw, found := t.values[name]
 	delete(t.values, name)
 	if !found {
@@ -60,7 +82,7 @@ func (t *table) list(name, rule, example string, accept func(string) bool) []str
 func (t *table) inner(name, place, example string) *table {
 	before := len(*t.problems)
 	values := t.take(name, "a table", example, anything[map[string]any])
-	return &table{t.file, place, values, t.problems, t.absent || len(*t.problems) > before}
+	return &table{t.file, place, values, t.problems, t.absent || len(*t.problems) > before, t.known}
 }
 
 // done reports every setting that nothing took.

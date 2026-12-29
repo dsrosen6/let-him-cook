@@ -111,6 +111,7 @@ func newCarryOutCmd(outside Outside) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			const firstExtraFile = 3
 			claim := run.ClaimHandedIn(firstExtraFile)
+			run.KeepHold(firstExtraFile + 1)
 			r, err := runner(outside, args[0], io.Discard)
 			if err != nil {
 				return err

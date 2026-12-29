@@ -132,6 +132,12 @@ func (r Runner) Rehearse(ctx context.Context) error {
 	if err := schedule.CanRehearse(ctx, r.Home, r.Repo, theJob.Name, r.Out); err != nil {
 		return err
 	}
+	// Only a look. If the gate closes now, the shift waits at it.
+	hold, err := r.holdByHand()
+	if err != nil {
+		return err
+	}
+	hold.Close()
 	awaited, err := lockFile(rehearsalAwaitedPath(r.Home, r.Repo))
 	if errors.Is(err, errClaimed) {
 		return errors.New("a rehearsal is going already, in another terminal, so nothing was started")

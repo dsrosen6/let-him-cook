@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -112,6 +113,14 @@ func TestSystemdRuleAllowsNothingElse(t *testing.T) {
 		sudo(t, text, "install", "-m", "0644", "/dev/stdin", filepath.Join(jobunit.UnitFolder, name))
 	}
 	sudo(t, "", "systemctl", "daemon-reload")
+	made := slices.Clone(others)
+	defer func() { // or a cook update would wait for them
+		sudo(t, "", append([]string{"systemctl", "stop"}, made...)...)
+		for _, name := range made {
+			sudo(t, "", "rm", filepath.Join(jobunit.UnitFolder, name))
+		}
+		sudo(t, "", "systemctl", "daemon-reload")
+	}()
 	others = append(others, folder, "cron.service", "systemd-journald.service")
 
 	verbs := []string{"restart", "try-restart", "reload", "reload-or-restart", "enable", "disable", "mask", "revert",
