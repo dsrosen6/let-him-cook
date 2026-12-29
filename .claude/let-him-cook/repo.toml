@@ -1,0 +1,38 @@
+# The job files with which cook builds issues of its own repo. A change counts once
+# it is on main and `cook apply` has accepted it.
+format = 1
+tracker = "github"
+base = "main"
+
+# What CI runs, apart from the systemd tests, which need root and a machine to throw
+# away. checks run after each change, and full_checks once, after the review.
+#
+# Two everyday tests can't pass in the job unit, so they are left out. CI runs them.
+# - TestInstallFailsWhenTheUnitDoesNotHold has cook attack a plain process and expects
+#   that more privileges and a change to the system are in reach. A process in the unit
+#   can't have either.
+# - TestTheNextStartCleansUpAfterAKilledRun waits until killed processes are gone. The
+#   first process in the unit is cook helper, which never collects them, so they stay
+#   as zombies.
+checks = [
+	'test -z "$(gofmt -l . | tee /dev/stderr)"',
+	"go vet ./...",
+	"go vet -tags systemd ./...",
+	"shellcheck scripts/*.sh",
+	"go test -skip '^(TestInstallFailsWhenTheUnitDoesNotHold|TestTheNextStartCleansUpAfterAKilledRun)$' ./...",
+]
+full_checks = ["go test -race -timeout 20m -skip '^(TestInstallFailsWhenTheUnitDoesNotHold|TestTheNextStartCleansUpAfterAKilledRun)$' ./..."]
+
+# For the modules in go.mod. The proxy redirects to storage.googleapis.com for none of
+# them, and go.sum has their checksums, so neither that host nor sum.golang.org is
+# needed.
+hosts = ["proxy.golang.org"]
+
+# Go isn't on the usual PATH. The race detector also needs a C compiler, which is
+# /usr/bin/gcc.
+env = { PATH = "/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" }
+
+[labels]
+ready = "ready-for-agent"
+in_progress = "in-progress"
+waiting = "needs-maintainer"
