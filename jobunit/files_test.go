@@ -1,6 +1,7 @@
 package jobunit
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -72,6 +73,27 @@ func TestOnlyTheSessionUnitGetsTheToken(t *testing.T) {
 	for _, file := range files {
 		if strings.Contains(file.Text, "{{") {
 			t.Errorf("%s has a gap that wasn't filled:\n%s", file.Name, file.Text)
+		}
+	}
+}
+
+// cook install looks for secrets in these folders, so none may be missing.
+func TestSystemFoldersAreThoseThatTheUnitsMount(t *testing.T) {
+	t.Parallel()
+	for _, file := range UnitFiles(1000)[:2] {
+		var mounted []string
+		for line := range strings.Lines(file.Text) {
+			paths, mounts := strings.CutPrefix(line, "BindReadOnlyPaths=")
+			// The other line has what the runner hands in.
+			if !mounts || strings.HasPrefix(paths, Handover()) {
+				continue
+			}
+			for path := range strings.FieldsSeq(paths) {
+				mounted = append(mounted, strings.TrimPrefix(path, "-"))
+			}
+		}
+		if !slices.Equal(mounted, SystemFolders) {
+			t.Errorf("%s mounts %q, and SystemFolders has %q", file.Name, mounted, SystemFolders)
 		}
 	}
 }

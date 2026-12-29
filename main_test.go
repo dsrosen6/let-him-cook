@@ -36,6 +36,9 @@ func TestMain(m *testing.M) {
 	name := filepath.Base(os.Args[0])
 	if dir := os.Getenv("STANDIN_SERVER"); dir != "" {
 		jobunit.State, jobunit.Cache, jobunit.UnitFolder = filepath.Join(dir, "state"), filepath.Join(dir, "cache"), dir
+		for i, folder := range jobunit.SystemFolders {
+			jobunit.SystemFolders[i] = filepath.Join(dir, folder)
+		}
 		jobunit.Inside = func(run string) string { return filepath.Join(jobunit.Handover(), run) }
 		outside = cmd.Outside{GitHub: gitHubAt(os.Getenv("STANDIN_GITHUB")), Clock: setClock{filepath.Join(dir, "clock")}, Ntfy: os.Getenv("STANDIN_NTFY")}
 	}

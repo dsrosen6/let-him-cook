@@ -444,3 +444,48 @@ func TestSystemdWorkspace(t *testing.T) {
 		})
 	}
 }
+
+// What cook install lists is in reach of a session, and its command closes that off.
+func TestSystemdInstallListsWhatASessionCanRead(t *testing.T) {
+	installed(t)
+	const folder = "/opt/an app"
+	sudo(t, "", "mkdir", "-p", folder+"/closed")
+	defer sudo(t, "", "rm", "-r", folder)
+	open, closed := folder+"/.env", folder+"/closed/.env"
+	for _, path := range []string{open, closed} {
+		sudo(t, "planted-secret\n", "install", "-m", "0644", "/dev/stdin", path)
+	}
+	sudo(t, "", "chmod", "0750", folder+"/closed")
+	read := func(run, path string) string {
+		_, said := inUnit(t, jobunit.Session, run, "cat", path)
+		return said
+	}
+	list := func() map[string]string {
+		out, err := cookInstall(t)
+		if err != nil {
+			t.Fatalf("cook install: %v\n%s", err, out)
+		}
+		return listed(strings.ReplaceAll(out, "\r", ""))
+	}
+
+	if said := read("secret-open", open); said != "planted-secret\n" {
+		t.Errorf("a session couldn't read %s, so listing it means nothing: %s", open, said)
+	}
+	if said := read("secret-closed", closed); !strings.Contains(said, "Permission denied") {
+		t.Errorf("a session got to %s: %s", closed, said)
+	}
+	found := list()
+	if found[closed] != "" {
+		t.Errorf("%s is listed, and no session can read it", closed)
+	}
+	if found[open] == "" {
+		t.Fatalf("%s isn't listed: %v", open, found)
+	}
+	sudo(t, "", "sh", "-c", found[open])
+	if said := read("secret-after", open); !strings.Contains(said, "Permission denied") {
+		t.Errorf("a session still got to %s: %s", open, said)
+	}
+	if found := list(); found[open] != "" {
+		t.Errorf("%s is still listed", open)
+	}
+}
