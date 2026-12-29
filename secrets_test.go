@@ -10,12 +10,17 @@ import (
 )
 
 // put makes a file with this mode in the folder of the made-up server. Every folder above
-// it is open to all accounts.
+// it is open to all accounts, whatever the umask is.
 func (s madeUpServer) put(path string, mode fs.FileMode) string {
 	s.t.Helper()
 	path = filepath.Join(s.dir, path)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		s.t.Fatal(err)
+	}
+	for dir := filepath.Dir(path); dir != s.dir; dir = filepath.Dir(dir) {
+		if err := os.Chmod(dir, 0o755); err != nil {
+			s.t.Fatal(err)
+		}
 	}
 	if err := os.WriteFile(path, []byte("planted-secret"), mode); err != nil {
 		s.t.Fatal(err)
