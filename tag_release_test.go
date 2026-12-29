@@ -262,6 +262,9 @@ func TestScratchTestsGetTheRepoFromTheServer(t *testing.T) {
 				if err := os.WriteFile(path, []byte(text), mode); err != nil {
 					t.Fatal(err)
 				}
+				if err := os.Chmod(path, mode); err != nil { // whatever the umask is
+					t.Fatal(err)
+				}
 			}
 			if tt.config != "" {
 				put(".config/let-him-cook/scratch.json", tt.config, tt.mode)

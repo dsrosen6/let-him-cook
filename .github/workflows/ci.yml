@@ -26,18 +26,26 @@ jobs:
       - run: make vet
       - name: Tests of all packages but the root one
         run: go test -race -timeout 5m $(go list ./... | grep -vx "$(go list .)")
+      # go doesn't see that the umask changed, and would take the results from above.
+      - name: The same tests with the umask of the job unit
+        run: |
+          umask 0077
+          go test -race -count=1 -timeout 5m $(go list ./... | grep -vx "$(go list .)")
       - name: Build for both kinds of server
         run: |
           CGO_ENABLED=0 GOARCH=amd64 go build -o /dev/null .
           CGO_ENABLED=0 GOARCH=arm64 go build -o /dev/null .
 
   # The root package has nearly all of the time in it, so several machines share it.
+  # It runs with the usual umask, which shows whether cook closes off its own files,
+  # and with that of the job unit, where cook runs these tests for its own repo.
   root:
     strategy:
       fail-fast: false
       matrix:
         part: [1/4, 2/4, 3/4, 4/4]
-    name: everyday, root package ${{ matrix.part }}
+        umask: ["0022", "0077"]
+    name: everyday, root package ${{ matrix.part }}, umask ${{ matrix.umask }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -45,7 +53,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: scripts/test-part.sh ${{ matrix.part }}
+      - run: |
+          umask ${{ matrix.umask }}
+          scripts/test-part.sh ${{ matrix.part }}
 
   plugin:
     runs-on: ubuntu-latest
