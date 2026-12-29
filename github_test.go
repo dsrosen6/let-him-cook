@@ -60,6 +60,7 @@ type fakeGitHub struct {
 	issuesOff bool
 	opened    int    // issues that cook opened
 	beforeGit func() // called once, before the next request of git, if it is set
+	releases  []published
 }
 
 // fakeIssue is by the maintainer unless it says otherwise.
@@ -178,6 +179,8 @@ func newGitHub(t testing.TB, clone string) *fakeGitHub {
 	mux.HandleFunc("GET /api/repos/owner/repo/collaborators/{account}/permission", g.getPermission)
 	mux.HandleFunc("GET /api/repos/owner/repo/contents/{path...}", g.getFile)
 	mux.HandleFunc("GET /signed/{name}", g.getAttachment)
+	mux.HandleFunc("GET /dsrosen6/let-him-cook/releases/download/{tag}/{name}", g.downloadRelease)
+	mux.HandleFunc("GET /api/repos/dsrosen6/let-him-cook/releases", g.listReleases)
 	mux.HandleFunc("POST /api/repos/owner/repo/pulls", g.openPull)
 	mux.HandleFunc("GET /api/repos/owner/repo/pulls", g.pullsFrom)
 	mux.HandleFunc("PATCH /api/repos/owner/repo/pulls/{number}", g.rewritePull)

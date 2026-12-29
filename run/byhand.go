@@ -72,11 +72,16 @@ func (r Runner) ByHand(ctx context.Context, number int, in io.Reader) error {
 	if err != nil {
 		return err
 	}
+	hold, err := r.holdByHand()
+	if err != nil {
+		return err
+	}
+	defer hold.Close()
 	if record, err = r.newRun(record); err != nil {
 		return fmt.Errorf("making the record of the run: %w", err)
 	}
 	r.sayUsage()
-	ended, err := r.launch(claim, record)
+	ended, err := r.launch(claim, hold, record)
 	if err != nil {
 		return err
 	}
@@ -220,10 +225,11 @@ func confirm(ctx context.Context, in io.Reader, out io.Writer, question string) 
 	return errors.New("nothing was started")
 }
 
-// launch starts a run in the background, which has the claim from then on.
-func (r Runner) launch(claim *Claim, record Record) (ended <-chan struct{}, err error) {
+// launch starts a run in the background, which has the claim and the hold from then on.
+func (r Runner) launch(claim *Claim, hold *Hold, record Record) (ended <-chan struct{}, err error) {
 	defer claim.Close()
-	ended, err = r.background(claim, record.Run)
+	defer hold.Close()
+	ended, err = r.background(claim, hold, record.Run)
 	if err != nil {
 		record.End, record.Ended, record.Said = EndFailed, r.Clock.Now().UTC(), "it couldn't be started: "+err.Error()
 		return nil, errors.Join(fmt.Errorf("starting the run in the background: %w", err), record.save(r.Home, r.Repo))
@@ -232,7 +238,7 @@ func (r Runner) launch(claim *Claim, record Record) (ended <-chan struct{}, err 
 }
 
 // background starts a process that carries out the run.
-func (r Runner) background(claim *Claim, run string) (ended <-chan struct{}, err error) {
+func (r Runner) background(claim *Claim, hold *Hold, run string) (ended <-chan struct{}, err error) {
 	if err := claim.hold(holder{Run: run}); err != nil {
 		return nil, err
 	}
@@ -242,7 +248,7 @@ func (r Runner) background(claim *Claim, run string) (ended <-chan struct{}, err
 		return nil, err
 	}
 	defer log.Close()
-	return r.detach(log, []*os.File{claim.file}, "carry-out", r.Repo, run)
+	return r.detach(log, []*os.File{claim.file, hold.file}, "carry-out", r.Repo, run)
 }
 
 // detach starts cook again as a process of its own. Its session of its own is what

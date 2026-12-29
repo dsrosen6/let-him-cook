@@ -84,6 +84,9 @@ func Repo(ctx context.Context, ask *Asker, r run.Runner, clone string, confirm f
 // none goes on. If there were some, the schedules are off.
 func EndRuns(ctx context.Context, ask *Asker, home string, repos ...string) error {
 	out := ask.Out
+	if err := run.NotUpdating(home); err != nil {
+		return err
+	}
 	var busy []string
 	for _, repo := range repos {
 		g, err := run.GoingOn(ctx, home, repo)
@@ -342,6 +345,9 @@ func seal(ctx context.Context, home, command string, k kept) (restore func() err
 			failed = append(failed, put())
 		}
 		return errors.Join(failed...)
+	}
+	if err := run.NotUpdating(home); err != nil { // one can have started during the questions
+		return nil, err
 	}
 	for _, repo := range k.repos {
 		err := func() error {

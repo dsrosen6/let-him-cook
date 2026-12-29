@@ -2,7 +2,9 @@ package schedule
 
 import (
 	"context"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -45,7 +47,7 @@ func Look(ctx context.Context, home, repo string) (State, error) {
 		case path.Ext(name) == ".timer":
 			s.Starts++
 		case strings.HasPrefix(name, shiftPrefix):
-			if job, found := jobIn(text); found {
+			if _, job, found := shiftIn(text); found {
 				s.Jobs = append(s.Jobs, job)
 			}
 		}
@@ -63,12 +65,34 @@ func Look(ctx context.Context, home, repo string) (State, error) {
 	return s, nil
 }
 
-// jobIn returns the name of the job that the text of a shift's unit is for.
-func jobIn(text string) (name string, found bool) {
+// shiftIn returns the repo and the job that the text of a shift's unit is for.
+func shiftIn(text string) (repo, job string, found bool) {
 	for line := range strings.Lines(text) {
 		if _, args, ok := strings.CutLast(strings.TrimSpace(line), `" cook shift `); ok {
-			_, name, found = strings.Cut(args, " ")
+			repo, job, found = strings.Cut(args, " ")
 		}
 	}
-	return name, found
+	return repo, job, found
+}
+
+// Repos returns the repos that have a shift, spelled as cook apply was told.
+func Repos(home string) ([]string, error) {
+	paths, err := ofCook(home)
+	if err != nil {
+		return nil, err
+	}
+	var repos []string
+	for _, path := range paths {
+		if !strings.HasPrefix(filepath.Base(path), shiftPrefix) {
+			continue
+		}
+		text, err := os.ReadFile(path)
+		if err != nil {
+			continue // it is a folder, or a link that leads nowhere
+		}
+		if repo, _, found := shiftIn(string(text)); found && !slices.Contains(repos, repo) {
+			repos = append(repos, repo)
+		}
+	}
+	return repos, nil
 }

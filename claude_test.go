@@ -22,6 +22,9 @@ func fakeClaude(args []string) int {
 		fmt.Println(cmp.Or(os.Getenv("STANDIN_CLAUDE_VERSION"), "2.1.358 (Claude Code)"))
 		return 0
 	}
+	if len(args) > 0 && args[0] == "plugin" {
+		return fakePlugin(args[1:])
+	}
 	if !slices.Contains(args, "--json-schema") && slices.Contains(args, "stream-json") {
 		return fakeReading(args)
 	}

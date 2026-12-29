@@ -274,7 +274,7 @@ func readJob(t *table) Job {
 		KeepLogsDays:        t.whole("keep_logs_days", 1, math.MaxInt32, 30),
 	}
 
-	if _, found := t.values["locked"]; found {
+	if t.has("locked") {
 		for _, item := range t.list("locked", "the path of a file or folder from the top of the repo, without . or .. in it, and without * or ?",
 			`locked = [".claude/settings.json", "scripts"]`, lockable) {
 			job.Locked = append(job.Locked, strings.TrimSuffix(item, "/"))
@@ -334,7 +334,7 @@ func readSchedule(t *table) []Start {
 	}
 	var starts []Start
 	for i, values := range t.take("schedule", "a list of tables", example, anything[[]map[string]any]) {
-		entry := &table{file: t.file, place: EntryPlace(i), values: values, problems: t.problems}
+		entry := &table{file: t.file, place: EntryPlace(i), values: values, problems: t.problems, absent: t.absent, known: t.known}
 		start := Start{
 			At: entry.take("start", "a time in systemd's format", `start = "*:0/15"`, filled),
 			Stop: entry.take("stop", `a time such as "07:00", or "none"`, `stop = "none"`,

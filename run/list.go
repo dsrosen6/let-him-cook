@@ -342,7 +342,7 @@ func (r Runner) CarryOutList(ctx context.Context, name string) error {
 	signal.Notify(stopped, stopSignal)
 	defer signal.Stop(stopped)
 
-	for {
+	for stays := false; ; {
 		l, err := readList(r.Home, r.Repo, name)
 		if err != nil {
 			return err
@@ -351,8 +351,24 @@ func (r Runner) CarryOutList(ctx context.Context, name string) error {
 		if i < 0 {
 			break
 		}
+		hold, err := r.awaitHold(ctx)
+		if ctx.Err() != nil {
+			fmt.Fprintln(r.Out, "The list was ended from outside.")
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		// All that is known about the list is in its files.
+		if program, is := replacement(); is && !stays {
+			fmt.Fprintln(r.Out, "\ncook was updated, so the list goes on with the new version.")
+			fmt.Fprintf(r.Out, "That can't be started, so it goes on with this one: %v\n", goOnAs(program))
+			signal.Notify(stopped, stopSignal)
+			stays = true
+		}
 		fmt.Fprintf(r.Out, "\n=== %d, number %d of %d in the list ===\n", l.Items[i].Number, i+1, len(l.Items))
-		why := r.turn(ctx, name, l.Items[i])
+		why := r.turn(ctx, name, l.Items[i], hold)
+		hold.Close()
 		if ctx.Err() != nil {
 			fmt.Fprintln(r.Out, "The list was ended from outside.")
 			return nil
@@ -397,7 +413,7 @@ func (r Runner) changeList(ctx context.Context, name string, change func(*list))
 
 // turn makes the run of one number and waits for its end, or notes why it gets none. An
 // error means that no other run could work either.
-func (r Runner) turn(ctx context.Context, name string, item listed) error {
+func (r Runner) turn(ctx context.Context, name string, item listed, hold *Hold) error {
 	repo, theJob, err := r.approved()
 	if err != nil {
 		return err
@@ -470,7 +486,7 @@ func (r Runner) turn(ctx context.Context, name string, item listed) error {
 		return nil // somebody took it off meanwhile
 	}
 	r.sayUsage()
-	ended, err := r.launch(claim, record)
+	ended, err := r.launch(claim, hold, record)
 	if err != nil {
 		return err
 	}

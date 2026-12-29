@@ -129,6 +129,10 @@ var folderUnit string
 //go:embed polkit.rules
 var rule string
 
+// Added ends the text of every job unit. It is there only because the tests of cook
+// update need a version with other units.
+var Added string
+
 // UnitFile is a systemd unit to install.
 type UnitFile struct{ Name, Text string }
 
@@ -142,7 +146,7 @@ func UnitFiles(maintainer int) []UnitFile {
 		}
 		files = append(files, UnitFile{
 			Name: "let-him-cook-" + string(kind) + "@.service",
-			Text: strings.NewReplacer("{{kind}}", string(kind), "{{state}}", State, "{{token}}\n", token).Replace(jobUnit),
+			Text: strings.NewReplacer("{{kind}}", string(kind), "{{state}}", State, "{{token}}\n", token).Replace(jobUnit) + Added,
 		})
 	}
 	return append(files, UnitFile{

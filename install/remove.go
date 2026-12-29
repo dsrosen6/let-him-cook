@@ -41,8 +41,8 @@ func (c Commands) Run(ctx context.Context, out io.Writer) error {
 }
 
 // Belongs returns an error when the installation on this server is that of another
-// account than the one that asks.
-func Belongs() error {
+// account than the one that asks. The command is the one to run from there.
+func Belongs(command string) error {
 	info, err := os.Lstat(jobunit.TokenPath())
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -51,7 +51,7 @@ func Belongs() error {
 		return err
 	}
 	if owner, ok := info.Sys().(*syscall.Stat_t); ok && int(owner.Uid) != os.Getuid() {
-		return fmt.Errorf("cook on this server was installed from another account, with the user number %d; run cook uninstall there", owner.Uid)
+		return fmt.Errorf("cook on this server was installed from another account, with the user number %d; run %s there", owner.Uid, command)
 	}
 	return nil
 }

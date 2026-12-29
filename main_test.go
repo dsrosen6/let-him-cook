@@ -41,6 +41,10 @@ func TestMain(m *testing.M) {
 	if hub := os.Getenv("STANDIN_GITHUB"); hub != "" && os.Getenv("STANDIN_SERVER") == "" {
 		outside = cmd.Outside{GitHub: gitHubAt(hub), Clock: setClock{os.Getenv("STANDIN_CLOCK")}}
 	}
+	var this release
+	if name == "cook" {
+		this = thisRelease()
+	}
 	switch {
 	case name == "cook" && len(os.Args) > 2 && os.Args[2] == "pack" && os.Getenv("STANDIN_BUNDLE") != "":
 		copyOut(os.Stdout, os.Getenv("STANDIN_BUNDLE"))
@@ -53,7 +57,7 @@ func TestMain(m *testing.M) {
 		conn.Close()
 	case name == "runner":
 		os.Exit(runWorkspaceStep(os.Stdin))
-	case name == "cook" && len(os.Args) > 1 && os.Args[1] == "attack" && os.Getenv("STANDIN_UNIT") == "holds":
+	case name == "cook" && len(os.Args) > 1 && os.Args[1] == "attack" && os.Getenv("STANDIN_UNIT") == "holds" && !this.Open:
 		var held []jobunit.Result
 		for _, attack := range jobunit.AttackNames() {
 			held = append(held, jobunit.Result{Attack: attack})

@@ -116,11 +116,8 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, home string, unit Job
 			return fmt.Errorf("%w; fix that and run cook install again", err)
 		}
 	}
-	for i, kind := range jobunit.Kinds() {
-		fmt.Fprintln(out, "$", tests[i])
-		if err := check(ctx, out, home, kind, unit); err != nil {
-			return err
-		}
+	if err := Test(ctx, out, home, unit); err != nil {
+		return err
 	}
 	fmt.Fprintln(out, "\nThe job account, the job units and the root rule are ready.")
 	for _, t := range tokens {
@@ -138,6 +135,21 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, home string, unit Job
 			continue
 		}
 		if err := t.Enter(ctx, in, out); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Test attacks each kind of job unit from inside and fails when anything was reached.
+func Test(ctx context.Context, out io.Writer, home string, unit JobUnit) error {
+	tests, err := testCommands()
+	if err != nil {
+		return err
+	}
+	for i, kind := range jobunit.Kinds() {
+		fmt.Fprintln(out, "$", tests[i])
+		if err := check(ctx, out, home, kind, unit); err != nil {
 			return err
 		}
 	}

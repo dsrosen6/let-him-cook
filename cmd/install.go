@@ -6,6 +6,7 @@ import (
 
 	"github.com/dsrosen6/let-him-cook/install"
 	"github.com/dsrosen6/let-him-cook/jobunit"
+	"github.com/dsrosen6/let-him-cook/run"
 	"github.com/dsrosen6/let-him-cook/token"
 	"github.com/spf13/cobra"
 )
@@ -31,6 +32,9 @@ without a yes. Running it again repairs what is missing and changes nothing else
 			}
 			home, err := os.UserHomeDir()
 			if err != nil {
+				return err
+			}
+			if err := run.NotUpdating(home); err != nil {
 				return err
 			}
 			forGitHub, err := gitHubApp(cmd.Context(), outside)

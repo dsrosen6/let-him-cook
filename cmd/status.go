@@ -5,27 +5,27 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/dsrosen6/let-him-cook/apply"
 	"github.com/dsrosen6/let-him-cook/claude"
+	"github.com/dsrosen6/let-him-cook/install"
 	"github.com/dsrosen6/let-him-cook/job"
 	"github.com/dsrosen6/let-him-cook/jobunit"
 	"github.com/dsrosen6/let-him-cook/limit"
 	"github.com/dsrosen6/let-him-cook/remove"
 	"github.com/dsrosen6/let-him-cook/run"
+	"github.com/dsrosen6/let-him-cook/update"
 	"github.com/spf13/cobra"
 )
 
 // trackerTime is how long cook status waits for GitHub.
 const trackerTime = 45 * time.Second
 
-func newStatusCmd(outside Outside) *cobra.Command {
+func newStatusCmd(version string, outside Outside) *cobra.Command {
 	return &cobra.Command{
 		Use:   "status [NUMBER]",
 		Short: "Show what the job is doing and what needs you, or the runs of an issue or pull request",
@@ -66,12 +66,12 @@ shows which list that is and what comes before it. That asks GitHub nothing.`,
 			if err != nil {
 				return err
 			}
-			return writeOverview(cmd.Context(), out, r)
+			return writeOverview(cmd.Context(), out, r, version)
 		},
 	}
 }
 
-func writeOverview(ctx context.Context, out io.Writer, r run.Runner) error {
+func writeOverview(ctx context.Context, out io.Writer, r run.Runner, version string) error {
 	keeps, err := remove.Keeps(r.Home, r.Repo)
 	if err != nil {
 		return fmt.Errorf("looking for what this server keeps of %s: %w", r.Repo, err)
@@ -91,11 +91,12 @@ func writeOverview(ctx context.Context, out io.Writer, r run.Runner) error {
 	o := r.Overview(ctx)
 	problems := missing()
 	if o.Gone {
-		problems = append(problems, halfRemoved(committed, compareErr == nil, len(notInstalled()) > 0))
+		problems = append(problems, halfRemoved(committed, compareErr == nil, len(install.MissingUnits()) > 0))
 	} else if compareErr == nil {
 		problems = append(problems, notApplied(committed, o.Damaged)...)
 	}
 	problems = append(problems, o.Problems...)
+	problems = append(problems, waitingUpdate(ctx, version)...)
 
 	fmt.Fprintf(out, "%s is %s.\n", strings.ToUpper(o.Name[:1])+o.Name[1:], o.State)
 	writeLines(out, "", o.Times)
@@ -136,21 +137,10 @@ func writeOverview(ctx context.Context, out io.Writer, r run.Runner) error {
 	return nil
 }
 
-// notInstalled returns the units of the installation that aren't there.
-func notInstalled() []string {
-	var gone []string
-	for _, unit := range jobunit.UnitFiles(os.Getuid()) {
-		if _, err := os.Stat(filepath.Join(jobunit.UnitFolder, unit.Name)); errors.Is(err, fs.ErrNotExist) {
-			gone = append(gone, unit.Name)
-		}
-	}
-	return gone
-}
-
 // missing returns what every run needs and this server doesn't have.
 func missing() []run.Problem {
 	var problems []run.Problem
-	if gone := notInstalled(); len(gone) > 0 {
+	if gone := install.MissingUnits(); len(gone) > 0 {
 		problems = append(problems, run.Problem{
 			What: "cook isn't installed as a whole, so no run can start. This is missing: " + strings.Join(gone, ", "),
 			Fix:  "cook install. If cook uninstall stopped partway, finish that instead with: cook uninstall"})
@@ -161,6 +151,21 @@ func missing() []run.Problem {
 		problems = append(problems, run.ProblemOf(err))
 	}
 	return problems
+}
+
+// waitingUpdate says that the plugin is newer than cook. Without the plugin or Claude Code,
+// there is nothing to say here.
+func waitingUpdate(ctx context.Context, version string) []run.Problem {
+	plugin, found, err := claude.FindPlugin(ctx)
+	if err != nil || !found {
+		return nil
+	}
+	if order, err := update.Compare(plugin.Version, version); err != nil || order <= 0 {
+		return nil
+	}
+	return []run.Problem{{
+		What: fmt.Sprintf("Version %s of cook is waiting. The plugin has it already, and all scheduled work goes on with version %s until you take it.", plugin.Version, version),
+		Fix:  "To see what is new and take it, run: cook update"}}
 }
 
 func lastCommit(c apply.Comparison) string {
@@ -215,7 +220,7 @@ func halfRemoved(c apply.Comparison, known, uninstalled bool) run.Problem {
 
 // notSetUp is for a repo of which this server keeps nothing.
 func notSetUp(home string, c apply.Comparison, known bool) run.Problem {
-	if len(notInstalled()) > 0 {
+	if len(install.MissingUnits()) > 0 {
 		p := run.Problem{What: "cook isn't installed on this server.", Fix: "cook install"}
 		if _, err := os.Stat(job.ServerFolder(home)); err == nil {
 			p.What = "cook isn't installed as a whole on this server."
