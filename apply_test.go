@@ -193,7 +193,7 @@ func converse(t *testing.T, cmd *exec.Cmd, next func(said string) string) (strin
 	answered := 0
 	buffer := make([]byte, 4096)
 	for {
-		if err := keyboard.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		if err := keyboard.SetReadDeadline(time.Now().Add(patience)); err != nil {
 			t.Fatal(err)
 		}
 		n, err := keyboard.Read(buffer)

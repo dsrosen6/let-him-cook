@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 )
 
 // queryStanding answers the query about whether an issue can be built. The answer has
@@ -142,31 +141,34 @@ func (c clone) state(name string) string {
 // process returns the one that carries out the run of an issue, once there is one.
 func (r runnable) process(issue int) *os.Process {
 	r.t.Helper()
-	for range 1000 {
-		var h struct{ PID int }
+	var h struct{ PID int }
+	eventually(r.t, fmt.Sprint("something carries out a run of issue ", issue), func() bool {
 		text, err := os.ReadFile(r.state(fmt.Sprint("claims/", issue)))
-		if err == nil && json.Unmarshal(text, &h, json.MatchCaseInsensitiveNames(true)) == nil && h.PID > 0 {
-			process, err := os.FindProcess(h.PID)
-			if err != nil {
-				r.t.Fatal(err)
-			}
-			return process
-		}
-		time.Sleep(10 * time.Millisecond)
+		return err == nil && json.Unmarshal(text, &h, json.MatchCaseInsensitiveNames(true)) == nil && h.PID > 0
+	})
+	process, err := os.FindProcess(h.PID)
+	if err != nil {
+		r.t.Fatal(err)
 	}
-	r.t.Fatalf("nothing carries out a run of issue %d", issue)
-	return nil
+	return process
 }
 
 func (r runnable) signal(issue int, s os.Signal) {
 	r.t.Helper()
+	if s == syscall.SIGKILL {
+		r.leavesUnits()
+	}
 	if err := r.process(issue).Signal(s); err != nil {
 		r.t.Fatal(err)
 	}
 }
 
-// endAll ends what a failed test left going in the background.
+// endAll ends what a failed test left going in the background. The fake GitHub is still
+// there for it.
 func (r runnable) endAll() {
+	if !r.t.Failed() {
+		return // so one that is still going fails the test
+	}
 	claims, err := filepath.Glob(r.state("claims/*"))
 	if err != nil {
 		r.t.Error(err)
@@ -181,12 +183,7 @@ func (r runnable) endAll() {
 		command, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", h.PID))
 		if strings.HasPrefix(string(command), "cook\x00carry-out\x00") {
 			_ = syscall.Kill(h.PID, syscall.SIGTERM)
-			for range 1000 {
-				if errors.Is(syscall.Kill(h.PID, 0), syscall.ESRCH) {
-					break
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
+			comes(func() bool { return errors.Is(syscall.Kill(h.PID, 0), syscall.ESRCH) })
 		}
 	}
 }

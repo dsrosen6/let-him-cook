@@ -221,11 +221,13 @@ sudo iptables -I DOCKER-USER -i lxdbr0 -j ACCEPT
 sudo iptables -I DOCKER-USER -o lxdbr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 ```
 
-CI runs all of them on every push, the systemd tests on GitHub's own Ubuntu 26.04 machine. It also runs them once a week with the newest Claude Code, because an update of it can break something when nothing was pushed.
+CI runs all of them on every push. Three machines share the everyday tests of the root package, which take the longest: `scripts/test-part.sh 1/3` runs what the first of them does. The systemd tests run on GitHub's own Ubuntu 26.04 machine. It also runs them once a week with the newest Claude Code, because an update of it can break something when nothing was pushed.
 
 Run `make prompt-test` when the wording of a prompt in `prompt/` or the default model setting changes, and only then. It needs a server on which `cook install` has run, and Go outside your home folder, because the job unit can't see in there. A builder builds an issue of a made-up repo, and a reviewer then reads another change to it, with planted faults. The builder fixes what it finds, and a second reviewer reads the fix. It keeps each session's message, answer and change in a new folder under `~/.local/state/let-him-cook/prompt-tests/`, where `report.md` lists the planted faults and what the reviewers found. It doesn't say whether that is good enough: a person or an agent reads it and decides. CI never runs it. The made-up repo and its default models are in `prompttest/`.
 
 Most tests run `cook` as a person would, with stand-ins for what is outside it: a fake `claude` (`claude_test.go`), a fake GitHub with a local git repo and an App of its own (`github_test.go`, `app_github_test.go`), a plain process for the job unit, an imitation of your own systemd that never starts anything by itself (`shift_test.go`), and a clock that the test sets. The fake GitHub fails any test in which it receives a merge, an approval, a force-push, a push to the base branch, a request for a token that is good for more than the runner needs, or a request that it doesn't know.
+
+The stand-ins are the test program itself. Under the race detector they are a second build of it without that, because each start then takes a quarter of the time, and a run starts dozens. `cook` and the tests keep the race detector. When a test has ended, nothing that it started may still run (`leftover_test.go`). Whatever stays fails the test, unless the test killed a runner, whose job unit goes on as it would with systemd.
 
 A setting in the job unit comes with an attack in `jobunit/attacks.go` that fails without it, and a line in `TestSystemdRunInAWeakenedUnit` that shows so.
 

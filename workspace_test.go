@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/dsrosen6/let-him-cook/jobunit"
 	"github.com/dsrosen6/let-him-cook/workspace"
@@ -28,7 +27,7 @@ type step struct {
 	Call      string
 	Command   []string
 	Files     map[string][]byte // for a session
-	Seconds   int               // until the runner gives up, if not 0
+	Until     string            // the runner gives up once this was printed, if it is set
 	Env       []string          `json:"-"` // for the made-up server
 }
 
@@ -51,13 +50,10 @@ func runWorkspaceStep(encoded io.Reader) int {
 }
 
 func (s step) do(ctx context.Context) stepResult {
-	if s.Seconds > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(s.Seconds)*time.Second)
-		defer cancel()
-	}
+	ctx, giveUp := context.WithCancel(ctx)
+	defer giveUp()
 	var result stepResult
-	var out bytes.Buffer
+	out := printed{until: s.Until, then: giveUp}
 	var err error
 	switch s.Call {
 	case "make":
@@ -81,6 +77,21 @@ func (s step) do(ctx context.Context) stepResult {
 		result.Error = err.Error()
 	}
 	return result
+}
+
+// printed is what a step prints.
+type printed struct {
+	bytes.Buffer
+	until string
+	then  func() // called once that was printed
+}
+
+func (p *printed) Write(text []byte) (int, error) {
+	n, err := p.Buffer.Write(text)
+	if p.until != "" && strings.Contains(p.String(), p.until) {
+		p.then()
+	}
+	return n, err
 }
 
 // testRun is a run with a clone, on a server that carries out its steps.
@@ -167,7 +178,7 @@ func (r testRun) git(args ...string) string {
 // call makes a step that has to succeed.
 func (r testRun) call(name string, script ...string) stepResult {
 	r.t.Helper()
-	result := r.try(name, 0, script...)
+	result := r.try(name, "", script...)
 	if result.Error != "" || result.Exit != 0 {
 		r.t.Fatalf("%s: exit code %d, %s\n%s", name, result.Exit, result.Error, result.Out)
 	}
@@ -180,9 +191,9 @@ func (r testRun) session(files map[string][]byte, script string) stepResult {
 	return r.do(step{Workspace: r.space, Call: "session", Command: []string{"sh", "-ec", script}, Files: files})
 }
 
-func (r testRun) try(name string, seconds int, script ...string) stepResult {
+func (r testRun) try(name, until string, script ...string) stepResult {
 	r.t.Helper()
-	s := step{Workspace: r.space, Call: name, Seconds: seconds}
+	s := step{Workspace: r.space, Call: name, Until: until}
 	if len(script) > 0 {
 		s.Command = []string{"sh", "-ec", script[0]}
 	}
@@ -239,7 +250,7 @@ func testWorkComesOut(t *testing.T, r testRun) {
 	// A build tool can leave folders that nobody may write to.
 	r.call("check", "mkdir -p ~/go/mod; touch ~/go/mod/file; chmod 0555 ~/go/mod")
 	r.call("delete")
-	if again := r.try("check", 0, "true"); again.Exit == 0 {
+	if again := r.try("check", "", "true"); again.Exit == 0 {
 		t.Error("the workspace is still there")
 	}
 	r.git("cat-file", "-e", result.Work.Commit)
@@ -252,9 +263,9 @@ func testWorkComesOut(t *testing.T, r testRun) {
 
 func testKilledSession(t *testing.T, r testRun) {
 	r.call("make")
-	result := r.try("session", 5, identity+
-		"echo built > built; git add built; git commit -qm built; echo half > half; touch .git/index.lock closed; chmod 0 closed; sleep 600")
-	contains(t, result.Error, "deadline exceeded")
+	result := r.try("session", "all is done", identity+
+		"echo built > built; git add built; git commit -qm built; echo half > half; touch .git/index.lock closed; chmod 0 closed; echo all is done; sleep 600")
+	contains(t, result.Error, "context canceled")
 	if result.Work.Commit == "" || result.Work.Unfinished == "" {
 		t.Fatalf("the work is lost: %+v", result)
 	}
@@ -328,7 +339,7 @@ func TestSessionThatEndsTheHelperStillDelivers(t *testing.T) {
 	t.Parallel()
 	r := newStandInRun(t)
 	r.call("make")
-	result := r.try("session", 0, "echo half > half; kill -9 $PPID; sleep 600")
+	result := r.try("session", "", "echo half > half; kill -9 $PPID; sleep 600")
 	contains(t, result.Error, "without an exit code")
 	if result.Work.Unfinished == "" {
 		t.Fatalf("the work is lost: %+v", result)
@@ -360,7 +371,7 @@ func TestMakeKeepsAWorkspaceThatIsThere(t *testing.T) {
 	r := newStandInRun(t)
 	r.call("make")
 	r.call("session", "echo half > half")
-	contains(t, r.try("make", 0).Error, "file exists")
+	contains(t, r.try("make", "").Error, "file exists")
 	r.want("the file from before", r.call("check", "cat half").Out, "half\n")
 }
 
@@ -450,7 +461,7 @@ git update-ref refs/let-him-cook/work $(git commit-tree -p HEAD~1 -m evil $tree)
 			if err := os.WriteFile(sent, tt.sent(r), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			result := r.with(tt.how+"="+sent).try("fetch", 0)
+			result := r.with(tt.how+"="+sent).try("fetch", "")
 			contains(t, result.Error, tt.want)
 			if result.Work != (workspace.Work{}) {
 				t.Errorf("got work: %+v", result.Work)

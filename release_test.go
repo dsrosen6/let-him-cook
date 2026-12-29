@@ -72,9 +72,9 @@ type madeUpRepo struct {
 
 func newRepo(t *testing.T, version string) madeUpRepo {
 	t.Helper()
-	top := t.TempDir()
+	top := testFolder(t)
 	r := madeUpRepo{t: t, dir: filepath.Join(top, "clone")}
-	self, err := os.Executable()
+	standIn, err := standInProgram()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func newRepo(t *testing.T, version string) madeUpRepo {
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(self, filepath.Join(bin, "gh")); err != nil {
+	if err := os.Symlink(standIn, filepath.Join(bin, "gh")); err != nil {
 		t.Fatal(err)
 	}
 	r.env = append(os.Environ(),

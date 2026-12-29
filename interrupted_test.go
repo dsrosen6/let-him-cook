@@ -123,6 +123,7 @@ func TestTheNextStartCleansUpAfterAKilledRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			r.leavesUnits()
 			if err := syscall.Kill(-shift, syscall.SIGKILL); err != nil {
 				t.Fatal(err)
 			}
@@ -148,7 +149,6 @@ func TestTheNextStartCleansUpAfterAKilledRun(t *testing.T) {
 				text, _ := os.ReadFile(path)
 				if _, err := fmt.Sscan(string(text), &pid); err == nil && syscall.Kill(-pid, 0) == nil {
 					units = append(units, pid)
-					t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
 				}
 			}
 			if len(units) == 0 {
