@@ -213,8 +213,8 @@ Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake 
 
 Both ask before they change anything:
 
-1. If a run is going, they ask whether to wait for its end (`w`) or to end it now (`e`), which keeps its work and leaves its issue as it was. Any other answer changes nothing.
-2. They list unfinished work and finished work that waits to be pushed, and offer to save it as the branches that `cook unfinished` names. That needs no network. `cook uninstall` asks for the path of a clone when it isn't run in one of that repo. Answers to comments that wait to be sent have no commits, so no branch can hold them.
+1. If a run is going, they ask whether to wait for its end (`w`) or to end it now (`e`), which keeps its work and leaves its issue as it was. Both turn the schedule off first, and it stays off until `cook resume` if you then stop. Any other answer changes nothing.
+2. They list unfinished work, finished work that waits to be pushed, and what runs left out of their pull requests, such as changes that were never committed. They offer to save it as the branches that `cook unfinished` names. That needs no network, and changes no branch that is there. `cook uninstall` asks for the path of a clone when it isn't run in one of that repo. Answers to comments that wait to be sent have no commits, so no branch can hold them.
 3. They say what goes and what stays, and name the work that would be lost. `cook uninstall` also shows each command that needs root. Then `cook apply` wants a code typed back, and `cook uninstall` a yes.
 
 Pull requests, branches, labels and the job files in the repo stay. So does lingering, because other things may rely on it, and what the server's log says about `cook`. After a job was removed, the server also keeps empty folders with the names of its runs, which only root can delete, and the cache that all jobs share. `cook uninstall` deletes both.

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -162,16 +163,34 @@ func end(home, repo string, number int, has holder) error {
 }
 
 // Rescue keeps what killed runs made as unfinished work, deletes what else they left, and
-// takes their labels off. Labels that stay are in OnGitHub.
-func (r Runner) Rescue(ctx context.Context) error {
-	if err := r.endInterrupted(ctx); err != nil {
+// takes their labels off. Labels that stay are in OnGitHub. It returns the runs whose work
+// can't be fetched. Their workspaces stay until EndInterrupted.
+func (r Runner) Rescue(ctx context.Context) (unfetched []string, err error) {
+	errStays := errors.New("its workspace stays")
+	if err := r.endEach(ctx, func(ctx context.Context, run string) error {
+		err := r.endRunOr(ctx, run, func(err error) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			fmt.Fprintf(r.Out, "What the interrupted run %s may have made can't be fetched: %v\n", run, err)
+			unfetched = append(unfetched, run)
+			return errStays
+		})
+		if errors.Is(err, errStays) {
+			return nil
+		}
 		return err
+	}); err != nil {
+		return unfetched, err
 	}
 	if repo, _, err := r.approved(); err == nil {
 		r.correctLabels(ctx, repo.Labels, 0)
 	}
-	return nil
+	return unfetched, nil
 }
+
+// EndInterrupted deletes what killed runs left, also what Rescue couldn't fetch.
+func (r Runner) EndInterrupted(ctx context.Context) error { return r.endInterrupted(ctx) }
 
 // OnGitHub returns what only the records of a repo still know about: the issues and pull
 // requests that have the in progress label from a run that is over, and the issues that
@@ -199,21 +218,32 @@ func OnGitHub(home, repo string) (inProgress, reports []int, err error) {
 	return inProgress, reports, nil
 }
 
-// ForgetJob deletes what is kept for one job, whose units are gone. The records, the logs
-// and the work belong to the repo. It returns the issue that reports the job as broken, or 0.
-func ForgetJob(home, repo, jobName string) (report int, err error) {
-	t, _, err := readTrouble(troublePath(home, repo, jobName))
-	if err != nil {
-		t = trouble{} // a damaged one names no issue
-	}
-	for _, path := range []string{notePath(home, repo, jobName), troublePath(home, repo, jobName)} {
-		for _, file := range []string{path, path + ".lock"} {
+// ForgetOthers deletes what is kept for jobs that a repo no longer has, whose units are
+// gone. The records, the logs and the work belong to the repo. It returns the issues that
+// report such a job as broken.
+func ForgetOthers(home, repo string, jobs []job.Job) (reports []int, err error) {
+	for _, path := range []string{notePath(home, repo, "*"), troublePath(home, repo, "*")} {
+		// The lock files too, which can be there alone.
+		files, err := filepath.Glob(path + "*")
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range files {
+			name := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(file), ".lock"), ".json")
+			if slices.ContainsFunc(jobs, func(j job.Job) bool { return j.Name == name }) {
+				continue
+			}
+			if file == troublePath(home, repo, name) {
+				if t, _, err := readTrouble(file); err == nil && t.Issue != 0 { // a damaged one names none
+					reports = append(reports, t.Issue)
+				}
+			}
 			if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return t.Issue, err
+				return reports, err
 			}
 		}
 	}
-	return t.Issue, nil
+	return reports, nil
 }
 
 // Repos returns the repos that this server keeps something of, in lower case.

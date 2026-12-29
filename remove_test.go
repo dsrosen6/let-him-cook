@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -189,10 +190,24 @@ func TestApplyRemovesWhatARenamedJobLeaves(t *testing.T) {
 	contains(t, r.at(0, "builds"), "The job is broken, and issue 500 says so.")
 	r.git("mv", jobFiles+"/jobs/build-issues", jobFiles+"/jobs/nightly")
 	r.commit()
-	contains(t, r.mustApply(), "This removes build-issues", "Issue 500 still reports that the job build-issues is broken.", "job nightly is off")
+	contains(t, r.mustApply(), "This removes build-issues", "Issue 500 still reports a job as broken that is gone.", "job nightly is off")
 	for _, folder := range []string{"starts", "broken"} {
 		if names := namesIn(t, r.state(folder)); len(names) > 0 {
 			t.Errorf("%s still has %q", folder, names)
+		}
+	}
+	// It also finishes what an earlier cook apply couldn't.
+	for _, file := range []string{"starts/build-issues.json", "broken/build-issues.json", "broken/build-issues.json.lock"} {
+		if err := os.WriteFile(r.state(file), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := r.piped(""); err != nil || !strings.Contains(out, "Nothing to apply") {
+		t.Errorf("cook apply: %v\n%s", err, out)
+	}
+	for _, folder := range []string{"starts", "broken"} {
+		if names := namesIn(t, r.state(folder)); len(names) > 0 {
+			t.Errorf("%s has %q again", folder, names)
 		}
 	}
 	for _, unit := range r.userUnits() {
@@ -264,18 +279,86 @@ func TestRemovalOffersToSaveWork(t *testing.T) {
 	}
 }
 
+// Saving twice makes nothing twice.
 func TestRemovalKeepsBranchesOfTheMaintainer(t *testing.T) {
 	t.Parallel()
 	r := withWork(t)
 	r.deleteJob()
 	r.git("branch", workOfWithWork[2])
-	out, err := r.remove("apply", removal{})
-	if err == nil {
-		t.Error("the job was removed, although its work couldn't be saved")
+	theirs := r.hub.git(r.dir, "rev-parse", workOfWithWork[2])
+	want := append(slices.Clone(workOfWithWork), "unfinished/13-20261227T130000Z-2/work")
+	slices.Sort(want)
+	for _, yes := range []string{"no\n", ""} {
+		out, err := r.remove("apply", removal{yes: yes})
+		if (err == nil) != (yes == "") {
+			t.Fatalf("cook apply: %v\n%s", err, out)
+		}
+		contains(t, out, "Saved the branch unfinished/13-20261227T130000Z-2/work")
+		if got := r.savedIn(r.dir); !slices.Equal(got, want) {
+			t.Errorf("the branches are %q, want %q", got, want)
+		}
 	}
-	contains(t, out, "nothing was removed, because this work can't be saved: Issue 13", "answer the offer to save it with no")
-	r.wantJob(true)
+	if now := r.hub.git(r.dir, "rev-parse", workOfWithWork[2]); now != theirs {
+		t.Errorf("the maintainer's branch went from %s to %s", theirs, now)
+	}
+	r.wantJob(false)
+}
+
+// cook unfinished doesn't list it, because the rest of the run's work is in a pull request.
+func TestRemovalOffersWhatAPullRequestLeftOut(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{"apply", "uninstall"} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			r := newScheduled(t)
+			r.mustRun("builds and leaves a change", "12")
+			r.hub.addIssue(13, "Another", "")
+			r.setClock(startOfTests.Add(time.Hour))
+			r.mustRun("builds", "13") // which leaves nothing out
+			r.deleteJob()
+			out := r.mustRemove(command, removal{})
+			contains(t, out, "Issue 12, from the run of 2026-12-27 12:00:00, what isn't in its pull request")
+			lacks(t, out, "Issue 13, from the run", "LOST")
+			if got := r.savedIn(r.dir); !slices.Equal(got, []string{"unfinished/12-20261227T120000Z/unfinished"}) {
+				t.Errorf("the branches are %q\n%s", got, out)
+			}
+			r.wantJob(false)
+		})
+	}
+}
+
+func TestRemovalNamesAnswersThatWaitToBeSent(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t)
+	r.opened("says", nil)
+	r.hub.commentOnPull(comments("Add more.")...)
+	r.answers(map[string]any{"reply": "Done."})
+	r.hub.refusePushes()
+	r.mustFailOn("continues", "100")
 	r.waiting(1)
+	r.deleteJob()
+	out := r.mustRemove("apply", removal{})
+	_, lost, _ := strings.Cut(out, "is LOST then:")
+	contains(t, lost, "The answers to the comments on pull request 100")
+	lacks(t, lost, "from the run of")
+	if got := r.savedIn(r.dir); len(got) != 1 {
+		t.Errorf("the branches are %q\n%s", got, out)
+	}
+}
+
+// Its pull request is open, so nothing of it is lost.
+func TestRemovalNamesLabelsThatGitHubRefused(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t)
+	r.hub.fail("label", 100)
+	if out, err := r.run("builds", "12"); err == nil {
+		t.Errorf("cook run succeeded:\n%s", out)
+	}
+	r.waiting(1)
+	r.deleteJob()
+	out := r.mustRemove("apply", removal{})
+	contains(t, out, "The labels of issue 12 and its pull request, which is open.")
+	lacks(t, out, "LOST", "The answers to")
 }
 
 func TestRemovalAsksAboutRunsThatGoOn(t *testing.T) {
@@ -312,7 +395,7 @@ func TestRemovalAsksAboutRunsThatGoOn(t *testing.T) {
 				r.wantJob(true)
 
 				out := r.mustRemove(command, removal{runs: "e"})
-				contains(t, out, going, "Nothing goes on any more.", "Issue 12, from the run of 2026-12-27 12:00:00")
+				contains(t, out, going, "The schedule of", "is off now, whatever you answer next", "Nothing goes on any more.", "Issue 12, from the run of 2026-12-27 12:00:00")
 				r.wantJob(false)
 				r.wantReady()
 				if got := r.savedIn(r.dir); !slices.Equal(got, []string{"unfinished/12-20261227T120000Z/work"}) {
@@ -382,6 +465,55 @@ func TestRemovalKeepsTheWorkOfAKilledRun(t *testing.T) {
 			r.wantReady()
 		})
 	}
+}
+
+func TestRemovalAsksBeforeWorkIsDeletedThatCannotBeFetched(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{"apply", "uninstall"} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			r := newScheduled(t)
+			byHand := r.hanging("hangs", "12")
+			r.signal(12, syscall.SIGKILL)
+			_ = byHand.Wait()
+			r.deleteJob()
+			broken := r
+			r.server("broken.bundle", "hello\n")
+			broken.env = append(slices.Clone(r.env), "STANDIN_BUNDLE="+filepath.Join(r.madeUpServer.dir, "broken.bundle"))
+			out, err := broken.remove(command, removal{yes: "no\n"})
+			if err == nil {
+				t.Error("it went on without the last word")
+			}
+			_, lost, _ := strings.Cut(out, "is LOST then:")
+			contains(t, lost, "What the interrupted run 12-20261227T120000Z may have made")
+			r.wantJob(true)
+
+			// So once it can be fetched, it still is.
+			out, err = r.remove(command, removal{yes: "no\n"})
+			if err == nil {
+				t.Error("it went on without the last word")
+			}
+			lacks(t, out, "LOST")
+			contains(t, out, "Issue 12, from the run of")
+			if got := r.savedIn(r.dir); !slices.Equal(got, []string{"unfinished/12-20261227T120000Z/work"}) {
+				t.Errorf("the branches are %q\n%s", got, out)
+			}
+		})
+	}
+}
+
+func TestRemovalDeletesAWorkspaceThatCannotBeFetched(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t)
+	byHand := r.hanging("hangs", "12")
+	r.signal(12, syscall.SIGKILL)
+	_ = byHand.Wait()
+	r.deleteJob()
+	r.server("broken.bundle", "hello\n")
+	r.env = append(r.env, "STANDIN_BUNDLE="+filepath.Join(r.madeUpServer.dir, "broken.bundle"))
+	contains(t, r.mustRemove("apply", removal{}), "LOST", "Removed.")
+	r.wantJob(false)
+	r.noWorkspace()
 }
 
 func TestRemovalStopsWhenARunStartsMeanwhile(t *testing.T) {
@@ -526,8 +658,7 @@ func TestUninstallWorksAfterAnInstallationThatStoppedHalfway(t *testing.T) {
 		"only the account": func(i installation) {
 			i.server("account", "let-him-cook:x:999:999:let-him-cook job account:/nonexistent:/usr/sbin/nologin\n")
 		},
-		"only a group": func(i installation) { i.server("group", "let-him-cook:x:999:\n") },
-		"only units":   func(i installation) { i.installUnits() },
+		"only units": func(i installation) { i.installUnits() },
 		"units that don't hold": func(i installation) {
 			i.env = append(i.env, "STANDIN_UNIT=")
 			if _, err := i.install("y\n"); err == nil {
@@ -621,6 +752,66 @@ func TestUninstallLeavesWhatIsNotCooks(t *testing.T) {
 	if i.saved(filepath.Join(i.madeUpServer.dir, "account")) != account || i.saved(filepath.Join(i.madeUpServer.dir, "group")) == "" {
 		t.Error("the account or its group is gone")
 	}
+}
+
+func TestUninstallLeavesAGroupWithoutTheAccount(t *testing.T) {
+	t.Parallel()
+	i := newInstall(t, "259", "holds")
+	const group = "let-him-cook:x:999:\n"
+	i.server("group", group)
+	contains(t, i.mustRemove("uninstall", removal{}), "If it was cook: sudo groupdel let-him-cook")
+	if i.saved(filepath.Join(i.madeUpServer.dir, "group")) != group {
+		t.Error("the group is gone")
+	}
+}
+
+// A person can have put cook's folders and the program elsewhere, with links to them.
+func TestUninstallFollowsLinks(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t)
+	elsewhere := t.TempDir()
+	units, state := filepath.Join(r.home(), ".config/systemd/user"), filepath.Join(r.home(), ".local/state/let-him-cook")
+	for name, path := range map[string]string{"units": units, "state": state, "bin": filepath.Join(r.madeUpServer.dir, "bin")} {
+		target := filepath.Join(elsewhere, name)
+		if err := errors.Join(os.Rename(path, target), os.Symlink(target, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(units, "own.service"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := r.mustRemove("uninstall", removal{})
+	contains(t, out, filepath.Join(elsewhere, "state")+" and "+state, "cook is removed from this server.", "Lingering is left as it is")
+	if names := namesIn(t, elsewhere); !slices.Equal(names, []string{"bin", "units"}) {
+		t.Errorf("there are still %q", names)
+	}
+	if names := r.userUnits(); !slices.Equal(names, []string{"own.service"}) {
+		t.Errorf("the link to the units, or what is there, is wrong: %q", names)
+	}
+	if _, err := os.Lstat(state); !os.IsNotExist(err) {
+		t.Errorf("the link %s is still there", state)
+	}
+	if _, err := os.Lstat(filepath.Join(elsewhere, "bin/cook")); !os.IsNotExist(err) {
+		t.Error("the program is still there")
+	}
+}
+
+// The links are needed most when something is left.
+func TestUninstallEndsWithTheLinksWhenTheProgramStays(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t)
+	out, err := r.remove("uninstall", removal{first: func() {
+		// Then a folder has its name, which can't be deleted like a file.
+		cook := filepath.Join(r.madeUpServer.dir, "bin/cook")
+		if err := errors.Join(os.Remove(cook), os.MkdirAll(filepath.Join(cook, "full"), 0o700)); err != nil {
+			t.Error(err)
+		}
+	}})
+	if err == nil {
+		t.Error("the program couldn't be deleted, and cook uninstall says nothing")
+	}
+	contains(t, out, "all but the program is removed", "delete that file by hand", "https://claude.ai/settings/claude-code")
+	lacks(t, out, "cook is removed from this server.")
 }
 
 func TestUninstallDeletesTheGroupThatUserdelLeaves(t *testing.T) {

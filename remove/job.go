@@ -39,7 +39,8 @@ func Repo(ctx context.Context, ask *Asker, r run.Runner, clone string, confirm f
 	if err := EndRuns(ctx, ask, r.Home, r.Repo); err != nil {
 		return err
 	}
-	if err := r.Rescue(ctx); err != nil {
+	unfetched, err := r.Rescue(ctx)
+	if err != nil {
 		return fmt.Errorf("nothing was removed, because what a killed run left can't be kept: %w\n"+
 			"cook install repairs the job unit, which that needs. Then run cook apply again", err)
 	}
@@ -47,6 +48,7 @@ func Repo(ctx context.Context, ask *Asker, r run.Runner, clone string, confirm f
 	if err != nil {
 		return err
 	}
+	work.addUnfetched(r.Repo, unfetched)
 	fmt.Fprintf(out, "\nThis is removed from this server for good: the timers of %s, its approved copy, logs and records, and the runner's own clone.\n", r.Repo)
 	work.sayLost(out)
 	fmt.Fprintln(out, "\nThese stay:")
@@ -57,8 +59,15 @@ func Repo(ctx context.Context, ask *Asker, r run.Runner, clone string, confirm f
 	if err := confirm(); err != nil {
 		return err
 	}
-	if _, err := seal(ctx, r.Home, "cook apply", work); err != nil {
+	restore, err := seal(ctx, r.Home, "cook apply", work)
+	if err != nil {
 		return err
+	}
+	if len(unfetched) > 0 {
+		if err := r.EndInterrupted(ctx); err != nil {
+			return errors.Join(fmt.Errorf("nothing was removed, but the schedule is off until cook resume: %w; "+
+				"cook install repairs the job unit, which that needs. Then run cook apply again", err), restore())
+		}
 	}
 	if err := drop(ctx, r.Home, r.Repo); err != nil {
 		return fmt.Errorf("%w; fix that and run cook apply again", err)
@@ -104,8 +113,10 @@ func EndRuns(ctx context.Context, ask *Asker, home string, repos ...string) erro
 		return errors.New("nothing was changed, because the answer was neither w nor e")
 	}
 	for _, repo := range repos {
-		if err := turnOff(ctx, home, repo); err != nil {
+		if off, err := turnOff(ctx, home, repo); err != nil {
 			return err
+		} else if off {
+			fmt.Fprintf(out, "The schedule of %s is off now, whatever you answer next. cook resume turns it on again.\n", repo)
 		}
 	}
 	for _, repo := range busy {
@@ -117,15 +128,32 @@ func EndRuns(ctx context.Context, ask *Asker, home string, repos ...string) erro
 	return nil
 }
 
-func turnOff(ctx context.Context, home, repo string) error {
-	has, err := schedule.Has(home, repo)
+// Quiet turns the schedule of a repo off, and returns an error when something goes on all
+// the same.
+func Quiet(ctx context.Context, home, repo string) error {
+	if _, err := turnOff(ctx, home, repo); err != nil {
+		return err
+	}
+	g, err := run.GoingOn(ctx, home, repo)
+	if err != nil {
+		return err
+	}
+	if g.Any() {
+		return fmt.Errorf("a run of %s started in the meantime", repo)
+	}
+	return nil
+}
+
+// turnOff turns the schedule of a repo off, if it has one.
+func turnOff(ctx context.Context, home, repo string) (has bool, err error) {
+	has, err = schedule.Has(home, repo)
 	if err == nil && has {
 		err = schedule.TurnOff(ctx, home, repo)
 	}
 	if err != nil {
-		return fmt.Errorf("turning the schedule of %s off: %w", repo, err)
+		return false, fmt.Errorf("turning the schedule of %s off: %w", repo, err)
 	}
-	return nil
+	return has, nil
 }
 
 // kept is the work that is only on this server, of one or more repos.
@@ -146,6 +174,12 @@ func (k *kept) add(other kept) {
 	}
 }
 
+func (k *kept) addUnfetched(repo string, runs []string) {
+	for _, run := range runs {
+		k.lost = append(k.lost, fmt.Sprintf("%s: What the interrupted run %s may have made, because it can't be fetched", repo, run))
+	}
+}
+
 func (k *kept) sayLost(out io.Writer) {
 	if len(k.lost) == 0 {
 		return
@@ -156,12 +190,23 @@ func (k *kept) sayLost(out io.Writer) {
 	}
 }
 
+// workOf returns all work of a repo that git can save: what is unfinished, what is finished
+// and waits to be pushed, and what runs left out of their pull requests.
+func workOf(home, repo string) ([]run.Unfinished, error) {
+	all, err := run.ListUnfinished(home, repo)
+	if err != nil {
+		return nil, err
+	}
+	leftOut, err := run.ListLeftOut(home, repo)
+	return append(all, leftOut...), err
+}
+
 // saveWork lists the unfinished work of a repo, and the finished work that waits to be
 // pushed, and offers to save it as local branches. Without a clone, it asks for one.
 func saveWork(ctx context.Context, ask *Asker, home, repo, clone string) (kept, error) {
 	out := ask.Out
 	k := kept{repos: []string{repo}, known: map[string]bool{}}
-	all, err := run.ListUnfinished(home, repo)
+	all, err := workOf(home, repo)
 	if err != nil {
 		return kept{}, fmt.Errorf("listing the unfinished work of %s: %w", repo, err)
 	}
@@ -179,12 +224,14 @@ func saveWork(ctx context.Context, ask *Asker, home, repo, clone string) (kept, 
 		fmt.Fprintf(out, "  - %s\n", u)
 	}
 	for _, r := range waiting {
-		if !k.known[repo+" "+r.Run] { // it has no commits
-			k.known[repo+" "+r.Run] = true
+		if r.FollowUp { // also beside commits, which are listed above
 			line := fmt.Sprintf("The answers to the comments on pull request %d, finished and waiting to be sent", r.Number)
 			k.lost = append(k.lost, fmt.Sprintf("%s: %s", repo, line))
 			fmt.Fprintf(out, "  - %s. No branch can hold them.\n", line)
+		} else if !k.known[repo+" "+r.Run] {
+			fmt.Fprintf(out, "  - The labels of issue %d and its pull request, which is open. GitHub couldn't be told about them, so correct them by hand.\n", r.Number)
 		}
+		k.known[repo+" "+r.Run] = true
 	}
 	for _, r := range waiting {
 		fmt.Fprintf(out, "To have the finished work of %d on GitHub instead, stop here and run in a clone of %s: cook run %d\n", r.Number, repo, r.Number)
@@ -213,7 +260,7 @@ func saveWork(ctx context.Context, ask *Asker, home, repo, clone string) (kept, 
 	}
 	for _, u := range all {
 		for _, bundle := range u.Bundles {
-			saved, err := workspace.Save(ctx, run.Clone(home, repo), u.Run, bundle, clone, u.Branches(bundle))
+			saved, err := workspace.Save(ctx, run.Clone(home, repo), u.Run, bundle, clone, u.Branches(bundle), u.LeftOut && filepath.Base(bundle) == workspace.Bundle)
 			if err != nil {
 				return kept{}, fmt.Errorf("nothing was removed, because this work can't be saved: %s: %w\n"+
 					"To remove it all the same, answer the offer to save it with no", u, err)
@@ -292,7 +339,7 @@ func seal(ctx context.Context, home, command string, k kept) (restore func() err
 	}
 	for _, repo := range k.repos {
 		err := func() error {
-			if err := turnOff(ctx, home, repo); err != nil {
+			if _, err := turnOff(ctx, home, repo); err != nil {
 				return err
 			}
 			put, err := job.Withdraw(home, repo)
@@ -310,14 +357,10 @@ func seal(ctx context.Context, home, command string, k kept) (restore func() err
 }
 
 func unchanged(ctx context.Context, home, repo string, k kept) error {
-	g, err := run.GoingOn(ctx, home, repo)
-	if err != nil {
+	if err := Quiet(ctx, home, repo); err != nil {
 		return err
 	}
-	if g.Any() {
-		return fmt.Errorf("a run of %s started in the meantime", repo)
-	}
-	all, err := run.ListUnfinished(home, repo)
+	all, err := workOf(home, repo)
 	if err != nil {
 		return err
 	}
@@ -350,7 +393,14 @@ func drop(ctx context.Context, home, repo string) error {
 // dropEmpty deletes a folder and those above it, up to the first that isn't empty. It
 // leaves the one named last alone.
 func dropEmpty(folder, last string) {
-	for folder != last && strings.HasPrefix(folder, last+"/") && os.Remove(folder) == nil {
+	for folder != last && strings.HasPrefix(folder, last+"/") {
+		// os.Remove also deletes a link to a folder that isn't empty.
+		if info, err := os.Lstat(folder); err != nil && !errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
+			return
+		}
+		if err := os.Remove(folder); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return
+		}
 		folder = filepath.Dir(folder)
 	}
 }

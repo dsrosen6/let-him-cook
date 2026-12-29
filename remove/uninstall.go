@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/user"
@@ -74,7 +75,8 @@ func (s Server) All(ctx context.Context, ask *Asker) error {
 		fmt.Fprintf(out, "  - The job of %s: its timers, approved copy, logs and records, and the runner's own clone\n", repo)
 	}
 	fmt.Fprintf(out, "  - Every other unit of cook's in %s\n", schedule.Folder(s.Home))
-	fmt.Fprintf(out, "  - %s, with the GitHub App's key and the usage figures\n", job.ServerFolder(s.Home))
+	folders := install.WithTarget(job.ServerFolder(s.Home))
+	fmt.Fprintf(out, "  - %s, with the GitHub App's key and the usage figures\n", strings.Join(folders, " and "))
 	for _, program := range programs {
 		fmt.Fprintf(out, "  - The program %s\n", program)
 	}
@@ -104,7 +106,7 @@ func (s Server) All(ctx context.Context, ask *Asker) error {
 	}
 	fmt.Fprintln(out)
 	if err := commands.Run(ctx, out); err != nil {
-		return errors.Join(again(err), restore())
+		return errors.Join(again(err), errors.New("every schedule is off until cook resume"), restore())
 	}
 	for _, repo := range repos {
 		if err := drop(ctx, s.Home, repo); err != nil {
@@ -114,29 +116,34 @@ func (s Server) All(ctx context.Context, ask *Asker) error {
 	if err := schedule.RemoveAll(ctx, s.Home); err != nil {
 		return again(fmt.Errorf("removing the timers: %w", err))
 	}
-	if err := os.RemoveAll(job.ServerFolder(s.Home)); err != nil {
-		return again(err)
+	for _, folder := range folders {
+		if err := os.RemoveAll(folder); err != nil {
+			return again(err)
+		}
 	}
 	for _, folder := range []string{schedule.Folder(s.Home), filepath.Dir(job.ServerFolder(s.Home))} {
 		dropEmpty(folder, s.Home)
 	}
 	// The last, because everything before it can be tried again only with the program.
+	var left error
 	for _, program := range programs {
 		if slices.Contains(protected, program) {
 			continue
 		}
-		if err := os.Remove(program); err != nil {
-			return fmt.Errorf("all but the program is removed: %w; delete that file by hand", err)
+		if err := os.Remove(program); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			left = errors.Join(left, fmt.Errorf("%w; delete that file by hand", err))
 		}
 	}
 	if err := last.Run(ctx, out); err != nil {
-		err = fmt.Errorf("all but the program is removed: %w; run that command by hand", err)
-		s.farewell(out, repos, pages, oldTokens)
-		return err
+		left = errors.Join(left, fmt.Errorf("%w; run that command by hand", err))
 	}
-	fmt.Fprintln(out, "\ncook is removed from this server.")
+	if left != nil {
+		left = fmt.Errorf("all but the program is removed: %w", left)
+	} else {
+		fmt.Fprintln(out, "\ncook is removed from this server.")
+	}
 	s.farewell(out, repos, pages, oldTokens)
-	return nil
+	return left
 }
 
 func again(err error) error { return fmt.Errorf("%w; fix that and run cook uninstall again", err) }
@@ -151,7 +158,8 @@ func (s Server) keepWork(ctx context.Context, ask *Asker, repos []string) (kept,
 			return kept{}, err
 		}
 		var unsaved []string
-		if err := r.Rescue(ctx); err != nil {
+		unfetched, err := r.Rescue(ctx)
+		if err != nil {
 			if ctx.Err() != nil {
 				return kept{}, errors.New("nothing was removed, because it was interrupted")
 			}
@@ -170,6 +178,7 @@ func (s Server) keepWork(ctx context.Context, ask *Asker, repos []string) (kept,
 			return kept{}, err
 		}
 		k.lost = append(k.lost, unsaved...)
+		k.addUnfetched(repo, unfetched)
 		all.add(k)
 	}
 	return all, nil
@@ -208,7 +217,9 @@ func (s Server) programs() (all, protected []string, err error) {
 	}
 	// Another program that is called cook stays.
 	if typed, err := exec.LookPath("cook"); err == nil {
-		if real, err := filepath.EvalSymlinks(typed); err == nil && real != typed && slices.Contains(named, real) {
+		// It can also be the same file, with a link further up in its path.
+		info, err := os.Lstat(typed)
+		if real, realErr := filepath.EvalSymlinks(typed); err == nil && realErr == nil && info.Mode()&fs.ModeSymlink != 0 && slices.Contains(named, real) {
 			add(typed)
 		}
 	}

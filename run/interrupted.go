@@ -61,6 +61,10 @@ func (r Runner) deleteSpace(ctx context.Context, space workspace.Workspace) erro
 // themselves, left on the server: job units, workspaces, programs and git's lock files.
 // What fails is tried again at the next start.
 func (r Runner) endInterrupted(ctx context.Context) error {
+	return r.endEach(ctx, r.endRun)
+}
+
+func (r Runner) endEach(ctx context.Context, end func(ctx context.Context, run string) error) error {
 	entries, err := os.ReadDir(runsFolder(r.Home, r.Repo))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -81,7 +85,7 @@ func (r Runner) endInterrupted(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := r.endRun(ctx, entry.Name()); err != nil {
+		if err := end(ctx, entry.Name()); err != nil {
 			// The others would most likely fail the same way, and each takes a while.
 			return fmt.Errorf("deleting what the interrupted run %s left behind: %w", entry.Name(), err)
 		}
@@ -90,6 +94,17 @@ func (r Runner) endInterrupted(ctx context.Context) error {
 }
 
 func (r Runner) endRun(ctx context.Context, run string) error {
+	return r.endRunOr(ctx, run, func(err error) error {
+		// Without a repo in the workspace there is nothing to fetch, and a bundle from
+		// before stays.
+		fmt.Fprintf(r.Out, "The interrupted run %s left no work that can be fetched: %v\n", run, err)
+		return nil
+	})
+}
+
+// endRunOr has unfetched decide about a run whose work can't be fetched. If that returns an
+// error, the workspace stays.
+func (r Runner) endRunOr(ctx context.Context, run string, unfetched func(error) error) error {
 	folder := runFolder(r.Home, r.Repo, run)
 	programs := filepath.Join(folder, programsFolder)
 	if _, err := os.Stat(programs); errors.Is(err, fs.ErrNotExist) {
@@ -116,10 +131,10 @@ func (r Runner) endRun(ctx context.Context, run string) error {
 	for _, space := range spaces {
 		space.Folder = folder
 		if space.IsOwn() && !strings.HasPrefix(run, againName) && !isFinished(r.Home, r.Repo, run) {
-			// Without a repo in the workspace there is nothing to fetch, and a bundle from
-			// before stays.
 			if work, err := space.Fetch(ctx); err != nil {
-				fmt.Fprintf(r.Out, "The interrupted run %s left no work that can be fetched: %v\n", run, err)
+				if err := unfetched(err); err != nil {
+					return err
+				}
 			} else if work != (workspace.Work{}) {
 				fmt.Fprintf(r.Out, "What the interrupted run %s made is kept in %s\n", run, filepath.Join(folder, workspace.Bundle))
 			}

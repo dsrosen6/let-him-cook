@@ -92,7 +92,7 @@ func Removal(ctx context.Context) (commands Commands, stays []string, err error)
 	var folders []string
 	for _, folder := range []string{jobunit.State, jobunit.Cache} {
 		if _, err := os.Lstat(folder); err == nil {
-			folders = append(folders, folder)
+			folders = append(folders, WithTarget(folder)...)
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return nil, nil, err
 		}
@@ -103,24 +103,35 @@ func Removal(ctx context.Context) (commands Commands, stays []string, err error)
 	}
 
 	exists, err := accountExists(ctx)
-	switch {
-	case errors.Is(err, errNotOurs):
-		stays = append(stays, fmt.Sprintf("The account %s, because cook didn't make it.", jobunit.Account))
+	if errors.Is(err, errNotOurs) {
+		return commands, append(stays, fmt.Sprintf("The account %s, because cook didn't make it.", jobunit.Account)), nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	switch left, err := groupIsThere(ctx); {
 	case err != nil:
 		return nil, nil, err
 	case exists:
 		add("userdel", jobunit.Account)
-	}
-	if err != nil {
-		return commands, stays, nil // the group is that of the other account
-	}
-	if left, err := groupIsThere(ctx); err != nil {
-		return nil, nil, err
-	} else if left {
 		commands = append(commands, rootCommand{argv: []string{"sudo", "groupdel", jobunit.Account},
 			needed: groupIsThere, when: "only if the group is still there by then"})
+	case left:
+		// Nothing marks a group as cook's, and with one that was there before, cook install
+		// stops at making the account.
+		stays = append(stays, fmt.Sprintf("The group %s, because without its account nothing shows who made it. If it was cook: sudo groupdel %s", jobunit.Account, jobunit.Account))
 	}
 	return commands, stays, nil
+}
+
+// WithTarget returns a path, and before it where it leads if it is a link.
+func WithTarget(path string) []string {
+	if info, err := os.Lstat(path); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		if target, err := filepath.EvalSymlinks(path); err == nil {
+			return []string{target, path}
+		}
+	}
+	return []string{path}
 }
 
 // groupIsThere says whether the group of the job account exists. On most servers userdel

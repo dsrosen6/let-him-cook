@@ -65,7 +65,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, home string, runner f
 		fmt.Fprintf(out, "The approved copy of %s is damaged, so everything is shown as new:\n\n", repo)
 	case same(approved, files):
 		fmt.Fprintf(out, "Nothing to apply. The approved copy of %s is the same as the last commit.\n", repo)
-		return setUpTimers(ctx, out, home, repo, now)
+		return setUp(ctx, out, home, repo, now)
 	default:
 		fmt.Fprintf(out, "Changes since the approved copy of %s:\n\n", repo)
 	}
@@ -100,23 +100,16 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, home string, runner f
 	if err := confirm(ctx, ask, "apply", "applied"); err != nil {
 		return err
 	}
+	if len(gone) > 0 {
+		if err := remove.Quiet(ctx, home, repo); err != nil {
+			return fmt.Errorf("nothing was applied, but the schedule is off until cook resume: %w; run cook apply again", err)
+		}
+	}
 	if err := job.Approve(home, repo, files); err != nil {
 		return fmt.Errorf("saving the approved copy: %w", err)
 	}
 	fmt.Fprintf(out, "Applied. This is now the approved copy of %s.\n", repo)
-	if err := setUpTimers(ctx, out, home, repo, now); err != nil {
-		return err
-	}
-	for _, name := range gone {
-		report, err := run.ForgetJob(home, repo, name)
-		if err != nil {
-			return fmt.Errorf("deleting what was noted about the job %s: %w", name, err)
-		}
-		if report != 0 {
-			fmt.Fprintf(out, "Issue %d still reports that the job %s is broken. Close it by hand.\n", report, name)
-		}
-	}
-	return nil
+	return setUp(ctx, out, home, repo, now)
 }
 
 // goneJobs returns the names of the jobs that are in before and not in now.
@@ -161,11 +154,19 @@ func removeJob(ctx context.Context, ask *remove.Asker, in io.Reader, home, repo 
 	return remove.Repo(ctx, ask, r, strings.TrimSuffix(clone, "\n"), func() error { return confirm(ctx, ask, "remove", "removed") })
 }
 
-// setUpTimers also runs when there is nothing to apply, to repair what is missing.
-func setUpTimers(ctx context.Context, out io.Writer, home, name string, repo job.Repo) error {
+// setUp makes the timers of the jobs, and removes what jobs left that are gone. It also
+// runs when there is nothing to apply, to repair or finish that.
+func setUp(ctx context.Context, out io.Writer, home, name string, repo job.Repo) error {
 	if err := schedule.SetUp(ctx, home, name, repo.Jobs, out); err != nil {
 		return fmt.Errorf("the approved copy is up to date, but its start times couldn't be set up: %w; "+
 			"fix that and run cook apply again", err)
+	}
+	reports, err := run.ForgetOthers(home, name, repo.Jobs)
+	for _, number := range reports {
+		fmt.Fprintf(out, "Issue %d still reports a job as broken that is gone. Close it by hand.\n", number)
+	}
+	if err != nil {
+		return fmt.Errorf("deleting what was noted about jobs that are gone: %w", err)
 	}
 	return nil
 }

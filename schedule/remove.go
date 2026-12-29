@@ -89,7 +89,7 @@ func RemoveAll(ctx context.Context, home string) error {
 	}
 	var targets []string
 	for _, path := range paths {
-		if name := filepath.Base(path); filepath.Dir(path) == Folder(home) && filepath.Ext(name) == ".target" {
+		if name := filepath.Base(path); filepath.Ext(name) == ".target" && !slices.Contains(targets, name) {
 			targets = append(targets, name)
 		}
 	}
@@ -110,8 +110,12 @@ func RemoveAll(ctx context.Context, home string) error {
 
 // ofCook returns every path in the folder of the units that is cook's by its name.
 func ofCook(home string) ([]string, error) {
+	folder := Folder(home)
+	if target, err := filepath.EvalSymlinks(folder); err == nil {
+		folder = target // WalkDir doesn't follow a link
+	}
 	var paths []string
-	err := filepath.WalkDir(Folder(home), func(path string, entry fs.DirEntry, err error) error {
+	err := filepath.WalkDir(folder, func(path string, entry fs.DirEntry, err error) error {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
