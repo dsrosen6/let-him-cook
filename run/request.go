@@ -245,13 +245,44 @@ func (r reader) trusts(ctx context.Context, account Account) (bool, error) {
 func (t Text) byRunner() bool   { return t.Author.Own }
 func (t Text) isQuestion() bool { return t.byRunner() && strings.HasPrefix(t.Body, questionTag) }
 
-// visible returns the text without the HTML comments that GitHub hides on the page,
-// and whether there were any. The tag of the runner's question is hidden too, and doesn't count.
-func (t Text) visible() (string, bool) {
+// visible returns the text without what GitHub doesn't show on the page, and the kinds
+// of that and of what is hard to see there. What the runner puts into its own texts, its
+// tag and the characters that disable mentions, doesn't count.
+func (t Text) visible() (string, kinds) {
+	body := t.Body
 	if t.isQuestion() {
-		return withoutHidden(strings.TrimPrefix(t.Body, questionTag))
+		body = strings.TrimPrefix(body, questionTag)
 	}
-	return withoutHidden(t.Body)
+	if t.byRunner() {
+		body = strings.ReplaceAll(body, nothing, "")
+	}
+	return withoutHidden(body)
+}
+
+// kindsIn returns the kinds of hidden and hard to see text in any of the texts.
+func kindsIn(texts []Text) kinds {
+	var all kinds
+	for _, t := range texts {
+		_, found := t.visible()
+		all |= found
+	}
+	return all
+}
+
+// removedFrom and hardToSeeOn say which kinds of text there were, or nothing. Neither
+// repeats the text, because it would get in that way.
+func (k kinds) removedFrom(where string) string {
+	if k = k.removed(); k == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Removed from %s: %s that GitHub doesn't show on the page.", where, k)
+}
+
+func (k kinds) hardToSeeOn(where, who string) string {
+	if k = k.hardToSee(); k == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Hard to see %s: %s. Whoever %s may not have noticed them.", where, k, who)
 }
 
 func (p part) texts() []Text { return append([]Text{p.Body}, p.Comments...) }
@@ -416,9 +447,10 @@ func (r request) copied(folder, mark, use string) string {
 
 func (p part) render(b *strings.Builder, mark string) {
 	if !p.bodyLeftOut {
-		// GitHub hides nothing in a title.
+		// GitHub shows a title as it is written.
+		title, _ := withoutInvisible(p.Title)
 		body, _ := p.Body.visible()
-		fmt.Fprintf(b, "# %s\n\n%s\n", p.Title, body)
+		fmt.Fprintf(b, "# %s\n\n%s\n", title, body)
 	}
 	for _, comment := range p.Comments {
 		by := comment.Author.Name
@@ -430,8 +462,8 @@ func (p part) render(b *strings.Builder, mark string) {
 	}
 }
 
-// missing says in a line for each reason what of an issue isn't in the copy, or
-// nothing.
+// missing says in a line for each reason what of an issue isn't in the copy, and what
+// is in it but hard to see on the page, or nothing.
 func (p part) missing() string {
 	const rule = "Only text from people with write access to this repo and the runner's own questions are copied."
 	var left []string
@@ -453,8 +485,15 @@ func (p part) missing() string {
 	if p.tooLate > 0 {
 		lines = append(lines, fmt.Sprintf("Left out of issue %s: %d comments from after the pull request opened. What counts since then is on the pull request.", p.Ref, p.tooLate))
 	}
-	if slices.ContainsFunc(p.texts(), func(t Text) bool { _, hidden := t.visible(); return hidden }) {
-		lines = append(lines, fmt.Sprintf("Removed from the text of issue %s: HTML comments that GitHub doesn't show on the page.", p.Ref))
+	_, found := withoutInvisible(p.Title)
+	found |= kindsIn(p.texts())
+	for _, line := range []string{
+		found.removedFrom(fmt.Sprintf("the text of issue %s", p.Ref)),
+		found.hardToSeeOn(fmt.Sprintf("on the page of issue %s", p.Ref), "marked it ready"),
+	} {
+		if line != "" {
+			lines = append(lines, line)
+		}
 	}
 	return strings.Join(lines, "\n")
 }

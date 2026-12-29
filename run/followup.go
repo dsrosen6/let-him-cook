@@ -345,8 +345,9 @@ func (f *followed) render(b *strings.Builder, mark string) {
 		list("earlier_comments", f.earlier)
 	}
 	if !f.textLeftOut {
+		title, _ := withoutInvisible(f.Title)
 		body, _ := f.Body.visible()
-		say("<pull_request-%s number=\"%d\">\n# %s\n\n%s\n</pull_request-%s>\n\n", mark, f.Number, f.Title, strings.TrimSpace(body), mark)
+		say("<pull_request-%s number=\"%d\">\n# %s\n\n%s\n</pull_request-%s>\n\n", mark, f.Number, title, strings.TrimSpace(body), mark)
 	}
 	var left []string
 	if f.textLeftOut {
@@ -359,9 +360,38 @@ func (f *followed) render(b *strings.Builder, mark string) {
 	if len(left) > 0 {
 		say("Left out of pull request %d: %s. Only text from people with write access to this repo is copied.\n\n", f.Number, strings.Join(left, " and "))
 	}
-	if slices.ContainsFunc(f.unanswered, func(c Comment) bool { _, hidden := c.visible(); return hidden }) {
-		say("Removed from the new comments: HTML comments that GitHub doesn't show on the page.\n\n")
+	fromPeople := func(comments []Comment) kinds {
+		return kindsIn(slices.DeleteFunc(textsOf(comments), Text.byRunner))
 	}
+	for _, group := range []struct {
+		where, who string
+		found      kinds
+	}{
+		{"the new comments", "wrote them", fromPeople(f.unanswered)},
+		{"the earlier comments", "wrote them", fromPeople(f.earlier)},
+		{fmt.Sprintf("the text of pull request %d", f.Number), "wrote it", f.ownKinds()},
+	} {
+		for _, line := range []string{group.found.removedFrom(group.where), group.found.hardToSeeOn("in "+group.where, group.who)} {
+			if line != "" {
+				say("%s\n\n", line)
+			}
+		}
+	}
+}
+
+// ownTag is a whole hidden tag of the runner.
+var ownTag = regexp.MustCompile(regexp.QuoteMeta(hiddenTag) + `[^<>]*-->`)
+
+// ownKinds returns the kinds of hidden and hard to see text in the pull request's own
+// title and text, which others can edit. What the runner put there doesn't count.
+func (f *followed) ownKinds() kinds {
+	if f.textLeftOut {
+		return 0
+	}
+	_, inTitle := withoutInvisible(strings.ReplaceAll(f.Title, nothing, ""))
+	body := f.Body
+	body.Body = ownTag.ReplaceAllString(body.Body, "")
+	return inTitle | kindsIn([]Text{body})
 }
 
 // render writes a comment. The advice is what to do when some of it is missing.
