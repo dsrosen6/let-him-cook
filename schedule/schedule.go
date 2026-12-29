@@ -226,19 +226,30 @@ func installed(home, repo string) (map[string]string, error) {
 
 // warnOfLingering says how to turn lingering on for this account, if it is off.
 func warnOfLingering(ctx context.Context, out io.Writer) error {
-	account, err := user.Current()
-	if err != nil {
-		return fmt.Errorf("looking for the name of this account: %w", err)
-	}
-	lingers, err := lingering(ctx, account.Uid)
+	command, err := LingeringOff(ctx)
 	if err != nil {
 		return err
 	}
-	if !lingers {
-		fmt.Fprintf(out, "Lingering is off for this account, so nothing would start while nobody is logged in. "+
-			"Turn it on with: loginctl enable-linger %s\n", account.Username)
+	if command != "" {
+		fmt.Fprintf(out, "%s Turn it on with: %s\n", NoLingering, command)
 	}
 	return nil
+}
+
+// NoLingering says what it means that lingering is off.
+const NoLingering = "Lingering is off for this account, so nothing would start while nobody is logged in."
+
+// LingeringOff returns the command that turns lingering on for this account, or nothing
+// when it is on.
+func LingeringOff(ctx context.Context) (command string, err error) {
+	account, err := user.Current()
+	if err != nil {
+		return "", fmt.Errorf("looking for the name of this account: %w", err)
+	}
+	if lingers, err := lingering(ctx, account.Uid); err != nil || lingers {
+		return "", err
+	}
+	return "loginctl enable-linger " + account.Username, nil
 }
 
 // lingering says whether this account's own systemd runs while nobody is logged in.

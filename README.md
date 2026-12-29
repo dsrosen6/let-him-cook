@@ -47,6 +47,7 @@ The run goes on in the background, and the terminal only follows it: Ctrl-C or c
 
 | Command, in a clone | What it does |
 |---|---|
+| `cook status` | Explains the whole job, as [below](#what-the-job-is-doing) |
 | `cook status 12` | Shows the runs of issue or pull request 12: the step that one is at, or how it ended and what to do. For a number that waits in a list, as below, it shows the list and what comes before the number. It asks GitHub nothing. |
 | `cook logs 12` | Prints their full logs: what the run said, what its sessions were asked, each message of theirs as a line of JSON, and what the checks printed |
 | `cook stop 12` | Ends the run, keeps its work, and hands the issue or pull request to a person. Also drops finished work that waits to be pushed, and takes a number that waits off its list. |
@@ -99,7 +100,7 @@ A start time sets off a shift, which takes one run after another:
 
 A run that reaches a real usage limit ends, the shift ends too, and the issue or pull request stays as it was. That isn't a try. That goes for a build, for a reply to comments and for a conflict. When the next run of the same issue or pull request ends that way too, it is handed to a person. When a session ends without a word, a reading shows whether that was at a limit. If none can be made, the run and the shift end, and that isn't a try either.
 
-What the shifts and the crash reporter did is in `journalctl --user -u 'let-him-cook-*'`, and `cook status 12` shows the runs.
+What the shifts and the crash reporter did is in `journalctl --user -u 'let-him-cook-*'`. `cook status` shows how the last start ended, and `cook status 12` shows the runs.
 
 A job is broken when it can't work until a person fixes something other than an issue or pull request. One issue on GitHub then says so, with the label `waiting`:
 
@@ -227,6 +228,18 @@ When the version of Claude Code on the server isn't the one that last worked, `c
 The copy of the issue holds only text that somebody with write access stands behind. The issue's own title and text are always in it, because a person chose it to be built. Around it come the comments, the parent issue and the issues it mentions, as far as everyone who wrote or edited them is a person with write access to the repo and not a bot. HTML comments are removed from all of it, because GitHub doesn't show them to whoever reads the page. The session is told what was left out or removed. When an earlier pull request for the issue was closed without being merged, the copy also holds the comments on it, by the same rule: those on the pull request, reviews, and their comments on lines. It gets images as files, and the tags around the copied text have names that no text can know in advance.
 
 Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake GitHub and an imitation of the Claude API.
+
+## What the job is doing
+
+`cook status`, run in a clone, says what the job is doing, when it starts next, and why it isn't doing more. It starts no session and changes nothing.
+
+- **State:** whether the job is working, idle, paused or broken, why the last start ended, and the next start
+- **What needs you:** each problem with the smallest fix, as a command when there is one. Examples are a broken job, job files in the last commit that differ from the approved copy, finished work that waits to be pushed, a list that ended before every number had its turn, and a removal that stopped partway.
+- **Steps that the job skips:** those that the repo's docs ask for and the newest finished work went without
+- **Usage:** the last figures with their age, and which start times they hold back
+- **From GitHub:** what waits on a person, what is next, and why each other ready issue isn't picked
+
+When GitHub can't be reached or the approved copy is damaged, it shows the rest and says what it couldn't read. It exits with 0 whenever it could show the job, also when that is broken.
 
 ## Removing it
 

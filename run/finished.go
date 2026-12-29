@@ -116,6 +116,11 @@ func (r Runner) publishFinished(ctx context.Context, reviews *reviews, b built, 
 		if err := space.Keep(ctx, f.Commit); err != nil {
 			return fmt.Errorf("keeping the commits that are about to be published: %w", err)
 		}
+		r.kept.Skipped = []string{}
+		for _, step := range f.Summary.Answer.Skipped {
+			r.kept.Skipped = append(r.kept.Skipped, r.withoutPaths(step, space.Run))
+		}
+		r.save()
 	}
 	if err := r.saveFinished(f); err != nil {
 		return err

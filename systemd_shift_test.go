@@ -91,6 +91,7 @@ func TestSystemdTimersSetOffShifts(t *testing.T) {
 		t.Errorf("these issues were built: %v", got)
 	}
 	contains(t, r.must("status", "12"), "by the schedule", "It opened a pull request")
+	contains(t, r.must("status"), "The job build-issues of ", "Last start: ", "Next start: ", "Waits on a person:")
 	state, _ := exec.CommandContext(t.Context(), "loginctl", "show-user", "--property=State", "--value", fmt.Sprint(os.Getuid())).Output()
 	t.Logf("to logind, the account is %s", state) // lingering, when nobody is logged in
 }

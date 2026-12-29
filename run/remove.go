@@ -257,7 +257,7 @@ func OnGitHub(home, repo string) (inProgress, reports []int, err error) {
 // gone. The records, the logs and the work belong to the repo. It returns the issues that
 // report such a job as broken.
 func ForgetOthers(home, repo string, jobs []job.Job) (reports []int, err error) {
-	for _, path := range []string{notePath(home, repo, "*"), troublePath(home, repo, "*")} {
+	for _, path := range []string{notePath(home, repo, "*"), endPath(home, repo, "*"), troublePath(home, repo, "*")} {
 		// The lock files too, which can be there alone.
 		files, err := filepath.Glob(path + "*")
 		if err != nil {

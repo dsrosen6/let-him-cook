@@ -416,13 +416,24 @@ func reportTag(jobName string) string { return fmt.Sprintf("%s broken %s -->", h
 // each cause, with nothing in it but names from the job files. What was printed, and
 // where, stays on the server.
 func (t trouble) text(repo job.Repo, jobName string) string {
+	what, fix := t.explain(repo)
+	return fmt.Sprintf("%s\nThe scheduled job %s has been broken since %s, so it starts no work.\n\n**What happened:** %s\n\n**To fix it:** %s\n\n"+
+		"Each start time tries again, and the runner closes this issue once the job works. "+
+		"The details are only on the server: `"+journal+"`",
+		reportTag(jobName), prompt.Code(jobName), t.Since.UTC().Format("2006-01-02 at 15:04 UTC"), what, fix)
+}
+
+// journal is the command that shows what the shifts and the crash reporter said.
+const journal = "journalctl --user -u 'let-him-cook-*'"
+
+// explain says in Markdown what broke the job, and the smallest fix.
+func (t trouble) explain(repo job.Repo) (what, fix string) {
 	var labels []string
 	for _, name := range t.Names {
 		labels = append(labels, prompt.Code(name))
 	}
 	base := prompt.Code(repo.Base)
 	const apply = ", commit it and run `cook apply`."
-	var what, fix string
 	cause := t.Cause
 	if !t.isClear() && t.Cause != NoUsage {
 		cause = MayPass // such as a first crash after a day without the network
@@ -451,6 +462,12 @@ func (t trouble) text(repo job.Repo, jobName string) string {
 	case BaseGone:
 		what = fmt.Sprintf("The base branch %s is gone.", base)
 		fix = "Bring it back, or correct `base` in `repo.toml`" + apply
+	case IssuesOff:
+		what = "GitHub Issues is off for this repo."
+		fix = "Turn it on in the settings of the repo."
+	case NotApproved:
+		what = "The approved copy on the server can't be read, or it no longer has this job."
+		fix = "Run `cook apply` in a clone on the server."
 	case PushRefused:
 		what = "GitHub refuses the push of finished work, such as because of a rule of this repo."
 		fix = "Change what refuses it, often a ruleset in the repo's settings. The log on the server has GitHub's own words. "
@@ -469,18 +486,15 @@ func (t trouble) text(repo job.Repo, jobName string) string {
 		what = "No start has worked for a full day. The causes were ones that can pass by themselves, such as the network."
 		fix = "Read the log on the server, which says what failed."
 	}
-	return fmt.Sprintf("%s\nThe scheduled job %s has been broken since %s, so it starts no work.\n\n**What happened:** %s\n\n**To fix it:** %s\n\n"+
-		"Each start time tries again, and the runner closes this issue once the job works. "+
-		"The details are only on the server: `journalctl --user -u 'let-him-cook-*'`",
-		reportTag(jobName), prompt.Code(jobName), t.Since.UTC().Format("2006-01-02 at 15:04 UTC"), what, fix)
+	return what, fix
 }
 
 // ReportCrash is what systemd starts when a start time or a shift failed without
 // recording why. The result is systemd's word for how it ended.
 func (r Runner) ReportCrash(ctx context.Context, jobName, result string) error {
-	at := r.Clock.Now()
+	start := note{At: r.Clock.Now()}
 	if n, err := readNote(notePath(r.Home, r.Repo, jobName)); err == nil {
-		at = n.At
+		start = n
 	}
 	_, why := r.approvedJob(jobName)
 	if why == nil {
@@ -490,5 +504,6 @@ func (r Runner) ReportCrash(ctx context.Context, jobName, result string) error {
 		why = BrokenError{Cause: Crashed, Err: fmt.Errorf("the runner ended before it could say why (to systemd, the result is %s); "+
 			"what it printed last is above", job.Printable(result))}
 	}
-	return r.failed(ctx, jobName, at, why)
+	r.noteEnd(jobName, start, why.Error(), true)
+	return r.failed(ctx, jobName, start.At, why)
 }

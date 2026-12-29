@@ -115,8 +115,12 @@ func writeChoice(out io.Writer, repo string, choice run.Choice) {
 		fmt.Fprintln(out, "\nPassed over:")
 	}
 	for _, skipped := range choice.Skipped {
-		fmt.Fprintf(out, "  %d: %s\n     %s\n", skipped.Number, job.Printable(skipped.Title), job.Printable(skipped.Why))
+		writeItem(out, skipped.Number, skipped.Title, skipped.Why)
 	}
+}
+
+func writeItem(out io.Writer, number int, title, why string) {
+	fmt.Fprintf(out, "  %d: %s\n     %s\n", number, job.Printable(title), job.Printable(why))
 }
 
 // newCarryOutCmd is what cook run starts in the background. Nobody types it.

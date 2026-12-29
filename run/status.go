@@ -1,0 +1,431 @@
+package run
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/schedule"
+)
+
+// Problem is something about a job that a person can put right, with the smallest fix. The
+// fix is empty when what is wrong says it already.
+type Problem struct{ What, Fix string }
+
+// ProblemOf splits an error at its last "; ", after which the errors here name the fix.
+func ProblemOf(err error) Problem {
+	if what, fix, found := strings.CutLast(err.Error(), "; "); found {
+		return Problem{what, fix}
+	}
+	return Problem{What: err.Error()}
+}
+
+// Overview is what this server knows about the job of a repo.
+type Overview struct {
+	Name     string // such as the job build-issues of owner/repo
+	State    string // such as idle, or broken and paused
+	Times    []string
+	Problems []Problem
+	Going    []string
+	Usage    []string
+	Unread   []string // what couldn't be read, and why
+	// Gone says that there is no approved copy, and Damaged that it can't be used.
+	Gone, Damaged bool
+
+	repo     job.Repo
+	job      job.Job
+	approved bool // the two are known
+	schedule schedule.State
+	broken   trouble // without a cause unless the job is broken
+	going    Going
+	held     bool // by the usage limits, whatever the start time
+	records  []Record
+	finished []Record // whose work waits to be pushed
+}
+
+func (o *Overview) unread(what string, err error) {
+	o.Unread = append(o.Unread, fmt.Sprintf("%s: %v", what, err))
+}
+
+// Overview looks at what this server keeps. It asks GitHub nothing, starts no session and
+// changes nothing. What can't be read is left out and named.
+func (r Runner) Overview(ctx context.Context) Overview {
+	var o Overview
+	var approvedErr error
+	if o.repo, o.job, approvedErr = r.approved(); approvedErr == nil {
+		o.approved = true
+	}
+	_, err := job.Approved(r.Home, r.Repo)
+	o.Gone = errors.Is(err, fs.ErrNotExist)
+	if o.Damaged = approvedErr != nil && !o.Gone; o.Damaged {
+		p := ProblemOf(approvedErr)
+		if !strings.Contains(p.Fix, "cook apply") { // it was fine once, for another version of cook
+			p = Problem{approvedErr.Error(), "correct the job files if they say the same, commit them and run: cook apply"}
+		}
+		o.Problems = append(o.Problems, p)
+	}
+
+	scheduleErr := error(nil)
+	if o.schedule, scheduleErr = schedule.Look(ctx, r.Home, r.Repo); scheduleErr != nil {
+		o.unread("Whether the job is paused, and its next start", scheduleErr)
+	}
+	name := o.job.Name
+	if name == "" && len(o.schedule.Jobs) > 0 {
+		name = o.schedule.Jobs[0]
+	}
+	if o.Name = "the job of " + r.Repo; name != "" {
+		o.Name = fmt.Sprintf("the job %s of %s", name, r.Repo)
+	}
+	if o.going, err = GoingOn(ctx, r.Home, r.Repo); err != nil {
+		o.unread("What is going on now", err)
+	}
+	o.Going = o.going.Lines()
+	if o.records, err = runsOf(r.Home, r.Repo, everyRun); err != nil {
+		o.unread("The records of the runs", err)
+	}
+
+	if name != "" {
+		r.lastStart(&o, name)
+	}
+	if scheduleErr == nil {
+		r.nextStart(ctx, &o)
+	}
+	var states []string
+	if o.Damaged || o.broken.Cause != "" {
+		states = append(states, "broken")
+	}
+	if o.going.Any() {
+		states = append(states, "working")
+	}
+	if o.schedule.Starts > 0 && !o.schedule.On {
+		states = append(states, "paused")
+	}
+	if o.State = strings.Join(states, " and "); len(states) == 0 {
+		o.State = "idle"
+	}
+
+	r.unpushed(&o)
+	r.cutOffList(&o)
+	r.skippedSteps(&o)
+	r.usage(&o)
+	return o
+}
+
+// lastStart says how the last start of the schedule ended, and whether that means that
+// the job is broken.
+func (r Runner) lastStart(o *Overview, jobName string) {
+	t, found, troubleErr := readTrouble(troublePath(r.Home, r.Repo, jobName))
+	start, err := readNote(notePath(r.Home, r.Repo, jobName))
+	never := errors.Is(err, fs.ErrNotExist)
+	if err != nil && !never {
+		o.unread("The last start", err)
+	}
+	if err == nil {
+		at := "Last start: " + start.At.Local().Format(clockTime)
+		end, ended, err := readEnd(r.Home, r.Repo, jobName)
+		switch {
+		case err != nil:
+			o.unread("How the last start ended", err)
+		case ended && end.Start.Equal(start.At):
+			how, why := "It ended at", ": "+brief(end.Why)
+			if end.Failed {
+				how = "It failed at"
+			}
+			if end.Failed && found && o.approved && t.Cause != NotApproved && t.Said == end.Why {
+				why = ", as below."
+			}
+			o.Times = append(o.Times, fmt.Sprintf("%s. %s %s%s", at, how, end.Ended.Local().Format(clockTime), why))
+		case o.going.Shift:
+			o.Times = append(o.Times, at+". Its shift is going.")
+		default:
+			o.Times = append(o.Times, at+". How it ended isn't known, such as after a power cut or an update of cook. What it said is in: "+journal)
+		}
+	} else if never && o.schedule.Starts > 0 {
+		o.Times = append(o.Times, "Last start: none yet.")
+	}
+
+	switch {
+	case troubleErr != nil:
+		o.unread("Whether the job is broken", troubleErr)
+	case !found, !o.approved, t.Cause == NotApproved: // that one can be read, or is a problem already
+	case t.isClear() || aDayAfter(start.At, t.Since):
+		o.broken = t
+		what, fix := t.explain(o.repo)
+		what = strings.ReplaceAll(what, "`", "")
+		if t.Said != "" {
+			what += " The last start said: " + brief(t.Said)
+		}
+		what += fmt.Sprintf("\nThe job has been broken since %s.", t.Since.Local().Format(clockTime))
+		if t.Issue != 0 {
+			what += fmt.Sprintf(" Issue %d says so too.", t.Issue)
+		}
+		o.Problems = append(o.Problems, Problem{what, strings.ReplaceAll(fix, "`", "") + " The next start tries again."})
+	default:
+		o.Problems = append(o.Problems, Problem{"The last start failed: " + brief(t.Said),
+			"Nothing yet, because that may pass by itself. The next start tries again. The job counts as broken if none works for a full day."})
+	}
+}
+
+// brief keeps the start of what a program printed.
+func brief(text string) string {
+	const most = 600
+	text = strings.TrimSpace(text)
+	if runes := []rune(text); len(runes) > most {
+		return string(runes[:most]) + "… (all of it is in: " + journal + ")"
+	}
+	return text
+}
+
+func (r Runner) nextStart(ctx context.Context, o *Overview) {
+	const none = "Next start: none, because "
+	s := o.schedule
+	switch {
+	case !s.SetUp && !o.approved:
+		return // because of that
+	case !s.SetUp && len(o.job.Schedule) > 0:
+		o.Times = append(o.Times, none+"the start times aren't set up.")
+		o.Problems = append(o.Problems, Problem{"The start times of the job aren't set up on this server, so nothing starts by itself.", "cook apply"})
+	case s.Starts == 0:
+		o.Times = append(o.Times, none+"the schedule has no start times. Runs start only by hand, such as with: cook run 12")
+	case !s.On:
+		o.Times = append(o.Times, none+"the job is paused. To turn its schedule on, run: cook resume")
+	case s.Next.IsZero():
+		o.Times = append(o.Times, none+"no start time lies ahead.")
+		o.Problems = append(o.Problems, Problem{"No start time of the schedule lies ahead, so nothing starts any more.",
+			"correct the schedule in job.toml, commit it and run: cook apply"})
+	default:
+		o.Times = append(o.Times, fmt.Sprintf("Next start: %s, %s", s.Next.Local().Format(clockTime), fromNow(s.Next.Sub(r.Clock.Now()))))
+	}
+	if !s.On || s.Starts == 0 {
+		return
+	}
+	if command, err := schedule.LingeringOff(ctx); err != nil {
+		o.unread("Whether the schedule goes on while nobody is logged in", err)
+	} else if command != "" {
+		o.Problems = append(o.Problems, Problem{schedule.NoLingering, command})
+	}
+}
+
+func fromNow(d time.Duration) string {
+	if d < time.Minute {
+		return "which is now"
+	}
+	return "in " + strings.TrimSuffix(d.Round(time.Minute).String(), "0s")
+}
+
+// unpushed names finished work that no run is publishing now.
+func (r Runner) unpushed(o *Overview) {
+	for _, record := range o.records {
+		if !isFinished(r.Home, r.Repo, record.Run) || slices.ContainsFunc(o.going.Runs, func(g Record) bool { return g.Number == record.Number }) {
+			continue
+		}
+		o.finished = append(o.finished, record)
+		what := fmt.Sprintf("The finished work of %s waits to be pushed, and nothing new starts until it is.", record.work())
+		if record.Said != "" && o.broken.Cause != PushRefused { // which says it already
+			what += " The last try said: " + brief(record.Said)
+		}
+		o.Problems = append(o.Problems, Problem{what,
+			fmt.Sprintf("Each start tries again. To try now, run: cook run %d. To drop the work, run: cook stop %[1]d", record.Number)})
+	}
+}
+
+// cutOffList names what the newest list never got to, unless there was a run of it since.
+func (r Runner) cutOffList(o *Overview) {
+	const oldNews = 7 * 24 * time.Hour
+	paths, err := filepath.Glob(listPath(r.Home, r.Repo, "*"))
+	if err != nil || len(paths) == 0 {
+		return
+	}
+	name := strings.TrimSuffix(filepath.Base(paths[len(paths)-1]), ".json")
+	l := list{Name: name}
+	going, err := l.isGoing(r.Home, r.Repo)
+	if err == nil && !going { // read only now, because one that just ended wrote down how before that
+		l, err = readList(r.Home, r.Repo, name)
+	}
+	if err != nil {
+		o.unread("How the last list of runs ended", err)
+		return
+	}
+	if going || r.Clock.Now().Sub(l.Started) > oldNews {
+		return
+	}
+	var left []string
+	for _, item := range l.Items {
+		if (item.waits() || item.Why == endedBefore) && !slices.ContainsFunc(o.records, func(r Record) bool {
+			return r.Number == item.Number && r.Started.After(l.Started)
+		}) {
+			left = append(left, fmt.Sprint(item.Number))
+		}
+	}
+	if len(left) > 0 {
+		o.Problems = append(o.Problems, Problem{fmt.Sprintf("%s ended before these had their turn: %s.", upper(l.String()), strings.Join(left, ", ")),
+			"If they are still wanted, run: cook run " + strings.Join(left, " ")})
+	}
+}
+
+func upper(text string) string { return strings.ToUpper(text[:1]) + text[1:] }
+
+// skippedSteps names the steps that the newest finished work went without.
+func (r Runner) skippedSteps(o *Overview) {
+	for _, record := range slices.Backward(o.records) {
+		if record.Skipped == nil {
+			continue
+		}
+		if len(record.Skipped) > 0 {
+			o.Problems = append(o.Problems, Problem{
+				fmt.Sprintf("The job skips steps that the repo's docs ask for. The newest finished work, of %s, went without:\n- %s",
+					record.work(), strings.Join(record.Skipped, "\n- ")),
+				"Give the job what they need, such as a host in repo.toml, or say in its instructions.md that it goes without them. Then commit that and run: cook apply"})
+		}
+		return
+	}
+}
+
+// usage shows the last figures, and which start times they hold back now.
+func (r Runner) usage(o *Overview) {
+	u, err := readUsage(r.Home)
+	if err != nil {
+		o.unread("The usage", err)
+		return
+	}
+	now := r.Clock.Now()
+	o.Usage = strings.Split(u.text(now), "\n")
+	if !o.approved {
+		return
+	}
+	held := 0
+	for _, start := range o.job.Schedule {
+		if limit, reached := u.reached(start, now, o.job.Build.Name, o.job.Review.Name); reached {
+			held++
+			o.Usage = append(o.Usage, fmt.Sprintf("  So the start time %q starts no run until %s: %s.", start.At, limit.Resets.Local().Format(clockTime), limit))
+		}
+	}
+	o.held = held > 0 && held == len(o.job.Schedule)
+}
+
+// Labelled is an open issue or pull request with a label.
+type Labelled struct {
+	Number  int
+	Title   string
+	Address string
+	Pull    bool
+}
+
+// Item is an issue or pull request, with what to do about it.
+type Item struct {
+	Number     int
+	Title, Why string
+}
+
+// OnTracker is the part of an overview that has to be asked for.
+type OnTracker struct {
+	Problems []Problem
+	// Waiting has what waits on a person, and Passed what is ready, or has a new comment or
+	// a conflict, and isn't picked. Both are nil when that isn't known.
+	Waiting, Passed []Item
+	Next            string // what would be picked, and when
+	Unread          []string
+}
+
+// LookAtTracker adds to an overview what waits on a person and what is ready.
+func (r Runner) LookAtTracker(ctx context.Context, o Overview) (t OnTracker) {
+	if !o.approved {
+		t.Unread = append(t.Unread, "What waits on a person and what is ready: that needs the approved copy, which names the labels")
+		return t
+	}
+	unread := func(what string, err error) { t.Unread = append(t.Unread, fmt.Sprintf("%s: %v", what, err)) }
+	const all = "What waits on a person and what is ready"
+	if err := r.lookAtRepo(ctx, o.repo, o.job); err != nil {
+		cause := brokenBy(err).Cause
+		if cause == "" {
+			unread(all, err)
+			return t
+		}
+		if cause != o.broken.Cause {
+			p := ProblemOf(err)
+			p.What = "The next start would fail: " + p.What
+			t.Problems = append(t.Problems, p)
+		}
+		if cause == GitHubApp || cause == IssuesOff {
+			unread(all, errors.New("not while that is so"))
+			return t
+		}
+	}
+	waiting, err := r.Tracker.Labelled(ctx, o.repo.Labels.Waiting)
+	if err != nil {
+		unread("What waits on a person", err)
+	} else {
+		t.Waiting = []Item{}
+		for _, w := range waiting {
+			t.Waiting = append(t.Waiting, Item{w.Number, w.Title, o.whatToDo(w)})
+		}
+	}
+	choice, err := r.Pick(ctx)
+	if err != nil {
+		unread("What is ready", err)
+		return t
+	}
+	t.Passed = []Item{}
+	for _, s := range choice.Skipped {
+		switch {
+		case slices.ContainsFunc(o.going.Runs, func(g Record) bool { return g.Number == s.Number }):
+			continue // it is picked, and shown as that
+		case o.going.listed(s.Number):
+			s.Why = fmt.Sprintf("It waits in a list, so see what comes before it with: cook status %d", s.Number)
+		}
+		t.Passed = append(t.Passed, Item{s.Number, s.Title, s.Why})
+	}
+	if n := choice.Next; n.Number != 0 {
+		t.Next = fmt.Sprintf("%s is next: %s\n%s", upper(n.String()), n.Title, o.when(n.Number))
+	}
+	return t
+}
+
+// when says when work that is next would start, and why not sooner.
+func (o Overview) when(number int) string {
+	byHand := fmt.Sprintf("To start it now, run: cook run %d", number)
+	s := o.schedule
+	switch {
+	case o.going.listed(number):
+		return fmt.Sprintf("It waits in a list, so see what comes before it with: cook status %d", number)
+	case o.broken.Cause != "":
+		return "It waits until the job isn't broken any more."
+	case len(o.finished) > 0:
+		return "It waits until the finished work is pushed or dropped."
+	case o.going.Shift:
+		return "The shift that is going looks at it after its current run. " + byHand
+	case s.Starts == 0:
+		return "The schedule has no start times. " + byHand
+	case !s.On:
+		return "The job is paused, so run cook resume. " + byHand
+	case s.Next.IsZero():
+		return "No start time lies ahead. " + byHand
+	case o.held:
+		return "The usage limits above hold it back. " + byHand
+	}
+	return fmt.Sprintf("The start at %s takes it. %s", s.Next.Local().Format(clockTime), byHand)
+}
+
+// whatToDo is the next step of a person with an issue or pull request that waits.
+func (o Overview) whatToDo(w Labelled) string {
+	if w.Number == o.broken.Issue && w.Number != 0 {
+		return "It says that the job is broken, as above. It closes by itself once a start works."
+	}
+	for _, r := range slices.Backward(o.records) {
+		about := r.Number == w.Number && r.FollowUp == w.Pull || w.Pull && r.Link != "" && r.Link == w.Address
+		if about && r.End != "" && r.Next != "" {
+			return r.Next
+		}
+	}
+	if w.Pull {
+		return "Read the pull request, then merge or close it, or comment what is to change."
+	}
+	return fmt.Sprintf("Read its last comments, then add the %s label or close it.", cmp.Or(o.repo.Labels.Ready, "ready"))
+}
