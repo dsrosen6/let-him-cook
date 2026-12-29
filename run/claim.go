@@ -34,7 +34,12 @@ func claimPath(home, repo string, number int) string {
 
 // takeClaim returns errClaimed when another run has it.
 func takeClaim(home, repo string, number int) (*Claim, error) {
-	path := claimPath(home, repo, number)
+	return lockFile(claimPath(home, repo, number))
+}
+
+// lockFile makes the file if there is none, empties it and locks it. It returns
+// errClaimed when somebody else has the lock.
+func lockFile(path string) (*Claim, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
@@ -93,12 +98,8 @@ func holderOf(home, repo string, number int) (h holder, claimed bool, err error)
 		return holder{}, false, err
 	}
 	defer file.Close()
-	lock := unix.Flock_t{Type: unix.F_WRLCK}
-	if err := unix.FcntlFlock(file.Fd(), unix.F_OFD_GETLK, &lock); err != nil {
-		return holder{}, false, fmt.Errorf("looking at the lock %s: %w", file.Name(), err)
-	}
-	if lock.Type == unix.F_UNLCK {
-		return holder{}, false, nil
+	if locked, err := isLocked(file); err != nil || !locked {
+		return holder{}, false, err
 	}
 	text, err := io.ReadAll(file)
 	if err != nil {
@@ -108,4 +109,13 @@ func holderOf(home, repo string, number int) (h holder, claimed bool, err error)
 		h = holder{} // it is being written at this moment
 	}
 	return h, true, nil
+}
+
+// isLocked says whether somebody has the lock of lockFile, without taking it.
+func isLocked(file *os.File) (bool, error) {
+	lock := unix.Flock_t{Type: unix.F_WRLCK}
+	if err := unix.FcntlFlock(file.Fd(), unix.F_OFD_GETLK, &lock); err != nil {
+		return false, fmt.Errorf("looking at the lock %s: %w", file.Name(), err)
+	}
+	return lock.Type != unix.F_UNLCK, nil
 }

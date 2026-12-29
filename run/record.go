@@ -55,6 +55,9 @@ type Record struct {
 	Next      string    `json:"next,omitzero"` // what a person can do
 	Link      string    `json:"link,omitzero"` // to the pull request
 	Reviewed  bool      `json:"reviewed"`      // the work in the pull request that it opened
+	// Cause is there when the run ended for a reason that keeps any other run from
+	// working too.
+	Cause Cause `json:"cause,omitzero"`
 	// InProgress says that the issue may still have the in progress label from this
 	// run, and WasWaiting that the waiting mark has to go back on when that comes off.
 	InProgress bool `json:"in_progress"`
@@ -69,6 +72,32 @@ type Record struct {
 	Assignees []string `json:"assignees,omitzero"`
 	// OnlyConflict says that such a run resolves a conflict and answers no comment.
 	OnlyConflict bool `json:"only_conflict,omitzero"`
+}
+
+// Outcome says how the run ended, in words that go on after "It".
+func (r Record) Outcome() string {
+	switch {
+	case r.End == EndHandedOver && r.FollowUp:
+		return "ended without a push, and a comment on the pull request says why"
+	case r.End == EndAnswered && r.OnlyConflict:
+		return "resolved the conflict of the pull request"
+	}
+	outcome, known := map[End]string{
+		EndOpened:      "opened a pull request",
+		EndAnswered:    "answered the comments on the pull request",
+		EndHandedOver:  "ended without a pull request, and the issue says why",
+		EndCancelled:   "was cancelled",
+		EndStopped:     "was stopped",
+		EndInterrupted: "was interrupted",
+		EndFailed:      "failed",
+		EndKilled:      "was killed",
+		EndWaits:       "finished its work, and not all of that is on GitHub yet",
+		EndLimit:       "ended at a usage limit of Claude",
+	}[r.End]
+	if !known { // one that a later version wrote
+		return "ended: " + string(r.End)
+	}
+	return outcome
 }
 
 // work is what the run is about.

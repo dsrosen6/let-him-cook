@@ -39,6 +39,9 @@ const (
 // errStopped is the cause of a context that ended with cook stop.
 var errStopped = errors.New("the run was stopped with cook stop")
 
+// ErrStarting means that a run can't be stopped yet.
+var ErrStarting = errors.New("it is only being started; try again in a moment")
+
 // cancelledError is the error of a run that a person cancelled through the issue or
 // pull request.
 type cancelledError struct{ error }
@@ -56,27 +59,16 @@ func (r Runner) ByHand(ctx context.Context, number int, in io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if err, tried := over[number]; tried {
-		if _, cancelled := errors.AsType[cancelledError](err); !cancelled && !errors.Is(err, errMoved) {
-			return err
-		}
+	if done, err := sentBefore(over, number); done {
+		return err
 	}
-	claim, err := takeClaim(r.Home, r.Repo, number)
-	if errors.Is(err, errClaimed) {
-		is := fmt.Sprintf("issue %d is being built", number)
-		if has, _, err := holderOf(r.Home, r.Repo, number); err == nil {
-			if record, err := readRecord(r.Home, r.Repo, has.Run); err == nil && record.FollowUp {
-				is = fmt.Sprintf("pull request %d is being continued", number)
-			}
-		}
-		return fmt.Errorf("%s already\nSee where it is with: cook status %d\nEnd it with: cook stop %d", is, number, number)
-	}
+	claim, err := r.claimByHand(number)
 	if err != nil {
-		return fmt.Errorf("claiming issue %d: %w", number, err)
+		return err
 	}
 	defer claim.Close()
 	r.correctLabels(ctx, repo.Labels, number)
-	record, err := r.wanted(ctx, number, repo.Base, func(question string) error { return confirm(ctx, in, r.Out, question) })
+	record, err := r.wanted(ctx, number, repo.Base, func(d doubt) error { return confirm(ctx, in, r.Out, d.question()) })
 	if err != nil {
 		return err
 	}
@@ -84,15 +76,13 @@ func (r Runner) ByHand(ctx context.Context, number int, in io.Reader) error {
 		return fmt.Errorf("making the record of the run: %w", err)
 	}
 	r.sayUsage()
-	ended, err := r.background(claim, record.Run)
+	ended, err := r.launch(claim, record)
 	if err != nil {
-		record.End, record.Ended, record.Said = EndFailed, r.Clock.Now().UTC(), "it couldn't be started: "+err.Error()
-		return errors.Join(fmt.Errorf("starting the run in the background: %w", err), record.save(r.Home, r.Repo))
+		return err
 	}
-	claim.Close() // the run has it now
 	fmt.Fprintf(r.Out, "The run goes on in the background, also after Ctrl-C or when this terminal is closed.\n"+
 		"  cook status %d   shows where it is\n  cook stop %d     ends it\n\n", number, number)
-	if err := r.follow(ctx, record.Run, ended); err != nil {
+	if err := r.followRun(ctx, record.Run, ended); err != nil {
 		if ctx.Err() == nil {
 			return fmt.Errorf("following the run, which goes on: %w", err)
 		}
@@ -116,8 +106,35 @@ func (r Runner) ByHand(ctx context.Context, number int, in io.Reader) error {
 	return errors.New(record.Said)
 }
 
+// claimByHand takes the claim on an issue or pull request, or says which run has it.
+func (r Runner) claimByHand(number int) (*Claim, error) {
+	claim, err := takeClaim(r.Home, r.Repo, number)
+	if errors.Is(err, errClaimed) {
+		is := fmt.Sprintf("issue %d is being built", number)
+		if has, _, err := holderOf(r.Home, r.Repo, number); err == nil {
+			if record, err := readRecord(r.Home, r.Repo, has.Run); err == nil && record.FollowUp {
+				is = fmt.Sprintf("pull request %d is being continued", number)
+			}
+		}
+		return nil, fmt.Errorf("%s already\nSee where it is with: cook status %d\nEnd it with: cook stop %d", is, number, number)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("claiming issue %d: %w", number, err)
+	}
+	return claim, nil
+}
+
+// doubt is why a person has to confirm that they want a run.
+type doubt struct {
+	says  string
+	ask   string
+	about []string // what it is about, to tell whether a person was asked about that before
+}
+
+func (d doubt) question() string { return d.says + "\n" + d.ask + " [y/N] " }
+
 // wanted returns the record of the run that a person wants, or why there can be none.
-func (r Runner) wanted(ctx context.Context, number int, base string, confirmed func(question string) error) (Record, error) {
+func (r Runner) wanted(ctx context.Context, number int, base string, confirmed func(doubt) error) (Record, error) {
 	standing, err := r.Tracker.Standing(ctx, number)
 	if errors.Is(err, ErrNoAccess) { // which is also so for a pull request
 		pull, pullErr := r.Tracker.Pull(ctx, number)
@@ -137,8 +154,8 @@ func (r Runner) wanted(ctx context.Context, number int, base string, confirmed f
 	case standing.PullRequest != "":
 		return Record{}, fmt.Errorf("issue %d already has an open pull request; merge or close it first: %s", number, job.Printable(standing.PullRequest))
 	}
-	if why := standing.doubts(number, r.Repo); why != "" {
-		if err := confirmed(why + "\nBuild it anyway? [y/N] "); err != nil {
+	if d := standing.doubts(number, r.Repo); d.says != "" {
+		if err := confirmed(d); err != nil {
 			return Record{}, err
 		}
 	}
@@ -146,19 +163,23 @@ func (r Runner) wanted(ctx context.Context, number int, base string, confirmed f
 }
 
 // doubts says why a person has to confirm that an issue is to be built, or nothing.
-func (s Standing) doubts(number int, repo string) string {
-	var why []string
+func (s Standing) doubts(number int, repo string) doubt {
+	var why, about []string
 	if len(s.BlockedBy) > 0 {
 		verb := "is"
 		if len(s.BlockedBy) > 1 {
 			verb = "are"
 		}
 		why = append(why, fmt.Sprintf("Issue %d is blocked by %s, which %s still open.", number, s.blockers(repo), verb))
+		for _, ref := range s.BlockedBy {
+			about = append(about, "blocked by "+ref.String())
+		}
 	}
 	if s.SubIssues > 0 {
 		why = append(why, fmt.Sprintf("Issue %d is split into sub-issues (%d), so it may be too big for one run.", number, s.SubIssues))
+		about = append(about, "split")
 	}
-	return strings.Join(why, "\n")
+	return doubt{says: strings.Join(why, "\n"), ask: "Build it anyway?", about: about}
 }
 
 // blockers names the open issues that this one waits for, those of the repo by number.
@@ -193,9 +214,18 @@ func confirm(ctx context.Context, in io.Reader, out io.Writer, question string) 
 	return errors.New("nothing was started")
 }
 
-// background starts cook again as a process that carries out the run. Its session of
-// its own is what keeps Ctrl-C and the end of the terminal away from it. The channel
-// is closed once it ended.
+// launch starts a run in the background, which has the claim from then on.
+func (r Runner) launch(claim *Claim, record Record) (ended <-chan struct{}, err error) {
+	defer claim.Close()
+	ended, err = r.background(claim, record.Run)
+	if err != nil {
+		record.End, record.Ended, record.Said = EndFailed, r.Clock.Now().UTC(), "it couldn't be started: "+err.Error()
+		return nil, errors.Join(fmt.Errorf("starting the run in the background: %w", err), record.save(r.Home, r.Repo))
+	}
+	return ended, nil
+}
+
+// background starts a process that carries out the run.
 func (r Runner) background(claim *Claim, run string) (ended <-chan struct{}, err error) {
 	if err := claim.hold(holder{Run: run}); err != nil {
 		return nil, err
@@ -206,11 +236,18 @@ func (r Runner) background(claim *Claim, run string) (ended <-chan struct{}, err
 		return nil, err
 	}
 	defer log.Close()
-	cmd := exec.Command("/proc/self/exe", "carry-out", r.Repo, run)
+	return r.detach(log, []*os.File{claim.file}, "carry-out", r.Repo, run)
+}
+
+// detach starts cook again as a process of its own. Its session of its own is what
+// keeps Ctrl-C and the end of the terminal away from it. The channel is closed once it
+// ended.
+func (r Runner) detach(out *os.File, more []*os.File, args ...string) (ended <-chan struct{}, err error) {
+	cmd := exec.Command("/proc/self/exe", args...)
 	cmd.Args[0] = "cook"
 	cmd.Dir = r.Home // the clone may be deleted
-	cmd.Stdout, cmd.Stderr = log, log
-	cmd.ExtraFiles = []*os.File{claim.file}
+	cmd.Stdout, cmd.Stderr = out, out
+	cmd.ExtraFiles = more
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return nil, err
@@ -218,18 +255,22 @@ func (r Runner) background(claim *Claim, run string) (ended <-chan struct{}, err
 	over := make(chan struct{})
 	go func() {
 		defer close(over)
-		_ = cmd.Wait() // the record says how it ended
+		_ = cmd.Wait() // the record or the list says how it ended
 	}()
 	return over, nil
 }
 
-// follow copies what a run says until it ended.
-func (r Runner) follow(ctx context.Context, run string, ended <-chan struct{}) error {
+func (r Runner) followRun(ctx context.Context, run string, ended <-chan struct{}) error {
 	progress, err := os.Open(progressPath(r.Home, r.Repo, run))
 	if err != nil {
 		return err
 	}
 	defer progress.Close()
+	return r.follow(ctx, progress, ended)
+}
+
+// follow copies what a process in the background says until it ended.
+func (r Runner) follow(ctx context.Context, progress io.Reader, ended <-chan struct{}) error {
 	for over := false; ; {
 		if _, err := io.Copy(r.Out, progress); err != nil {
 			return err
@@ -440,7 +481,10 @@ func (r Runner) finish(ctx context.Context, labels job.Labels, err error) error 
 		k.WasWaiting = k.WasWaiting && (k.Link == "" || k.FollowUp)
 		r.unmark(open, &k.Record, labels)
 	}
-	k.Ended = r.Clock.Now().UTC()
+	k.Ended, k.Cause = r.Clock.Now().UTC(), ""
+	if ctx.Err() == nil { // otherwise the end itself can look like a cause
+		k.Cause = brokenBy(err).Cause
+	}
 	if err != nil {
 		k.Said = err.Error()
 		fmt.Fprintln(k.log, k.Said)
@@ -470,7 +514,7 @@ func Stop(ctx context.Context, home, repo string, number int, out io.Writer) (re
 		return Record{}, false, err
 	}
 	if has.PID == 0 {
-		return Record{}, true, fmt.Errorf("the run of %d is only being started; try again in a moment", number)
+		return Record{}, true, fmt.Errorf("the run of %d can't be stopped yet: %w", number, ErrStarting)
 	}
 	process, err := os.FindProcess(has.PID)
 	if err != nil {
