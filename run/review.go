@@ -38,6 +38,7 @@ type Review struct {
 	Asked     []Asked    `json:"asked"`
 	Findings  []Finding  `json:"findings"`
 	Earlier   []Reply    `json:"earlier"` // each fixed, open or dropped
+	Added     []Verdict  `json:"added"`   // on what earlier reviewers added
 	Decisions []Decision `json:"decisions"`
 	Skipped   []string   `json:"skipped"`
 }
@@ -61,10 +62,19 @@ type Decision struct {
 	Choice int    `json:"choice,omitzero"` // the number of the builder's choice, or 0
 }
 
-// The results in a Reply that decide what the runner does.
+// Verdict says what became of a decision or skipped step that an earlier reviewer
+// added: open, settled or repeated.
+type Verdict struct {
+	Number int    `json:"number"`
+	Result string `json:"result"`
+}
+
+// The results in a Reply or a Verdict that decide what the runner does.
 const (
-	fixed   = "fixed"
-	dropped = "dropped"
+	fixed    = "fixed"
+	dropped  = "dropped"
+	settled  = "settled"
+	repeated = "repeated" // the builder's answer says the same in its own words
 )
 
 // Reply says what became of a finding. The builder's result is fixed, rejected or
@@ -108,6 +118,21 @@ func (f finding) text() string {
 	return b.String()
 }
 
+// addition is a decision or a skipped step that a reviewer added to the builder's
+// answer. It stays until a later reviewer says that it is settled.
+type addition struct {
+	text string
+	step bool
+	// repeatedIn is the builder's list that says the same, as a reviewer saw it. The
+	// builder's next answer may leave it out again, so it stands in only for that list.
+	repeatedIn []string
+}
+
+// in says whether the builder's list has the addition already.
+func (a addition) in(list []string) bool {
+	return slices.Contains(list, a.text) || len(a.repeatedIn) > 0 && slices.Equal(list, a.repeatedIn)
+}
+
 // reviews has fresh sessions review the work of one run, and the builder's session
 // deal with what they find.
 type reviews struct {
@@ -123,21 +148,25 @@ type reviews struct {
 	seen     string    // the newest commit that was reviewed
 	missing  bool      // the review of the newest work can't be read
 
-	count   int      // reviews that could be read
-	asked   []Asked  // what the last of them says
-	raised  []string // decisions that reviewers added
-	moved   []string // choices that they made decisions of
-	skipped []string // steps that only they named
+	count int        // reviews that could be read
+	asked []Asked    // what the last of them says
+	added []addition // what reviewers added and none has settled
+	moved []string   // choices that they made decisions of
 }
 
-// merged returns the builder's answer with what the reviewers added to it. The next
-// reviewer sees it too, and so doesn't ask for the same again.
+// merged returns the builder's answer with what the reviewers added to it.
 func (r *reviews) merged(a Answer) Answer {
-	more := func(list, added []string) []string {
-		return slices.Concat(list, slices.DeleteFunc(slices.Clone(added), func(s string) bool { return slices.Contains(list, s) }))
+	more := func(list []string, step bool) []string {
+		all := slices.Clone(list)
+		for _, added := range r.added {
+			if added.step == step && !added.in(list) {
+				all = append(all, added.text)
+			}
+		}
+		return all
 	}
-	a.Decisions = more(a.Decisions, r.raised)
-	a.Skipped = more(a.Skipped, r.skipped)
+	a.Decisions = more(a.Decisions, false)
+	a.Skipped = more(a.Skipped, true)
 	a.Choices = slices.DeleteFunc(slices.Clone(a.Choices), func(s string) bool { return slices.Contains(r.moved, s) })
 	return a
 }
@@ -275,7 +304,9 @@ func (r *reviews) review(ctx context.Context, b built, passed []string) error {
 	// One part more than any run's own name has.
 	space.Run += reviewPart
 	space.Start, space.Also, space.Merge = b.work.Commit, r.seen, ""
+	// It gets what earlier reviewers added in a list of its own.
 	answer := r.merged(b.answer)
+	answer.Decisions, answer.Skipped = b.answer.Decisions, b.answer.Skipped
 	merge := ""
 	if ours := r.checks.space; ours.Merge != "" && r.seen == ours.Start {
 		var err error
@@ -353,6 +384,7 @@ func (r *reviews) message(folder string, answer Answer, merge string) string {
 			Branch:  r.checks.repo.Base,
 			Merge:   merge,
 			Earlier: r.listed(true),
+			Added:   r.additions(),
 			Mark:    mark,
 		})
 	}
@@ -364,9 +396,12 @@ func (r *reviews) message(folder string, answer Answer, merge string) string {
 func (r *reviews) settle(review Review, shown Answer) {
 	r.count++
 	r.asked = review.Asked
-	r.skipped = append(r.skipped, review.Skipped...)
+	r.judge(review.Added, shown)
+	for _, step := range review.Skipped {
+		r.added = append(r.added, addition{text: step, step: true})
+	}
 	for _, d := range review.Decisions {
-		r.raised = append(r.raised, d.Text)
+		r.added = append(r.added, addition{text: d.Text})
 		if d.Choice >= 1 && d.Choice <= len(shown.Choices) {
 			r.moved = append(r.moved, shown.Choices[d.Choice-1])
 		}
@@ -392,6 +427,47 @@ func (r *reviews) settle(review Review, shown Answer) {
 		}
 	}
 	fmt.Fprintf(r.checks.runner.Out, "Open findings after this review: %d that must be fixed, %d minor.\n", mustFix, len(r.open)-mustFix)
+}
+
+// judge takes over what a review says about what earlier ones added. What it doesn't
+// mention stays.
+func (r *reviews) judge(verdicts []Verdict, shown Answer) {
+	done := map[int]bool{}
+	for _, v := range verdicts {
+		if v.Number < 1 || v.Number > len(r.added) {
+			continue
+		}
+		a := &r.added[v.Number-1]
+		done[v.Number] = v.Result == settled
+		a.repeatedIn = nil
+		if v.Result == repeated {
+			a.repeatedIn = shown.Decisions
+			if a.step {
+				a.repeatedIn = shown.Skipped
+			}
+		}
+	}
+	var left []addition
+	for i, a := range r.added {
+		if !done[i+1] {
+			left = append(left, a)
+		}
+	}
+	r.added = left
+}
+
+// additions returns what earlier reviewers added, with the numbers by which the next
+// one names it.
+func (r *reviews) additions() string {
+	var texts []string
+	for i, a := range r.added {
+		kind := "decision"
+		if a.step {
+			kind = "skipped step"
+		}
+		texts = append(texts, fmt.Sprintf("Addition %d, %s: %s", i+1, kind, a.text))
+	}
+	return strings.Join(texts, "\n\n")
 }
 
 // listed returns the open findings with their numbers, for a session.

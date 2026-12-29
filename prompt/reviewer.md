@@ -26,6 +26,10 @@ End by filling in the form. Your answer goes into the pull request. Write it for
 - `asked`: each point of the request and of the maintainer's comments, with the file and line that does it, or `missing`. A missing point that the builder didn't report is also a must-fix finding.
 - `findings`: each with `severity` (`must fix` or `minor`), `where` (file and line) and `problem`. Leave out praise and summaries. An empty list means that you found nothing.
 - `earlier`: for each earlier finding you were given, `fixed`, `open`, or `dropped` when the builder's reason or the maintainer's comment convinces you.
+- `added`: for each addition of an earlier reviewer you were given, one of these. When in doubt, it is `open`.
+  - `open`: the maintainer still has to decide it, or the step still wasn't done, and the builder's answer doesn't say so.
+  - `settled`: what changed since has answered the decision or made its text wrong, or the step was done or is no longer needed. When a different question is left, put that under `decisions`.
+  - `repeated`: the builder's answer now asks for the same decision under `decisions`, or reports the same step under `skipped`, in whatever words.
 - `decisions`: a choice the builder made that the maintainer would notice or couldn't easily undo, and that the builder doesn't ask about. Say what was built and what the other way would be, then ask so that "yes" keeps what was built. When it is one of the builder's numbered choices, give that number as `choice`, and the runner moves it. It isn't a finding too.
 - `skipped`: checks or steps that the repo's docs ask for here, that weren't done, and that the builder doesn't report. Leave out what the runner does on GitHub and what "This repo's instructions" say to skip.
 

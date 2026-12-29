@@ -76,7 +76,7 @@ func TestReview(t *testing.T) {
 	t.Parallel()
 	const good = `{"type":"result","is_error":false,"structured_output":{"asked":[{"point":"CSV","where":"export.go:3"}],` +
 		`"findings":[{"severity":"must fix","where":"export.go:9","problem":"It is empty."}],` +
-		`"earlier":[{"number":1,"result":"open","note":"Still so."}],"decisions":[{"text":"Keep it?","choice":2}],"skipped":[]}}`
+		`"earlier":[{"number":1,"result":"open","note":"Still so."}],"added":[{"number":1,"result":"settled"}],"decisions":[{"text":"Keep it?","choice":2}],"skipped":[]}}`
 	for _, tt := range []struct{ name, printed, want string }{
 		{"a review", good, ""},
 		{"nothing", "", "printed nothing"},
@@ -100,6 +100,7 @@ func TestReview(t *testing.T) {
 			Asked:     []run.Asked{{Point: "CSV", Where: "export.go:3"}},
 			Findings:  []run.Finding{{Severity: run.MustFix, Where: "export.go:9", Problem: "It is empty."}},
 			Earlier:   []run.Reply{{Number: 1, Result: "open", Note: "Still so."}},
+			Added:     []run.Verdict{{Number: 1, Result: "settled"}},
 			Decisions: []run.Decision{{Text: "Keep it?", Choice: 2}},
 			Skipped:   []string{},
 		}

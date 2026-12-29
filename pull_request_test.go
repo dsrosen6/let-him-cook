@@ -145,10 +145,42 @@ func TestDecisionsOfAnEarlierReviewStay(t *testing.T) {
 	t.Parallel()
 	r := newReviewed(t, 1, "must fix and moves 1 and skips, fixed 1")
 	r.mustRun("leaves good, better", "12")
-	inOrder(t, r.left("review.message"), "`decisions`", "1. problem 2 of review 1", "`choices`:\n\nNone.", "`skipped`:\n\n1. problem 3 of review 1")
+	inOrder(t, r.left("review.message"), "<earlier_additions-", "Addition 1, skipped step: problem 3 of review 1\n\nAddition 2, decision: problem 2 of review 1\n</earlier_additions-",
+		"`decisions`, which it asks the maintainer to confirm:\n\nNone.", "`choices`:\n\nNone.", "`skipped`:\n\nNone.")
 	body := r.hub.openPulls()[0].Body
 	contains(t, body, "- **1.** problem 2 of review 1\n", "- Reviews: 2\n", "skipped:\n  - problem 3 of review 1\n")
 	lacks(t, body, "Choices made", "Named it so")
+}
+
+// Only a later reviewer can tell that a fix settled what an earlier one added, or that
+// the builder now says the same in its own words.
+func TestLaterReviewSettlesWhatAnEarlierOneAdded(t *testing.T) {
+	t.Parallel()
+	const first = "must fix and decides and decides and skips and skips, "
+	const says = "`staticcheck` isn't installed"
+	for name, tt := range map[string]struct {
+		reviews   string
+		body, not []string
+	}{
+		// The skipped steps are additions 1 and 2, and the decisions 3 and 4.
+		"one of each": {first + "fixed 1 and settled 3 and repeated 1",
+			[]string{"## Needs your decision\n\n- **1.** Keep CSV?\n- **2.** problem 3 of review 1\n\n", "skipped:\n  - " + says + "\n  - problem 5 of review 1\n"},
+			[]string{"problem 2 of review 1", "problem 4 of review 1"}},
+		"none is mentioned": {first + "fixed 1",
+			[]string{"- **2.** problem 2 of review 1\n- **3.** problem 3 of review 1\n", "  - problem 4 of review 1\n  - problem 5 of review 1\n"}, nil},
+		"numbers that nothing has": {first + "fixed 1 and settled 5 and repeated 9",
+			[]string{"- **2.** problem 2 of review 1\n- **3.** problem 3 of review 1\n", "  - problem 4 of review 1\n  - problem 5 of review 1\n"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newReviewed(t, 1, tt.reviews)
+			r.says("build it", map[string]any{"decisions": []string{"Keep CSV?"}, "skipped": []string{says}})
+			r.mustRun("continues, fixes", "12")
+			body := r.hub.openPulls()[0].Body
+			contains(t, body, append(tt.body, "- Reviews: 2\n")...)
+			lacks(t, body, tt.not...)
+		})
+	}
 }
 
 func TestSessionsCannotActThroughTheirTexts(t *testing.T) {

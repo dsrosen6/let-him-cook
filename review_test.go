@@ -58,7 +58,7 @@ func fakeReviewer(args []string) int {
 
 	review := map[string]any{"asked": []any{map[string]string{"point": "CSV", "where": "state:1"}}, "decisions": []any{}, "skipped": []any{}}
 	findings, earlier := []any{}, []any{}
-	decisions, skipped := []any{}, []string{}
+	decisions, skipped, added := []any{}, []string{}, []any{}
 	script := strings.Split(os.Getenv("STANDIN_REVIEW"), ", ")
 	if turn <= len(script) && script[turn-1] != "" {
 		for i, word := range strings.Split(script[turn-1], " and ") {
@@ -98,12 +98,16 @@ func fakeReviewer(args []string) int {
 					decisions = append(decisions, map[string]any{"text": problem, "choice": number})
 					continue
 				}
+				if slices.Contains([]string{"settled", "repeated"}, result) {
+					added = append(added, map[string]any{"number": number, "result": result})
+					continue
+				}
 				earlier = append(earlier, map[string]any{"number": number, "result": result, "note": "says review " + fmt.Sprint(turn)})
 			}
 		}
 	}
 	review["findings"], review["earlier"] = findings, earlier
-	review["decisions"], review["skipped"] = decisions, skipped
+	review["decisions"], review["skipped"], review["added"] = decisions, skipped, added
 	form, err := json.Marshal(review)
 	if err != nil {
 		panic(err)
