@@ -15,4 +15,4 @@ go test -race -c -o "$work/tests" .
 awk -v part="$part" -v parts="$parts" 'NR % parts == part % parts' "$work/all" >"$work/mine"
 echo "Part $part of $parts has $(wc -l <"$work/mine") of $(wc -l <"$work/all") tests."
 test -s "$work/mine"
-"$work/tests" -test.run "^($(paste -sd '|' "$work/mine"))\$" -test.parallel "${PARALLEL:-12}" -test.timeout 20m
+"$work/tests" -test.run "^($(paste -sd '|' "$work/mine"))\$" -test.parallel $(($(nproc) * 2)) -test.timeout 20m

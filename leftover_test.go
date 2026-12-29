@@ -79,7 +79,8 @@ func testFolder(t testing.TB) string {
 			return
 		}
 		for _, p := range left {
-			t.Errorf("the test has ended, and this is still running: %s", p.command)
+			line, _, _ := strings.Cut(p.command, "\n") // a prompt has many
+			t.Errorf("the test has ended, and this is still running: %.200s", line)
 		}
 		kill(left)
 	})
