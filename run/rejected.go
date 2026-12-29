@@ -66,7 +66,11 @@ func (r rejected) render(b *strings.Builder, mark string) {
 	if r.leftOut > 0 {
 		say("\nLeft out of pull request %d, an earlier attempt at this issue: %d of its comments. Only text from people with write access to this repo is copied.\n", r.number, r.leftOut)
 	}
-	if slices.ContainsFunc(r.comments, func(c Comment) bool { _, hidden := c.visible(); return hidden && !c.byRunner() }) {
-		say("\nRemoved from the comments on pull request %d: HTML comments that GitHub doesn't show on the page.\n", r.number)
+	found := kindsIn(slices.DeleteFunc(textsOf(r.comments), Text.byRunner))
+	where := fmt.Sprintf("the comments on pull request %d", r.number)
+	for _, line := range []string{found.removedFrom(where), found.hardToSeeOn("in "+where, "wrote them")} {
+		if line != "" {
+			say("\n%s\n", line)
+		}
 	}
 }

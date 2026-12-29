@@ -345,8 +345,9 @@ func (f *followed) render(b *strings.Builder, mark string) {
 		list("earlier_comments", f.earlier)
 	}
 	if !f.textLeftOut {
+		title, _ := withoutInvisible(f.Title)
 		body, _ := f.Body.visible()
-		say("<pull_request-%s number=\"%d\">\n# %s\n\n%s\n</pull_request-%s>\n\n", mark, f.Number, f.Title, strings.TrimSpace(body), mark)
+		say("<pull_request-%s number=\"%d\">\n# %s\n\n%s\n</pull_request-%s>\n\n", mark, f.Number, title, strings.TrimSpace(body), mark)
 	}
 	var left []string
 	if f.textLeftOut {
@@ -359,8 +360,17 @@ func (f *followed) render(b *strings.Builder, mark string) {
 	if len(left) > 0 {
 		say("Left out of pull request %d: %s. Only text from people with write access to this repo is copied.\n\n", f.Number, strings.Join(left, " and "))
 	}
-	if slices.ContainsFunc(f.unanswered, func(c Comment) bool { _, hidden := c.visible(); return hidden }) {
-		say("Removed from the new comments: HTML comments that GitHub doesn't show on the page.\n\n")
+	for _, group := range []struct {
+		name     string
+		comments []Comment
+	}{{"new", f.unanswered}, {"earlier", f.earlier}} {
+		found := kindsIn(slices.DeleteFunc(textsOf(group.comments), Text.byRunner))
+		where := fmt.Sprintf("the %s comments", group.name)
+		for _, line := range []string{found.removedFrom(where), found.hardToSeeOn("in "+where, "wrote them")} {
+			if line != "" {
+				say("%s\n\n", line)
+			}
+		}
 	}
 }
 

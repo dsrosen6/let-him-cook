@@ -128,7 +128,7 @@ func TestFollowUpPushesOnTopAndAnswersAllComments(t *testing.T) {
 	before := r.hub.pull()
 	r.hub.commentOnPull(comments("1: yes. Also add more. <!-- psst -->", "And why?", "Add it soon.")...)
 	r.hub.commentOnPull(fakeComment{state: "CHANGES_REQUESTED", fakeText: fakeText{by: "colleague", body: "See the line."},
-		lines: []fakeText{{by: "colleague", body: "Rename this."}}})
+		lines: []fakeText{{by: "colleague", body: "Rename [this](https://example.com \"title\").\n\n[x]: # (psst)"}}})
 	r.answers(map[string]any{"title": "Add more", "settled": []int{1, 7}, "reply": "All done.", "decisions": []string{"More is a file. Keep it?"},
 		"choices": []string{"Called it more"}, "how_to_try": "Run it."})
 	out := r.mustRun("continues, fixes", "100")
@@ -136,8 +136,9 @@ func TestFollowUpPushesOnTopAndAnswersAllComments(t *testing.T) {
 	message := r.left("claude.told")
 	contains(t, message, "Continue pull request 100, which was built for issue 12.", "The maintainer has commented.",
 		"1: yes. Also add more.", `by="maintainer" is="comment"`, `by="colleague" is="review, changes requested"`, "See the line.",
-		`file="built.txt" line="1"`, "+built", "Rename this.", "- **2.** Sorted by date", "# Export the list\n\nAs CSV, please.",
-		"git diff "+r.hub.git(r.hub.repo, "merge-base", "main", before.Head)+"...HEAD", "HTML comments that GitHub doesn't show")
+		`file="built.txt" line="1"`, "+built", "Rename [this]", "- **2.** Sorted by date", "# Export the list\n\nAs CSV, please.",
+		"git diff "+r.hub.git(r.hub.repo, "merge-base", "main", before.Head)+"...HEAD", "Removed from the new comments: HTML comments and link definitions that GitHub doesn't show",
+		"Hard to see in the new comments: link titles. Whoever wrote them may not have noticed them.")
 	lacks(t, message, "psst", "{{", "Build issue", "are answered already")
 	inOrder(t, message, "<new_comments-", "1: yes.", "And why?", "Add it soon.", "See the line.", "</new_comments-", "<pull_request-", "<issue-")
 	r.wantOrder("fast on base is better", "fast on do more", "review of do more", "fast on fix it", "review of fix it", "full on fix it")
