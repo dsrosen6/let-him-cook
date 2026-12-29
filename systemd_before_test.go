@@ -21,6 +21,7 @@ var notCooks = []string{
 	"/proc", "/sys", "/dev", "/run", "/tmp", "/var/tmp", "/snap", "/mnt",
 	"/var/log",
 	"/var/lib/apt", "/var/cache/apt", "/var/lib/dpkg", "/var/lib/snapd", "/var/cache/snapd", "/var/lib/docker", "/var/lib/containerd", "/var/lib/cloud",
+	"/var/lib/waagent", // the agent of GitHub's machines
 }
 
 // machine describes every file on the machine by its path, with its kind, mode, owner and
@@ -68,6 +69,8 @@ func TestSystemdUninstallLeavesNothing(t *testing.T) {
 	}
 	// What else a first use of these tools makes, such as sudo's note about the account.
 	sudo(t, "", "true")
+	// The system's own timers would set off work that writes somewhere in the meantime.
+	sudo(t, "", "systemctl", "stop", "*.timer")
 	before := machine(t)
 
 	r := newRealRunnable(t, "hangs", nil)
