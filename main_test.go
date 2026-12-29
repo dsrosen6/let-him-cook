@@ -55,6 +55,13 @@ func TestMain(m *testing.M) {
 	if name == "cook" {
 		this = thisRelease()
 	}
+	// In the real unit, the helper is the first process, and gets every process that loses
+	// its parent. This has the same effect.
+	if name == "cook" && len(os.Args) > 1 && os.Args[1] == "helper" && os.Getenv("STANDIN_SERVER") != "" {
+		if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+			panic(err)
+		}
+	}
 	switch {
 	case name == "cook" && len(os.Args) > 2 && os.Args[2] == "pack" && os.Getenv("STANDIN_BUNDLE") != "":
 		copyOut(os.Stdout, os.Getenv("STANDIN_BUNDLE"))

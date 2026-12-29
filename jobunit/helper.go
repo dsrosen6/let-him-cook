@@ -81,7 +81,10 @@ func Help(ctx context.Context, folder string) error {
 	}
 	// A process the command left behind may hold its output open.
 	cmd.WaitDelay = time.Second
-	err = cmd.Run()
+	if err = cmd.Start(); err == nil {
+		go collectOrphans(cmd.Process.Pid)
+		err = cmd.Wait()
+	}
 	exit := 0
 	if failed, ok := errors.AsType[*exec.ExitError](err); ok {
 		exit = failed.ExitCode()
