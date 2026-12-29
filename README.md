@@ -72,13 +72,23 @@ Neither kind of pause touches a run that was started by hand. `cook pause` names
 
 A start time sets off a shift, which takes one run after another:
 
-- It ends when nothing is left, or when the entry's `stop` has passed, which is the first such time after the start. No new run starts then, but the current one finishes.
-- There is never more than one shift of a job. An entry that starts during one puts its own `stop` in force from the next run on. Of two in the same minute, the later one in the file wins. A run started by hand can go beside a shift.
+- It ends when nothing is left, when the entry's `max_5h` or `max_week` is reached, or when its `stop` has passed, which is the first such time after the start. No new run starts then, but the current one finishes.
+- There is never more than one shift of a job. An entry that starts during one puts its own `stop`, `max_5h` and `max_week` in force from the next run on. Of two in the same minute, the later one in the file wins. A run started by hand can go beside a shift.
 - With nothing to do, it ends without a Claude session. A start that was missed, such as while the server was off, isn't made up for.
 - Once the text of an issue is copied, a scheduled run checks again that it can be picked. So an edit by an outsider in the last moment is noticed too. The same goes for a pull request and its comments.
 - When a run ends and its work is still the next, such as when GitHub can't be told how it ended, the shift ends. It also ends as soon as the job is broken, as below. The next start tries again. A pull request that got another comment during its run is new work, so the shift goes on with that. A conflict that still has to wait doesn't keep a shift going, and the next start looks again.
 
-`max_5h` and `max_week` have no effect yet. What the shifts and the crash reporter did is in `journalctl --user -u 'let-him-cook-*'`, and `cook status 12` shows the runs.
+`max_5h` and `max_week` say at which percentage of the 5-hour window and of the week no new scheduled run starts, so that enough is left for your own work. The figures are for the whole Claude account, whatever else uses it.
+
+- **Where they come from:** Claude Code reports them during every session, and the server keeps the last ones for all repos in `~/.local/state/let-him-cook/usage.json`. Before a shift's first run, and only when some work could start, which a conflict that still has to wait can't, one very short session with the model of `build` makes a reading. It runs in the job unit, outside the repo.
+- **A model with a weekly limit of its own:** `max_week` counts for that too, for the models of `build` and `review`, once Claude Code has reported one. Most models have none.
+- **At a limit:** nothing starts until the window resets, and no new reading is made before that, unless a start has a higher limit than the last reading. The job isn't broken then, so no issue says so. The journal does, with the time of the reset.
+- **Without a reading** no scheduled run starts. Claude Code doesn't document these figures, so a new version may leave them out.
+- **What isn't held back:** finished work that waits to be pushed, and runs that you start. Runs of the schedule that answer comments or resolve a conflict are held back like builds. `cook run 12` first shows the last figures with their age, and starts no session for them.
+
+A run that reaches a real usage limit ends, the shift ends too, and the issue or pull request stays as it was. That isn't a try. That goes for a build, for a reply to comments and for a conflict. When the next run of the same issue or pull request ends that way too, it is handed to a person. When a session ends without a word, a reading shows whether that was at a limit. If none can be made, the run and the shift end, and that isn't a try either.
+
+What the shifts and the crash reporter did is in `journalctl --user -u 'let-him-cook-*'`, and `cook status 12` shows the runs.
 
 A job is broken when it can't work until a person fixes something other than an issue or pull request. One issue on GitHub then says so, with the label `waiting`:
 
@@ -86,7 +96,7 @@ A job is broken when it can't work until a person fixes something other than an 
 |---|---|
 | `checks` or `full_checks` fail on the base branch, the job unit fails its test or doesn't start, the Claude token is refused, the GitHub App can't be used or lacks a permission, a label or the base branch is gone, a new Claude Code fails the stand-in session, or GitHub refuses the push of finished work | At once |
 | The runner crashes, is killed or runs out of time | The second time without a start in between that worked |
-| Anything else, such as the network or a fault of the Claude API | When no start has worked for a full day |
+| Anything else, such as the network, a fault of the Claude API or a reading of the usage that can't be made | When no start has worked for a full day |
 
 - The issue says what kind of thing happened and the smallest fix, and names the job, a label or the base branch. Output, paths, hosts and accounts stay on the server, in the journal.
 - Each start time tries again what failed. Until that works, no session starts and no issue changes its labels. The runner then comments on its issue, closes it, and goes on with the shift. If a person closes it while the job is still broken, the next start opens it again.
@@ -129,11 +139,12 @@ When a run ends without a pull request for a reason that lies in the issue or th
 | What happened | Labels | Next step in the comment |
 |---|---|---|
 | A check never passes, a session fails twice, or the work breaks a hard limit | `ready` comes off, `waiting` goes on | Add `ready` to have it built again |
+| Two runs in a row reach a usage limit of Claude | `ready` comes off, `waiting` goes on | Add `ready` to have it built again |
 | The run was ended with `cook stop` | `ready` comes off, `waiting` goes on | Add `ready` to have it built again |
 | The session has a question | `ready` comes off, `waiting` goes on | Answer in a new comment, then add `ready` |
 | The session names another open issue of the repo that has to be done first | `ready` stays | Finish that issue. The runner has filled it in under "blocked by". |
 
-A blocker that is closed or doesn't exist isn't accepted, and the issue goes to a person instead. After anything else, such as a lost network, a sign-in that ended, `cook pause --now`, a broken job or a shutdown, the issue stays as it is. That isn't a try, so a later start builds it like any other. The comments hold no output, and the runner takes the home folder and the workspace's path out of them. What a session writes in its question can still name something else on the server.
+A blocker that is closed or doesn't exist isn't accepted, and the issue goes to a person instead. After anything else, such as a lost network, a first usage limit, a sign-in that ended, `cook pause --now`, a broken job or a shutdown, the issue stays as it is. That isn't a try, so a later start builds it like any other. The comments hold no output, and the runner takes the home folder and the workspace's path out of them. What a session writes in its question can still name something else on the server.
 
 Closing the issue cancels a run. `cook` looks before each review, so a cancelled run spends nothing on one, and again before it publishes or comments. For a scheduled run, taking `ready` off does the same. A cancelled run changes nothing on the issue.
 
@@ -154,7 +165,7 @@ A comment on a pull request that the runner opened continues it. The next start 
 - **Keeping the runner away:** assign the pull request to anyone. `cook run 105` still works then, and asks first. Assigning or closing it while a run has it cancels the run, and nothing is pushed.
 - **Pushing to the branch yourself:** your commits stay. If they arrive during a run, it drops its work and starts again from yours, twice at most.
 - **Your own changes to the text:** a change to the code has the text written again, and only the open decisions and findings stay word for word. So put a note that has to stay in a comment, and link another issue in the sidebar, under "Development".
-- **When it can't go on:** nothing is pushed, the unfinished work is kept, and a comment says why. Only a new comment or `cook run 105` starts it again.
+- **When it can't go on:** nothing is pushed, the unfinished work is kept, and a comment says why. Only a new comment or `cook run 105` starts it again. What isn't a try, such as a first usage limit, leaves no comment, and a later start takes it again.
 
 Only pull requests that the runner opened are continued: they are by its bot, have its hidden tag with the issue's number, and have their branch in the repo itself. The checks run on the base branch first here too, so a broken base branch also holds back replies.
 
@@ -185,9 +196,9 @@ Mentions, closing words and HTML in a session's text do nothing on GitHub, also 
 
 Before anything goes to GitHub, the runner looks for the Claude token in it: in every commit with its message, and in every text. It also refuses a change to the job's own files, and one to `.github/workflows` unless the approved copy has `lift = ["ci-workflows"]`. This counts for every commit, so a change that a later commit undoes is refused too. If anything is found, nothing is published, the work stays on the server, and the issue or pull request gets a fixed comment that says why. This finds the token only as it is written, not a disguised copy, and it doesn't see what a session sends straight to an allowed host.
 
-The session is Claude Code with the model and effort of `build`. It gets the builder's text from `prompt/builder.md`, which ends with the job's `instructions.md`, and has to answer with the form in `prompt/builder.schema.json`. Inside the job unit it may use every tool without asking, because the unit is what holds it back. `cook` goes by the answer and the commits, not by the exit code. A session that crashes, leaves no readable answer, says that it built something without a commit, or reaches the time or the cost in `session_limit` fails, and a run gets one more try after its first failure. That one starts from the base branch again, and what the first try made is kept on the server. Only a session that was repairing a failed check or fixing findings goes on where it was.
+The session is Claude Code with the model and effort of `build`. It gets the builder's text from `prompt/builder.md`, which ends with the job's `instructions.md`, and has to answer with the form in `prompt/builder.schema.json`. Inside the job unit it may use every tool without asking, because the unit is what holds it back. `cook` goes by the answer and the commits, not by the exit code. A session that crashes other than at a usage limit, leaves no readable answer, says that it built something without a commit, or reaches the time or the cost in `session_limit` fails, and a run gets one more try after its first failure. That one starts from the base branch again, and what the first try made is kept on the server. Only a session that was repairing a failed check or fixing findings goes on where it was.
 
-When the version of Claude Code on the server isn't the one that last worked, `cook run` first makes a stand-in session: the real Claude Code in the job unit, against an imitation of the Claude API that `cook` carries, and signed in with a made-up token. It spends no usage. If it fails, no real session starts, and the issue stays as it is. Only when the job is broken by a refused Claude token does Claude Code run outside the unit: each start asks the smallest model for one word, as `cook token claude` does.
+When the version of Claude Code on the server isn't the one that last worked, `cook run` first makes a stand-in session: the real Claude Code in the job unit, against an imitation of the Claude API that `cook` carries, and signed in with a made-up token. It spends no usage. A scheduled start does so before its reading of the usage. If it fails, no real session starts, and the issue stays as it is. Only when the job is broken by a refused Claude token does Claude Code run outside the unit: each start asks the smallest model for one word, as `cook token claude` does.
 
 The copy of the issue holds only text that somebody with write access stands behind. The issue's own title and text are always in it, because a person chose it to be built. Around it come the comments, the parent issue and the issues it mentions, as far as everyone who wrote or edited them is a person with write access to the repo and not a bot. HTML comments are removed from all of it, because GitHub doesn't show them to whoever reads the page. The session is told what was left out or removed. When an earlier pull request for the issue was closed without being merged, the copy also holds the comments on it, by the same rule: those on the pull request, reviews, and their comments on lines. It gets images as files, and the tags around the copied text have names that no text can know in advance.
 

@@ -260,6 +260,9 @@ func (r *reviews) build(ctx context.Context, before Answer, t task) (built, erro
 	return b, err
 }
 
+// reviewPart ends the name of a reviewer's workspace.
+const reviewPart = "-review"
+
 // review has a fresh session review the work. When its answer can't be read, another
 // one gets a try, and after that the work goes on without a review. The commands
 // passed on the work. A run that was cancelled ends here, before it spends more.
@@ -270,7 +273,7 @@ func (r *reviews) review(ctx context.Context, b built, passed []string) error {
 	}
 	space := r.checks.space
 	// One part more than any run's own name has.
-	space.Run += "-review"
+	space.Run += reviewPart
 	space.Start, space.Also, space.Merge = b.work.Commit, r.seen, ""
 	answer := r.merged(b.answer)
 	merge := ""
@@ -320,10 +323,12 @@ func (r *reviews) ask(ctx context.Context, s Session) (review Review, failed, er
 	}
 	s.ID = uuid.New().String()
 	runner := r.checks.runner
+	s.Report = runner.reporter()
 	failed = runner.timed(ctx, r.job.SessionTime, s, func(ctx context.Context) (err error) {
 		review, err = runner.Sessions.Review(ctx, s)
 		return err
 	})
+	failed = runner.explain(ctx, s, failed)
 	if ctx.Err() != nil || brokenBy(failed).Cause != "" {
 		return Review{}, nil, failed
 	}

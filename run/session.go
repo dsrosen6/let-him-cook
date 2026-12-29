@@ -94,6 +94,7 @@ func (b *builder) try(ctx context.Context) (made built, crashed bool, err error)
 	answer, work, err := b.runner.session(ctx, b.limit, b.session)
 	made = built{answer: answer, work: work}
 	if err != nil {
+		err = b.runner.explain(ctx, b.session, err)
 		return made, ctx.Err() == nil && brokenBy(err).Cause == "", err
 	}
 	built, merges := answer.Outcome == Built, b.session.Workspace.Merge != ""

@@ -141,6 +141,7 @@ func TestConflictWaitsUntilNothingIsMerged(t *testing.T) {
 	sessions := r.sessions()
 	contains(t, r.shift("merges"), "Nothing is left to do.")
 	r.wantSessions(sessions, 0)
+	r.wantReadings(0) // as nothing can start
 
 	r.setClock(now.Add(time.Minute))
 	contains(t, r.must("run"), "Next in owner/repo is pull request 100")
@@ -443,4 +444,59 @@ func TestConflictThatIsGone(t *testing.T) {
 	if n := len(r.hub.pull().comments); n > 0 {
 		t.Errorf("there are %d comments, want none", n)
 	}
+}
+
+func TestAUsageLimitWhileAConflictIsResolvedIsNoTry(t *testing.T) {
+	t.Parallel()
+	for claude, readings := range map[string]int{
+		"reaches the limit": 1,
+		"gives no answer":   2, // one more shows why
+	} {
+		t.Run(claude, func(t *testing.T) {
+			t.Parallel()
+			r := newScheduled(t)
+			r.opened("says", nil)
+			tip := r.hub.tip(r.hub.pull().Head)
+			id := r.conflict()
+			r.reports("usage.later", "refused")
+			sessions := r.sessions()
+			contains(t, r.at(hour, claude), "Continuing pull request 100", "The run of pull request 100 ended: ")
+			r.wantSessions(sessions, 1)
+			r.wantReadings(readings)
+			r.waits(tip)
+			if n := len(r.hub.pull().comments); n > 0 {
+				t.Errorf("there are %d comments, want none", n)
+			}
+			contains(t, r.must("status", "100"), "It ended at a usage limit of Claude",
+				"The pull request is as it was. This doesn't count as a try. The schedule takes it again once the limit has reset. "+
+					"To have its conflict resolved before that, start it again with: cook run 100")
+			r.noReport("after a usage limit")
+			// The one after a silent end has nothing to do with the merge.
+			if readings == 2 && strings.Contains(r.left("reading.objects"), r.hub.tip("main")) {
+				t.Error("the workspace of the reading has the commit to merge")
+			}
+
+			contains(t, r.at(hour+30*time.Minute, "merges"), "100% of the 5-hour window is used")
+			r.wantSessions(sessions, 1)
+			r.reports("usage.later", usageEvent(0.1, 0.2, startOfTests.Add(7*hour), startOfTests.AddDate(0, 0, 3)))
+			r.at(3*hour, "merges")
+			r.resolved(tip)
+			r.lastComment("replied to", id)
+		})
+	}
+}
+
+func TestTwoUsageLimitsInARowGiveUpOnAConflict(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t)
+	r.opened("says", nil)
+	tip := r.hub.tip(r.hub.pull().Head)
+	id := r.conflict()
+	r.at(hour, "reaches the limit")
+	r.at(3*hour, "reaches the limit")
+	contains(t, r.lastComment("gave up on", id), "The conflict with `main` isn't resolved and nothing was pushed, because a usage limit of Claude was reached during this run, "+
+		"and during the one before it", "To have it tried again, comment on this pull request.")
+	r.waits(tip)
+	contains(t, r.must("run"), notPicked)
+	r.noReport("after two usage limits")
 }

@@ -22,6 +22,9 @@ func fakeClaude(args []string) int {
 		fmt.Println(cmp.Or(os.Getenv("STANDIN_CLAUDE_VERSION"), "2.1.358 (Claude Code)"))
 		return 0
 	}
+	if !slices.Contains(args, "--json-schema") && slices.Contains(args, "stream-json") {
+		return fakeReading(args)
+	}
 	if !slices.Contains(args, "--json-schema") {
 		return fakeTokenCheck(args)
 	}
@@ -121,6 +124,11 @@ func fakeClaude(args []string) int {
 	appendTo("claude.sessions", kind+"\n")
 	if kind == "real" && strings.HasSuffix(os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"), "oat01-ended") {
 		return fakeTokenCheck(args) // it ends the same way
+	}
+	if kind == "real" {
+		if text, err := os.ReadFile(server("usage.session")); err == nil {
+			fmt.Println(string(text))
+		}
 	}
 	undo := func() { fakeClaudeGit("revert", "--no-edit", "HEAD") }
 	token := func() string {
@@ -339,6 +347,9 @@ func fakeClaude(args []string) int {
 	case "finds the API down":
 		commit()
 		return offline("529", "529 Overloaded")
+	case "reaches the limit":
+		commit()
+		return atTheLimit()
 	case "crashes":
 		commit()
 		fmt.Fprintln(os.Stderr, "Segmentation fault")

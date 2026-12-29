@@ -21,6 +21,8 @@ type note struct {
 	Entry int       `json:"entry"` // its number in the schedule, from 1
 	// Limits is that entry as it was approved at the time.
 	Limits job.Start `json:"limits"`
+
+	began time.Time // when the shift took it up
 }
 
 func (n note) is(other note) bool { return n.Entry == other.Entry && n.At.Equal(other.At) }
@@ -132,6 +134,7 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 		}
 		if !now.is(start) {
 			start, last, over, fresh = now, Work{}, false, true
+			start.began = r.Clock.Now()
 			fmt.Fprintf(r.Out, "Start time %d (%s) is in force.\n", start.Entry, start.Limits.At)
 		}
 		if over {
@@ -160,8 +163,7 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 // next makes one run and returns what it took, or says that the shift is over, and why
 // if that isn't how a shift should end. The last work is what the run before had.
 func (r Runner) next(ctx context.Context, jobName string, start note, last Work) (took Work, over bool, why error) {
-	if stop, set := stopAfter(start.At.Local(), start.Limits.Stop); set && !r.Clock.Now().Before(stop) {
-		fmt.Fprintln(r.Out, "The stop time has passed.")
+	if r.stopTimePassed(start) {
 		return last, true, nil
 	}
 	if _, err := r.approvedJob(jobName); err != nil {
@@ -187,11 +189,19 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 	if err := r.HandBack(ctx, choice); err != nil {
 		fmt.Fprintln(r.Out, err) // those issues aren't picked, so the others go on
 	}
+	work := choice.Next
+	if work.Number != 0 && !work.same(last) {
+		if held, err := r.heldBack(ctx, jobName, start); held || err != nil {
+			return last, true, err
+		}
+	}
 	// Once more, because all of that takes a while.
 	if paused, err := r.paused(ctx, jobName); paused || err != nil {
 		return last, true, err
 	}
-	work := choice.Next
+	if r.stopTimePassed(start) {
+		return last, true, nil
+	}
 	switch {
 	case work.Number == 0:
 		fmt.Fprintln(r.Out, "Nothing is left to do.")
@@ -212,6 +222,11 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 	if ctx.Err() != nil {
 		return work, true, err
 	}
+	if brokenBy(err).Cause == AtLimit { // the job works, and any other run would end the same way
+		fmt.Fprintf(r.Out, "The run of %s ended: %v\n", work, err)
+		r.worked(ctx, jobName)
+		return work, true, nil
+	}
 	if brokenBy(err).Cause != "" {
 		return work, true, fmt.Errorf("the run of %s ended: %w", work, err)
 	}
@@ -222,6 +237,16 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 		r.worked(ctx, jobName)
 	}
 	return work, false, nil
+}
+
+// stopTimePassed says so if it has.
+func (r Runner) stopTimePassed(start note) bool {
+	stop, set := stopAfter(start.At.Local(), start.Limits.Stop)
+	if !set || r.Clock.Now().Before(stop) {
+		return false
+	}
+	fmt.Fprintln(r.Out, "The stop time has passed.")
+	return true
 }
 
 // stopAfter returns the first time after a start that a clock shows the stop time.

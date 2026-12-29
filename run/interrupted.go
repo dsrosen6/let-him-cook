@@ -18,7 +18,8 @@ import (
 // a job unit. One that is left behind without its lock is that of an interrupted run.
 const programsFolder = "programs"
 
-// againName starts the name of what tries a broken job again, which is no run.
+// againName starts the name of what tries a broken job again or reads the usage, which
+// is no run.
 const againName = "again-"
 
 // begin locks the folder of a run and puts the run's own programs there. Call end once

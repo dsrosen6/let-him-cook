@@ -77,9 +77,41 @@ func (Code) Version(ctx context.Context, program string) (string, error) {
 	return version, nil
 }
 
+// Usage has a session answer one word, away from the repo and its settings, and returns
+// what it reported.
+func (Code) Usage(ctx context.Context, s run.Session) (reported run.Usage, err error) {
+	command := []string{"env", "--chdir=.."}
+	if s.StandIn {
+		command = append(command, jobunit.Cook, "stand-in")
+	}
+	command = append(command, jobunit.Claude, "--print", "--output-format", "stream-json", "--verbose",
+		"--settings", onlyTheToken, "--model", s.Model.Name, "--effort", "low", "--tools", "",
+		"--no-session-persistence", "--max-budget-usd", strconv.FormatFloat(s.USD, 'f', -1, 64))
+	known := false
+	out := output{log: s.Log, model: s.Model.Name, report: func(u run.Usage) { reported, known = u, true }}
+	exit, err := s.Workspace.ThrowawaySession(ctx, command, files(s), &out)
+	if err != nil {
+		return run.Usage{}, err
+	}
+	// It has no form to fill in, so there always is an error.
+	err = out.form(exit, func(jsontext.Value) error { return nil })
+	if known && brokenCause(err) != run.ClaudeToken {
+		return reported, nil
+	}
+	if err == nil || errors.Is(err, run.ErrSilent) && exit == 0 {
+		err = errors.New("Claude Code reported no usage")
+	}
+	return run.Usage{}, err
+}
+
+func brokenCause(err error) run.Cause {
+	broken, _ := errors.AsType[run.BrokenError](err)
+	return broken.Cause
+}
+
 // Build starts or continues a session in the workspace and waits for its answer.
 func (Code) Build(ctx context.Context, s run.Session) (run.Answer, workspace.Work, error) {
-	out := output{log: s.Log}
+	out := output{log: s.Log, model: s.Model.Name, report: s.Report}
 	exit, work, err := s.Workspace.Session(ctx, command(s, prompt.BuilderForm), files(s), &out)
 	if err != nil {
 		return run.Answer{}, work, err
@@ -90,7 +122,7 @@ func (Code) Build(ctx context.Context, s run.Session) (run.Answer, workspace.Wor
 
 // Review starts a session in the workspace and waits for its review.
 func (Code) Review(ctx context.Context, s run.Session) (run.Review, error) {
-	out := output{log: s.Log}
+	out := output{log: s.Log, model: s.Model.Name, report: s.Report}
 	exit, err := s.Workspace.ThrowawaySession(ctx, command(s, prompt.ReviewerForm), files(s), &out)
 	if err != nil {
 		return run.Review{}, err
@@ -138,7 +170,13 @@ type result struct {
 	Status  int            `json:"api_error_status"`
 	Reason  string         `json:"terminal_reason"`
 	Answer  jsontext.Value `json:"structured_output"`
+	// Kind is what kind of refusal by the API ended it, and Said is what a person reads.
+	Kind string `json:"api_error"`
+	Said string `json:"result"`
 }
+
+// limitReached is the Kind at a usage limit. The API also answers 429 for other reasons.
+const limitReached = "usage_limit_reached"
 
 // overBudget is the subtype of a session that reached --max-budget-usd.
 const overBudget = "error_max_budget_usd"
@@ -152,6 +190,9 @@ type output struct {
 	// apiError is the kind of the last error that ended a request to the Claude API.
 	apiError string
 	end      []byte
+	// report gets the usage of a session with the model, if it is set.
+	report func(run.Usage)
+	model  string
 }
 
 func (o *output) Write(p []byte) (int, error) {
@@ -192,6 +233,10 @@ func (o *output) endLine() {
 			o.last = bytes.Clone(line)
 		} else if message.IsAPI {
 			o.apiError = message.Error
+		} else if message.Type == "rate_limit_event" && o.report != nil {
+			if u, known := readUsage(line, o.model); known {
+				o.report(u)
+			}
 		}
 	}
 	o.line, o.tooLong = nil, false
@@ -215,6 +260,11 @@ func (o *output) review(exit int) (review run.Review, err error) {
 	return review, err
 }
 
+// silent is a run.ErrSilent that says more about what was seen.
+type silent struct{ error }
+
+func (silent) Is(target error) bool { return target == run.ErrSilent }
+
 // form reads the form that the session filled in, or says why there is none.
 // The result message decides. The exit code only helps to explain a missing one.
 func (o *output) form(exit int, read func(jsontext.Value) error) error {
@@ -234,6 +284,11 @@ func (o *output) form(exit int, read func(jsontext.Value) error) error {
 	case !unreadable && r.Type == "result" && r.IsError && r.Status == http.StatusUnauthorized:
 		return run.BrokenError{Cause: run.ClaudeToken, Err: errors.New(
 			"Claude doesn't accept the token, which ended or was revoked; replace it with: cook token claude")}
+	case !unreadable && r.Type == "result" && r.IsError && r.Kind == limitReached:
+		return run.BrokenError{Cause: run.AtLimit, Err: fmt.Errorf("a usage limit of Claude is reached, which it calls: %s", job.Printable(r.Said))}
+	case !unreadable && r.Type == "result" && r.IsError && r.Status == http.StatusTooManyRequests:
+		// It may be a usage limit all the same.
+		return silent{problem("Claude refused it for now")}
 	case !unreadable && r.Type == "result" && r.IsError && r.Reason == "api_error" && o.apiError == "server_error":
 		// As Claude Code 2.1.358 ends without a network, and when the API has a fault.
 		return run.BrokenError{Cause: run.MayPass, Err: problem("Claude can't be reached")}
@@ -244,12 +299,12 @@ func (o *output) form(exit int, read func(jsontext.Value) error) error {
 			return problem("its answer can't be used, because " + job.Printable(err.Error()))
 		}
 		return nil
-	case exit != 0:
-		return problem(fmt.Sprintf("it ended with exit code %d", exit))
-	case unreadable:
+	case unreadable && exit == 0:
 		return problem("its answer can't be read")
+	case exit != 0:
+		return silent{problem(fmt.Sprintf("it ended with exit code %d", exit))}
 	default:
-		return problem("it gave no answer")
+		return silent{problem("it gave no answer")}
 	}
 }
 

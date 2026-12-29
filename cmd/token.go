@@ -7,6 +7,7 @@ import (
 
 	"github.com/dsrosen6/let-him-cook/claude"
 	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/run"
 	"github.com/dsrosen6/let-him-cook/token"
 	"github.com/spf13/cobra"
 )
@@ -83,6 +84,9 @@ func claudeToken(_ context.Context, outside Outside) (token.Token, error) {
 		return token.Token{}, err
 	}
 	return token.Claude(home, outside.Clock.Now(), func(ctx context.Context, text string) error {
-		return claude.CheckToken(ctx, program, text)
+		if err := claude.CheckToken(ctx, program, text); err != nil {
+			return err
+		}
+		return run.ForgetUsage(home) // it may be another account's
 	}), nil
 }

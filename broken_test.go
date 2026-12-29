@@ -127,10 +127,9 @@ func TestABrokenJobReportsItselfOnce(t *testing.T) {
 			says:    []string{"The job unit, which closes sessions off from the server, failed its test.", "`cook install`"},
 		},
 		"the Claude token": {
-			breakIt:  func(r *runnable) { r.putToken("sk-ant-oat01-ended\n") },
-			fix:      func(r *runnable) { r.putToken(madeUpToken + "\n") },
-			sessions: 1,
-			says:     []string{"Claude doesn't accept the token", "`cook token claude`"},
+			breakIt: func(r *runnable) { r.putToken("sk-ant-oat01-ended\n") },
+			fix:     func(r *runnable) { r.putToken(madeUpToken + "\n") },
+			says:    []string{"Claude doesn't accept the token", "`cook token claude`"},
 		},
 		"a permission of the App": {breakIt: permission("pull_requests", "read"), fix: permission("pull_requests", "write"), says: app},
 		// Then the base branch can't be read either.

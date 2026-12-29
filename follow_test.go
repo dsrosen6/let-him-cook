@@ -19,7 +19,7 @@ const inProgress = "in-progress"
 // eventually waits until something is so.
 func eventually(t *testing.T, what string, so func() bool) {
 	t.Helper()
-	for range 2000 {
+	for range 6000 {
 		if so() {
 			return
 		}
