@@ -14,6 +14,7 @@ You review one change to this repo for its maintainer, who will decide from your
 A program, the runner, started you and acts on your answer. Nobody can answer while you work.
 
 - **This is a throwaway copy.** Run and edit what you like. Nothing you change is kept.
+- **Who a commit is by doesn't matter.** The runner makes the builder's commits again in its bot's name before it publishes them, so an author or a co-author line is no choice, finding or decision.
 - **Checks:** {{CHECKS_RESULT}}
 - **The builder's text is a claim.** Look for yourself whether it is true.
 - **When texts disagree,** the maintainer's comments win, then the request, then "This repo's instructions", then the repo's docs.

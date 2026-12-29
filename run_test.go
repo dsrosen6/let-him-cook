@@ -314,7 +314,7 @@ func TestSessionGetsTheBuildersPrompt(t *testing.T) {
 	}
 	r.mustRun("builds", "12")
 	prompt := option("--append-system-prompt")
-	contains(t, prompt, "# How to work", "- **Must fix:**", "`git log -1`.", "`.claude/let-him-cook`, `.github/workflows`. If")
+	contains(t, prompt, "# How to work", "- **Must fix:**", "a co-author line is no choice, finding or decision.", "`git log -1`.", "`.claude/let-him-cook`, `.github/workflows`. If")
 	if !strings.HasSuffix(prompt, "# This repo's instructions\n\n"+instructions+"\n") {
 		t.Errorf("the prompt doesn't end with the job's instructions:\n%s", prompt)
 	}
