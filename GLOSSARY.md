@@ -65,7 +65,7 @@ Several issues or pull requests that a person gives to one `cook run`, which tak
 _Avoid_: Shift (which the schedule sets off), queue, batch
 
 **Follow-up**:
-One run that continues a pull request the runner has already opened, because a maintainer commented, it has a conflict, or a person started it.
+One run that continues a pull request the runner has already opened, because a maintainer commented, it has a conflict, the checks fail once it is merged with the base branch, or a person started it.
 _Avoid_: Fix round (which happens within a run), rework, revision
 
 **Trial run**:

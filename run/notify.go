@@ -98,6 +98,9 @@ func (r Runner) tellAnswered(ctx context.Context, title, address string) {
 	if r.kept.OnlyConflict {
 		m.Headline = fmt.Sprintf("The conflict of pull request %d of %s is resolved", r.kept.Number, r.Repo)
 	}
+	if r.kept.OnlyConflict && r.kept.FailedMerge {
+		m.Headline = fmt.Sprintf("The merge of pull request %d of %s with the base branch is repaired", r.kept.Number, r.Repo)
+	}
 	if r.kept.titleCounts {
 		m.Text = title
 	}

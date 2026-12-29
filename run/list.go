@@ -172,7 +172,7 @@ func (r Runner) ListByHand(ctx context.Context, numbers []int, in io.Reader) err
 		if done, _ := sentBefore(over, number); done { // so this was its run
 			item.Run, err = r.lastRun(number)
 		} else {
-			err = r.fits(ctx, number, repo.Base, func(d doubt) error {
+			err = r.fits(ctx, number, repo, func(d doubt) error {
 				doubts, item.Accepted = append(doubts, d), d.about
 				return nil
 			})
@@ -226,7 +226,7 @@ func (r Runner) ListByHand(ctx context.Context, numbers []int, in io.Reader) err
 }
 
 // fits returns an error when a number can't be put on a list now.
-func (r Runner) fits(ctx context.Context, number int, base string, confirmed func(doubt) error) error {
+func (r Runner) fits(ctx context.Context, number int, repo job.Repo, confirmed func(doubt) error) error {
 	if err := r.waitsAlready(number); err != nil {
 		return err
 	}
@@ -235,7 +235,7 @@ func (r Runner) fits(ctx context.Context, number int, base string, confirmed fun
 		return err
 	}
 	defer claim.Close()
-	_, err = r.wanted(ctx, number, base, confirmed)
+	_, err = r.wanted(ctx, number, repo, confirmed)
 	return err
 }
 
@@ -458,7 +458,7 @@ func (r Runner) turn(ctx context.Context, name string, item listed, hold *Hold) 
 	var why error
 	// One short fault of GitHub's says nothing about the number.
 	if err := insist(func(bool) error {
-		record, why = r.wanted(ctx, item.Number, repo.Base, accepted)
+		record, why = r.wanted(ctx, item.Number, repo, accepted)
 		if _, isUnfit := errors.AsType[unfitError](why); isUnfit || ctx.Err() != nil {
 			return nil
 		}

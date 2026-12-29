@@ -106,11 +106,20 @@ func (c checks) base(ctx context.Context, commands []string, cause Cause) error 
 // passPath is a file that exists once the commands passed on that commit. Its
 // name also covers what else in the approved copy can change their result.
 func (c checks) passPath(commands []string) (string, error) {
-	key, err := json.Marshal([]any{c.tip, commands, c.repo.Env, c.repo.Hosts}, json.Deterministic(true))
+	key, err := keyOf(c.tip, commands, c.repo.Env, c.repo.Hosts)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(job.StateFolder(c.runner.Home, c.runner.Repo), "passed", fmt.Sprintf("%x", sha256.Sum256(key))), nil
+	return filepath.Join(job.StateFolder(c.runner.Home, c.runner.Repo), "passed", key), nil
+}
+
+// keyOf returns a short text that is another one once any of the values changes.
+func keyOf(values ...any) (string, error) {
+	text, err := json.Marshal(values, json.Deterministic(true))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(text)), nil
 }
 
 // on runs the commands in order on a commit, until one fails. They get a workspace

@@ -43,7 +43,8 @@ their age.
 
 With the number of a pull request that cook opened, a new session answers the comments
 there that have no answer yet, resolves a conflict with the base branch, and pushes the
-result on top.
+result on top. Without a comment or a conflict, the run merges the base branch on this
+server and runs the checks on that, and a session starts only when they fail.
 
 With several numbers, it works through them as a list, one run after another in the
 order given. Each run is like that of cook run with this number alone. All questions and

@@ -7,6 +7,19 @@ import (
 	"strings"
 )
 
+// MergeCommit makes the commit of a merge without a conflict in the runner's clone, and
+// returns it. No ref leads to it.
+func MergeCommit(ctx context.Context, clone, ours, theirs string) (string, error) {
+	merged, err := AutoMerge(ctx, clone, ours, theirs)
+	if err != nil {
+		return "", err
+	}
+	if len(merged.Conflicts) > 0 {
+		return "", fmt.Errorf("merging %s into %s: there are conflicts in %q", theirs, ours, merged.Conflicts)
+	}
+	return GitWith(ctx, clone, ownName, nil, "commit-tree", "-p", ours, "-p", theirs, "-m", "Try the merge", merged.Tree)
+}
+
 // Merged is what git makes of two commits by itself.
 type Merged struct {
 	// Tree has the files. One with a conflict has both sides in it, with git's marks.

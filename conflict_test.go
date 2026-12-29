@@ -157,7 +157,8 @@ func TestBranchThatIsBehindIsLeftAlone(t *testing.T) {
 	r.opened("says", nil)
 	r.merged(startOfTests, map[string]string{"other.txt": "other\n"})
 	contains(t, r.must("run"), notPicked)
-	contains(t, r.mustFailFor("100"), "no conflict with main")
+	contains(t, r.mustFailFor("100"), "no new conflict with main, and the checks pass once the two are merged")
+	contains(t, r.mustFailFor("100"), "no conflict with main") // and it isn't tested again
 }
 
 func TestPickTakesConflictsAfterCommentsAndBeforeIssues(t *testing.T) {

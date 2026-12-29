@@ -227,7 +227,8 @@ func (r Runner) Build(ctx context.Context, number int) error {
 }
 
 // Continue has a session answer the new comments on a pull request that the runner
-// opened, or resolve its conflict with the base branch, and pushes the result on top. It does all of that in this process.
+// opened, or resolve its conflict with the base branch or a merge that fails the checks,
+// and pushes the result on top. It does all of that in this process.
 func (r Runner) Continue(ctx context.Context, number int) error {
 	return r.carry(ctx, Record{Number: number, FollowUp: true})
 }
@@ -335,6 +336,20 @@ func (r Runner) attempt(ctx context.Context, repo job.Repo, theJob job.Job, fold
 	if err := checks.base(ctx, repo.Checks, ChecksFail); err != nil {
 		return workspace.Work{}, err
 	}
+	if pull := request.pull; pull != nil {
+		if pull.untested {
+			if err := checks.merge(ctx, pull.Number, &pull.branches); err != nil {
+				return workspace.Work{}, err
+			}
+			if err := r.decide(pull, repo.Base); err != nil {
+				return workspace.Work{}, err
+			}
+		}
+		if pull.needsMerge() {
+			space.Merge = tip
+			checks.space = space
+		}
+	}
 	if err := space.Make(ctx); err != nil {
 		r.kept.leftover = true // it may be half made
 		if ctx.Err() != nil {
@@ -437,20 +452,20 @@ func (r Runner) workspace(ctx context.Context, repo job.Repo, jobName string, pu
 	if tip, err = r.Tracker.Fetch(ctx, clone, repo.Base); err != nil {
 		return failed(fmt.Errorf("fetching the base branch %s: %w", repo.Base, err))
 	}
-	start, from, merge := tip, tip, ""
+	start, from := tip, tip
 	if pull != nil {
 		if start, err = r.Tracker.Fetch(ctx, clone, pull.Branch); err != nil {
 			return failed(fmt.Errorf("fetching the branch %s: %w", pull.Branch, err))
 		}
-		b, err := compare(ctx, clone, tip, start)
+		b, err := r.compare(ctx, repo, pull.Number, tip, start)
 		if err != nil {
 			return failed(fmt.Errorf("comparing pull request %d with the base branch %s: %w", pull.Number, repo.Base, err))
 		}
-		if err := r.decide(pull, b, repo.Base); err != nil {
-			return failed(err)
+		if pull.Base == repo.Base {
+			pull.branches = b
 		}
-		if len(pull.conflicts) > 0 {
-			merge = tip
+		if err := r.decide(pull, repo.Base); err != nil {
+			return failed(err)
 		}
 		from, r.kept.head = b.from, start
 	}
@@ -458,7 +473,6 @@ func (r Runner) workspace(ctx context.Context, repo job.Repo, jobName string, pu
 		Run:   run,
 		Clone: clone,
 		Start: start,
-		Merge: merge,
 		Hosts: repo.Hosts,
 		Env:   repo.Env,
 	}, tip, from, nil

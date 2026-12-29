@@ -103,6 +103,7 @@ func TestQuestionGetsOnlyAReply(t *testing.T) {
 
 	// It isn't new any more, and the runner's own reply never was.
 	lacks(t, r.must("run"), "100")
+	contains(t, r.mustFailFor("100"), "has no new comment") // once the merge is tested, as the branch is behind
 	contains(t, r.mustFailFor("100"), "has no comment that waits for an answer")
 }
 

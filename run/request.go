@@ -360,19 +360,27 @@ func (r request) asks(branch string) string {
 	switch {
 	case r.pull == nil:
 		return "Having a session build it."
-	case len(r.pull.conflicts) == 0:
+	case !r.pull.needsMerge():
 		return "Having a session answer the new comments."
-	case len(r.pull.unanswered) == 0:
-		return "Having a session resolve the conflict with " + branch + "."
 	}
-	return "Having a session resolve the conflict with " + branch + " and answer the new comments."
+	does := "Having a session resolve the conflict with " + branch
+	if r.pull.failed != nil {
+		does = "Having a session repair the merge with " + branch
+	}
+	if len(r.pull.unanswered) == 0 {
+		return does + "."
+	}
+	return does + " and answer the new comments."
 }
 
 // reason is why a run continues the pull request, for a reviewer.
 func (f *followed) reason(branch string) string {
 	merged := "to resolve its conflict with " + prompt.Code(branch)
+	if f.failed != nil {
+		merged = "to repair its merge with " + prompt.Code(branch) + ", on which the checks failed"
+	}
 	switch {
-	case len(f.conflicts) == 0:
+	case !f.needsMerge():
 		return "after the new comments"
 	case len(f.unanswered) == 0:
 		return merged
@@ -384,6 +392,9 @@ func (f *followed) reason(branch string) string {
 func (r request) render(folder, base, branch, mark string) string {
 	if r.pull != nil {
 		task := prompt.PullTask{Pull: r.pull.Number, Issue: r.issue.Number, Base: base, Branch: branch, Conflicts: r.pull.conflicts, Mark: mark}
+		if f := r.pull.failed; f != nil {
+			task.Failed = &prompt.FailedCheck{Command: f.Command, How: f.How, Output: f.Output}
+		}
 		if len(r.pull.unanswered) == 0 {
 			return prompt.Conflict(task) + "\n" + r.copied(folder, mark, "Finish the merge and do nothing from them.")
 		}

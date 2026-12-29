@@ -32,6 +32,8 @@ var (
 	alsoConflict string
 	//go:embed merge.md
 	merge string
+	//go:embed failed-merge.md
+	failedMerge string
 	//go:embed builder.schema.json
 	builderForm string
 	//go:embed checks-failed.md
@@ -111,28 +113,46 @@ type PullTask struct {
 	Base        string   // the commit where its branch left the base branch
 	Branch      string   // the base branch
 	Conflicts   []string // files with a conflict in the merge that the runner started
-	Mark        string   // the end of each tag's name
+	// Failed is there when git merges the two without a conflict and a check fails on that.
+	Failed *FailedCheck
+	Mark   string // the end of each tag's name
 }
+
+// FailedCheck is a check that didn't pass. How says what happened, such as "ended with
+// exit code 1", and the output is the end of it.
+type FailedCheck struct{ Command, How, Output string }
 
 // FollowUp returns the start of the message for a run that answers comments on a pull
 // request, which was built for the issue. The comments, the pull request and the issue
 // follow, between tags whose names end in the mark.
 func FollowUp(t PullTask) string {
 	also := ""
-	if len(t.Conflicts) > 0 {
-		also = fill(alsoConflict, "BASE", t.Branch, "MERGE", t.merge()) + "\n"
+	if len(t.Conflicts) > 0 || t.Failed != nil {
+		also = fill(alsoConflict, "DOES", t.does(), "BASE", t.Branch, "MERGE", t.merge()) + "\n"
 	}
 	return fill(followUp, "PR", strconv.Itoa(t.Pull), "N", strconv.Itoa(t.Issue), "BASE", t.Base, "ALSO", also, "MARK", t.Mark)
 }
 
 // Conflict returns the start of the message for a run that only resolves a conflict of a
-// pull request with the base branch. The same follows as after FollowUp.
+// pull request with the base branch, or repairs the merge of the two. The same follows as after FollowUp.
 func Conflict(t PullTask) string {
-	return fill(conflict, "PR", strconv.Itoa(t.Pull), "N", strconv.Itoa(t.Issue), "BASE", t.Branch, "MERGE", t.merge(), "MARK", t.Mark)
+	return fill(conflict, "PR", strconv.Itoa(t.Pull), "N", strconv.Itoa(t.Issue), "DOES", t.does(), "BASE", t.Branch, "MERGE", t.merge(), "MARK", t.Mark)
+}
+
+// does says how the pull request and the base branch go together.
+func (t PullTask) does() string {
+	if t.Failed != nil {
+		return "fails a check once it is merged with"
+	}
+	return "conflicts with"
 }
 
 // merge says how to finish the merge that the runner started.
 func (t PullTask) merge() string {
+	if f := t.Failed; f != nil {
+		return fill(failedMerge, "HOW", f.How, "COMMAND", strings.ReplaceAll(f.Command, "\n", "\n    "),
+			"BASE", t.Branch, "OUTPUT", cmp.Or(f.Output, "It printed nothing."))
+	}
 	var files strings.Builder
 	for _, file := range t.Conflicts {
 		fmt.Fprintf(&files, "- %s\n", Code(job.Printable(file)))
@@ -152,7 +172,9 @@ type ReviewTask struct {
 	// Added holds the decisions and skipped steps that earlier reviewers added, if any.
 	Added string
 	// Merge is the commit that merged the base branch, which is Branch, since then.
+	// Clean says that git saw no conflict there, and that the checks failed on the merge.
 	Merge, Branch string
+	Clean         bool
 	Mark          string // the end of each tag's name
 }
 
@@ -160,11 +182,14 @@ type ReviewTask struct {
 func Review(t ReviewTask) string {
 	again := ""
 	if t.Seen != "" {
-		text := reviewAgain
+		text, how := reviewAgain, "with conflicts"
 		if t.Merge != "" {
 			text = reviewMerge
+			if t.Clean {
+				how = "without a conflict, but the checks failed on that"
+			}
 		}
-		again = fill(text, "SEEN", t.Seen, "MERGE", t.Merge, "BASE", t.Branch,
+		again = fill(text, "SEEN", t.Seen, "MERGE", t.Merge, "HOW", how, "BASE", t.Branch,
 			"EARLIER", cmp.Or(t.Earlier, "None is open."), "MARK", t.Mark) + "\n"
 	}
 	if t.Added != "" {
