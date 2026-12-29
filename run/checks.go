@@ -49,7 +49,7 @@ type failure struct {
 	how     string // such as "ended with exit code 1"
 	output  string // the end of it
 	whole   bool   // the output is all of it
-	number  int    // whose cook logs has all of it, or 0 when no log is kept
+	rest    string // says where more of it is
 }
 
 // end returns the last bytes of the output.
@@ -65,14 +65,7 @@ func (f failure) String() string {
 	if f.whole && len(f.output) <= shownEnd {
 		return text + "; what it printed:\n" + f.output
 	}
-	text += "; only the end of what it printed is below. "
-	if f.number == 0 {
-		text += "The rest wasn't kept, because the checks were only tried again, without a run"
-	} else {
-		first, _, _ := strings.Cut(f.command, "\n")
-		text += fmt.Sprintf("To see all of it, run cook logs %d and look for the line: $ %s", f.number, job.Printable(first))
-	}
-	return text + "\n" + f.end(shownEnd)
+	return text + "; only the end of what it printed is below. " + f.rest + "\n" + f.end(shownEnd)
 }
 
 // base returns a BrokenError with the cause when the commands fail twice on the base
@@ -143,19 +136,18 @@ func (c checks) on(ctx context.Context, what, commit string, commands []string) 
 	tooLong := fmt.Errorf("took longer than %s, the time in checks_limit for all of them together", c.limit)
 	limited, cancel := c.runner.limited(ctx, c.limit, tooLong)
 	defer cancel()
-	number := c.runner.kept.Number
 	for _, command := range commands {
 		var out tail
-		fmt.Fprintf(c.runner.kept, "$ %s\n", command)
+		name := c.runner.kept.check(command)
 		exit, err := space.Check(limited, []string{"sh", "-c", command}, io.MultiWriter(&out, c.runner.kept))
 		switch {
 		case err == nil && exit == 0:
 		case err == nil:
-			return out.failure(number, command, fmt.Sprintf("ended with exit code %d", exit)), nil
+			return out.failure(command, fmt.Sprintf("ended with exit code %d", exit), c.runner.kept.rest(name)), nil
 		case ctx.Err() != nil:
 			return nil, fmt.Errorf("the checks were interrupted: %w", err)
 		case context.Cause(limited) == tooLong:
-			return out.failure(number, command, tooLong.Error()), nil
+			return out.failure(command, tooLong.Error(), c.runner.kept.rest(name)), nil
 		default:
 			return nil, fmt.Errorf("running the check %q: %w", job.Printable(command), err)
 		}
@@ -269,10 +261,10 @@ func (t *tail) trim() {
 	}
 }
 
-// failure returns the failure of the command that wrote this, in the run of an issue or
-// pull request, or in none. Its text is safe in a terminal.
-func (t *tail) failure(number int, command, how string) *failure {
+// failure returns the failure of the command that wrote this. Its text is safe in a
+// terminal.
+func (t *tail) failure(command, how, rest string) *failure {
 	t.trim()
 	text := job.Printable(strings.ToValidUTF8(string(bytes.TrimSpace(t.end)), "?"))
-	return &failure{command, how, text, !t.cut, number}
+	return &failure{command, how, text, !t.cut, rest}
 }
