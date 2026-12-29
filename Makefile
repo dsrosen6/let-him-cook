@@ -1,4 +1,4 @@
-.PHONY: build test systemd-test prompt-test vet
+.PHONY: build test systemd-test scratch-test prompt-test release vet
 
 build:
 	CGO_ENABLED=0 go build -o cook .
@@ -12,9 +12,18 @@ test:
 systemd-test:
 	scripts/systemd-tests.sh
 
+# The GitHub tests on the real GitHub, in a private scratch repo that they empty.
+scratch-test:
+	scripts/scratch-tests.sh
+
 # A trial of the prompts with real sessions. It spends Claude usage, and asks first.
 prompt-test:
 	@CGO_ENABLED=0 go run ./prompttest/start
+
+# Runs scratch-test on the newest commit of main, and pushes its version tag if it passes.
+# The tag has GitHub publish the release.
+release:
+	scripts/tag-release.sh
 
 vet:
 	go vet ./...

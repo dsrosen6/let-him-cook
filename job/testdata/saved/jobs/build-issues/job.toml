@@ -1,0 +1,16 @@
+kind = "issue"
+lift = ["ci-workflows"]
+locked = [".claude/settings.json", "scripts/"]
+max_open_pull_requests = 5
+build = { model = "opus", effort = "medium" }
+review = { model = "opus", effort = "high" }
+fix_rounds = 1
+session_limit = { time = "2h", usd = 25 }
+checks_limit = "30m"
+keep_logs_days = 30
+
+[[schedule]]
+start = "Mon..Fri 22:00"
+stop = "07:00"
+max_5h = 60
+max_week = 75
