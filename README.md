@@ -27,9 +27,9 @@ Everything that the runner does on GitHub comes from the App's bot, such as `let
 | Issues, read and write | Reading issues, comments, labels, "blocked by", and the issue about a broken job |
 | Pull requests, read and write | Opening pull requests, reading what is said on them, and changing their text |
 | Metadata, read | GitHub adds it to every App |
-| Workflows, read and write | Once a job has `lift = ["ci-workflows"]`. Without that, it can still be needed to resolve a conflict, as below. |
+| Workflows, read and write | Once a job has `lift = ["ci-workflows"]`. Without that, it can still be needed when such a file changes on the base branch, as below. |
 
-- **The key** lets whoever has it work as the bot on every repo that the App is installed on, and it doesn't end by itself. So the runner only makes tokens with it. Each is good for one repo and for the permissions above, ends after an hour, and is never saved. A run that takes longer gets new ones. Workflows is in a token only for a push that changes such a file, also when the change comes from the base branch. Whatever remote or login you use for git, the runner fetches and pushes over HTTPS with its own.
+- **The key** lets whoever has it work as the bot on every repo that the App is installed on, and it doesn't end by itself. So the runner only makes tokens with it. Each is good for one repo and for the permissions above, ends after an hour, and is never saved. A run that takes longer gets new ones. Workflows is in a token only for a push that changes such a file, or that GitHub refused without it. Whatever remote or login you use for git, the runner fetches and pushes over HTTPS with its own.
 - **Another repo on the same server:** install the App on it too, on GitHub, and run `cook install` in a clone of it. That checks the installation and asks for nothing again.
 - **A repo of an organization:** an owner of the organization has to install the App. As a member, you can ask for that on the App's installation page. An App that belongs to you has to be public for that ("Advanced" in its settings), which only means that others can install it too. An App that belongs to the organization can stay private, but then works only on the organization's repos. To create one there, put `/organizations/NAME` before `/settings` in the printed link.
 - **One App per server:** `cook app` replaces it for every repo there. So when the repos belong to several owners, the App has to be public.
@@ -208,7 +208,7 @@ A conflict with the base branch also continues a pull request, without a comment
 - **How:** the runner starts `git merge` in the workspace, and a session finishes it and commits it as a merge. When the two sides want different things, it asks. The checks and a new reviewer follow, who looks at how the conflict was resolved. The merge goes on top of the branch. Nothing is rebased or force-pushed.
 - **After that:** a short comment says that the conflict is resolved, and its hidden tag names the conflict. When the run can't go on, a comment says why, as above. The schedule then leaves that conflict alone, also when more is merged or pushed. A new comment, `cook run 105`, or merging the base branch yourself changes that.
 - **Changes to `.github/workflows`, to the job's own files and to locked files** that come from the base branch don't count as the job's, as long as each file ends up as the base branch has it, or as git merges it by itself. Any other change there is refused, as below.
-- **The permission Workflows:** GitHub can refuse a push from an App without it, also when the change to a workflow file is only merged. The runner uses the permission when the App has it, and otherwise tries without. If GitHub refuses, a comment on the pull request says so, and you merge the base branch yourself or give the App the permission.
+- **The permission Workflows:** GitHub can refuse a push from an App without it, also when the change to a workflow file is only merged. The runner then tries once more with the permission, if the App has it. If not, a comment on the pull request says so, and you merge the base branch yourself or give the App the permission.
 
 Only pull requests that go into the repo's base branch have their conflicts resolved.
 
@@ -228,6 +228,8 @@ It gets the label `waiting`, and `ready` and `in_progress` come off the issue. T
 Mentions, closing words and HTML in a session's text do nothing on GitHub, also in the title and in commit messages. The runner takes the home folder and the workspace's path out of these texts. It can't recognize other output or names from the server there, so the prompts ask sessions to leave them out. Texts that are too long for GitHub are cut.
 
 Before anything goes to GitHub, the runner looks for the Claude token in it: in every commit with its message, and in every text. It also refuses a change to the job's own files, and one to `.github/workflows` unless the approved copy has `lift = ["ci-workflows"]`. This counts for every commit, so a change that a later commit undoes is refused too.
+
+**When a workflow file changes on the base branch during a run,** GitHub can refuse the finished work, although it changes no such file itself. The runner then pushes it with the App's permission Workflows. Without that permission the work waits, no new session starts, and the issue about the broken job says what to do: give the App write access to Workflows and accept it for the repo. The next start pushes the work, without a session. The permission lifts no limit, because the runner looks for the job's own changes before every push.
 
 A person can lock more files and folders for a job, with an optional line in its `job.toml`:
 

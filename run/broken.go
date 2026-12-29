@@ -50,8 +50,12 @@ const (
 type BrokenError struct {
 	Cause Cause
 	Err   error    // for the server only; it can hold output and paths
-	Names []string // of the labels that are gone
+	Names []string // of the labels that are gone, or of the permission that a push needs
 }
+
+// Workflows is the App's permission without which GitHub can refuse a push, also when the
+// work changes no CI workflow file.
+const Workflows = "Workflows"
 
 func (e BrokenError) Error() string { return e.Err.Error() }
 func (e BrokenError) Unwrap() error { return e.Err }
@@ -501,6 +505,11 @@ func (t trouble) explain(repo job.Repo) (what, fix string) {
 	case PushRefused:
 		what = "GitHub refuses the push of finished work, such as because of a rule of this repo."
 		fix = "Change what refuses it, often a ruleset in the repo's settings. The log on the server has GitHub's own words. "
+		if slices.Contains(t.Names, Workflows) {
+			what = fmt.Sprintf("GitHub refuses the push of finished work, because a CI workflow file changed on %s since the work began. The work itself changes none.", base)
+			fix = "Give the runner's GitHub App write access to Workflows in its settings, and accept that on the page of its installation. " +
+				"The next start then pushes the work, without a new session. The limit on changes to CI workflow files stays. "
+		}
 		if len(t.Work) > 0 {
 			what += fmt.Sprintf(" The work for %s is kept on the server, and no new session starts until it is pushed.", numbersOf(t.Work))
 			fix += fmt.Sprintf("Or drop the work with `cook stop %d`.", t.Work[0])
