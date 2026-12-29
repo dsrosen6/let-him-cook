@@ -37,7 +37,7 @@ Everything that the runner does on GitHub comes from the App's bot, such as `let
 
 [ADR 0006](docs/adr/0006-the-runner-works-on-github-as-an-app.md) has the reasons.
 
-`cook apply`, run in a clone, reads the job files in the last commit under `.claude/let-him-cook/`, shows what changed since the approved copy, and updates that copy after a printed code is typed back. It also writes the job's start times as timers of your own systemd, which doesn't turn them on: `cook resume` does.
+`cook apply`, run in a clone, reads the job files in the last commit under `.claude/let-him-cook/`, shows what changed since the approved copy, and updates that copy after a printed code is typed back. It also writes the job's start times as timers of your own systemd, which doesn't turn them on: `cook resume` does. When the last commit has no job any more, it [removes the job](#removing-it) from the server.
 
 Inside, the program can also give a run a workspace: a copy of the repo at one commit, in the job unit. The session's commits come back to the runner's own clone as a git bundle, and changes that were never committed come as a separate commit that is never published. The runner never runs git in a workspace, because the git settings and hooks there belong to the session.
 
@@ -203,6 +203,25 @@ When the version of Claude Code on the server isn't the one that last worked, `c
 The copy of the issue holds only text that somebody with write access stands behind. The issue's own title and text are always in it, because a person chose it to be built. Around it come the comments, the parent issue and the issues it mentions, as far as everyone who wrote or edited them is a person with write access to the repo and not a bot. HTML comments are removed from all of it, because GitHub doesn't show them to whoever reads the page. The session is told what was left out or removed. When an earlier pull request for the issue was closed without being merged, the copy also holds the comments on it, by the same rule: those on the pull request, reviews, and their comments on lines. It gets images as files, and the tags around the copied text have names that no text can know in advance.
 
 Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake GitHub and an imitation of the Claude API.
+
+## Removing it
+
+| Command | What it removes |
+|---|---|
+| `cook apply`, in a clone, once a commit has deleted the job's folder | The job: its timers, approved copy, logs, records and the runner's own clone. The jobs of other repos and what they share stay. |
+| `cook uninstall`, anywhere | Everything: each job, the units, the root rule, the job account, the App's key, the Claude token, the cache and the program. It needs no plugin and no complete installation, so it also clears one that stopped halfway, and it can be run again after an error. |
+
+Both ask before they change anything:
+
+1. If a run is going, they ask whether to wait for its end (`w`) or to end it now (`e`), which keeps its work and leaves its issue as it was. Any other answer changes nothing.
+2. They list unfinished work and finished work that waits to be pushed, and offer to save it as the branches that `cook unfinished` names. That needs no network. `cook uninstall` asks for the path of a clone when it isn't run in one of that repo. Answers to comments that wait to be sent have no commits, so no branch can hold them.
+3. They say what goes and what stays, and name the work that would be lost. `cook uninstall` also shows each command that needs root. Then `cook apply` wants a code typed back, and `cook uninstall` a yes.
+
+Pull requests, branches, labels and the job files in the repo stay. So does lingering, because other things may rely on it, and what the server's log says about `cook`. After a job was removed, the server also keeps empty folders with the names of its runs, which only root can delete, and the cache that all jobs share. `cook uninstall` deletes both.
+
+Deleting a key or token on the server doesn't revoke it. `cook uninstall` ends with links to the pages where you delete the App or its key, uninstall it from your repos, and revoke the Claude token.
+
+A job that gets another name, or that is removed while the repo has others, loses only its timers. The records, logs and unfinished work belong to the repo and stay.
 
 ## Working on it
 

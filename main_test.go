@@ -33,7 +33,7 @@ import (
 func TestMain(m *testing.M) {
 	name := filepath.Base(os.Args[0])
 	if dir := os.Getenv("STANDIN_SERVER"); dir != "" {
-		jobunit.State = filepath.Join(dir, "state")
+		jobunit.State, jobunit.Cache, jobunit.UnitFolder = filepath.Join(dir, "state"), filepath.Join(dir, "cache"), dir
 		jobunit.Inside = func(run string) string { return filepath.Join(jobunit.Handover(), run) }
 		outside = cmd.Outside{GitHub: gitHubAt(os.Getenv("STANDIN_GITHUB")), Clock: setClock{filepath.Join(dir, "clock")}}
 	}
@@ -99,10 +99,25 @@ var standIns = map[string]func(args []string) int{
 	},
 	"useradd": func(args []string) int {
 		line := fmt.Sprintf("%s:x:999:999:%s:/nonexistent:/usr/sbin/nologin\n", args[len(args)-1], args[len(args)-2])
-		return write("account", line)
+		return write("account", line) + write("group", args[len(args)-1]+":x:999:\n")
 	},
-	"getent": func([]string) int {
-		line, err := os.ReadFile(server("account"))
+	"userdel": func([]string) int {
+		if err := os.Remove(server("account")); err != nil {
+			panic(err)
+		}
+		if os.Getenv("STANDIN_USERDEL") != "leaves the group" {
+			_ = os.Remove(server("group"))
+		}
+		return 0
+	},
+	"groupdel": func([]string) int {
+		if err := os.Remove(server("group")); err != nil {
+			panic(err)
+		}
+		return 0
+	},
+	"getent": func(args []string) int {
+		line, err := os.ReadFile(server(map[string]string{"passwd": "account", "group": "group"}[args[0]]))
 		if err != nil {
 			return 2
 		}
@@ -132,9 +147,19 @@ var standIns = map[string]func(args []string) int{
 		}
 		return write(filepath.Base(path), string(text))
 	},
+	// Whatever the path is, only what has its name in the folder of the made-up server goes.
 	"rm": func(args []string) int {
-		if err := os.RemoveAll(server(filepath.Base(args[1]))); err != nil {
-			panic(err)
+		if os.Getenv("STANDIN_RM") != "" && slices.Contains(args, server(os.Getenv("STANDIN_RM"))) {
+			fmt.Fprintln(os.Stderr, "rm: Device or resource busy")
+			return 1
+		}
+		for _, path := range args {
+			if strings.HasPrefix(path, "-") {
+				continue
+			}
+			if err := os.RemoveAll(server(filepath.Base(path))); err != nil {
+				panic(err)
+			}
 		}
 		return 0
 	},
@@ -161,6 +186,17 @@ var standIns = map[string]func(args []string) int{
 				return 1
 			}
 			fmt.Printf("# %s\n%s", filepath.Join(jobunit.UnitFolder, args[1]), text)
+		case "list-units":
+			pids, err := filepath.Glob(server("let-him-cook-*@*.service.pid"))
+			if err != nil {
+				panic(err)
+			}
+			for _, path := range pids {
+				unit := strings.TrimSuffix(filepath.Base(path), ".pid")
+				if group, err := strconv.Atoi(readServer(unit + ".pid")); err == nil && syscall.Kill(-group, 0) == nil {
+					fmt.Println(unit, "loaded active running let-him-cook session")
+				}
+			}
 		case "start":
 			return startWithoutRestrictions(args[len(args)-1])
 		case "stop":
@@ -313,7 +349,17 @@ func newServer(t *testing.T, systemd, unit string) madeUpServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	programs := map[string]string{"cook": program, "prompt-test": program}
+	// Not a link to it, because cook uninstall deletes the file that it runs from.
+	if err := os.Link(program, filepath.Join(bin, "cook")); err != nil {
+		text, err := os.ReadFile(program) // it is on another file system
+		if err == nil {
+			err = os.WriteFile(filepath.Join(bin, "cook"), text, 0o755)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	programs := map[string]string{"prompt-test": program}
 	for name := range standIns {
 		programs[name] = standIn
 	}

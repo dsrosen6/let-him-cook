@@ -2,6 +2,7 @@ package run
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -24,6 +25,7 @@ const (
 
 // Unfinished is the work of one run that never reached a pull request.
 type Unfinished struct {
+	Run     string
 	Work    Work // that the run was about, without a title
 	Started time.Time
 	Bundles []string // where it is
@@ -78,10 +80,29 @@ func ListUnfinished(home, repo string) ([]Unfinished, error) {
 				return nil, err
 			}
 			record.Number, record.Title = of, ""
-			all = append(all, Unfinished{Work: record.work(), Started: at, Bundles: made, Waits: isFinished(home, repo, entry.Name())})
+			all = append(all, Unfinished{Run: entry.Name(), Work: record.work(), Started: at, Bundles: made, Waits: isFinished(home, repo, entry.Name())})
 		}
 	}
 	return all, nil
+}
+
+// Branches is what the names of the branches start with that get the work in a bundle.
+func (u Unfinished) Branches(bundle string) string {
+	branches := fmt.Sprintf("unfinished/%d-%s", u.Work.Number, u.Started.Format(runTime))
+	if name := filepath.Base(bundle); name != workspace.Bundle {
+		branches += "-" + strings.TrimSuffix(name, ".bundle") // such as -first-try
+	}
+	return branches
+}
+
+// String says whose work it is and since when.
+func (u Unfinished) String() string {
+	what := u.Work.String() // such as issue 12
+	waits := ""
+	if u.Waits {
+		waits = ", finished and waiting to be pushed"
+	}
+	return fmt.Sprintf("%s, from the run of %s%s", strings.ToUpper(what[:1])+what[1:], u.Started.Local().Format("2006-01-02 15:04:05"), waits)
 }
 
 // bundles returns the work in the folder of a run.

@@ -43,6 +43,25 @@ type JobUnit interface {
 type rootCommand struct {
 	argv  []string
 	input string
+	// needed says whether it still has to run, if that isn't known before.
+	needed func(ctx context.Context) (bool, error)
+	when   string // says the same to a person
+}
+
+func (c rootCommand) run(ctx context.Context, out io.Writer) error {
+	if c.needed != nil {
+		if needed, err := c.needed(ctx); err != nil || !needed {
+			return err
+		}
+	}
+	fmt.Fprintln(out, "$", quote(c.argv))
+	cmd := exec.CommandContext(ctx, c.argv[0], c.argv[1:]...)
+	cmd.Stdin = strings.NewReader(c.input)
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s: %w", quote(c.argv), err)
+	}
+	return nil
 }
 
 // Run shows the root commands, runs them after a yes, tests the job units, asks for
@@ -93,12 +112,8 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, home string, unit Job
 
 	fmt.Fprintln(out)
 	for _, c := range commands {
-		fmt.Fprintln(out, "$", quote(c.argv))
-		cmd := exec.CommandContext(ctx, c.argv[0], c.argv[1:]...)
-		cmd.Stdin = strings.NewReader(c.input)
-		cmd.Stdout, cmd.Stderr = out, out
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("%s: %w; fix that and run cook install again", quote(c.argv), err)
+		if err := c.run(ctx, out); err != nil {
+			return fmt.Errorf("%w; fix that and run cook install again", err)
 		}
 	}
 	for i, kind := range jobunit.Kinds() {
@@ -229,6 +244,9 @@ func replace(path, text string) []rootCommand {
 	}
 }
 
+// errNotOurs is the error of an account that only has the name of the job account.
+var errNotOurs = fmt.Errorf("this server already has an account named %s that cook didn't make", jobunit.Account)
+
 func accountExists(ctx context.Context) (bool, error) {
 	line, err := exec.CommandContext(ctx, "getent", "passwd", jobunit.Account).Output()
 	if failed, ok := errors.AsType[*exec.ExitError](err); ok && failed.ExitCode() == 2 {
@@ -239,8 +257,7 @@ func accountExists(ctx context.Context) (bool, error) {
 	}
 	fields := strings.Split(strings.TrimSpace(string(line)), ":")
 	if len(fields) < 7 || fields[4] != accountComment {
-		return false, fmt.Errorf("this server already has an account named %s that cook didn't make; "+
-			"rename or remove that account first", jobunit.Account)
+		return false, fmt.Errorf("%w; rename or remove that account first", errNotOurs)
 	}
 	return true, nil
 }

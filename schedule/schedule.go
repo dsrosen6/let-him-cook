@@ -210,7 +210,7 @@ func installed(home, repo string) (map[string]string, error) {
 		return nil, err
 	}
 	for _, entry := range entries {
-		if !slices.ContainsFunc([]string{startPrefix, shiftPrefix, crashPrefix, targetPrefix}, func(prefix string) bool {
+		if !slices.ContainsFunc(prefixes(), func(prefix string) bool {
 			return strings.HasPrefix(entry.Name(), prefix+ofRepo)
 		}) || !entry.Type().IsRegular() {
 			continue

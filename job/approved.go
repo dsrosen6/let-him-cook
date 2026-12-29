@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,6 +78,20 @@ func Approve(home, repo string, files Files) error {
 		return err
 	}
 	return Keep(approvedPath(home, repo), content)
+}
+
+// Withdraw deletes the approved copy of a repo's job files, if there is one, so that no
+// new run starts. Restore puts it back.
+func Withdraw(home, repo string) (restore func() error, err error) {
+	path := approvedPath(home, repo)
+	content, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return func() error { return nil }, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return func() error { return Keep(path, content) }, os.Remove(path)
 }
 
 // Keep replaces a whole file, or makes it. Only this account can read it.

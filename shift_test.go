@@ -65,6 +65,8 @@ func userSystemctl(args []string) int {
 			continue
 		case args[0] == "stop" && strings.HasPrefix(unit, "let-him-cook-start-") && strings.HasSuffix(unit, "-*.service"):
 			continue // elapse waits for these
+		case args[0] == "reset-failed":
+			continue
 		case strings.Contains(unit, "*"): // one for shifts
 			if match, err := filepath.Match(unit, shiftUnit); err != nil || !match {
 				panic("no shift has a name like " + unit)

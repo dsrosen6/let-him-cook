@@ -16,8 +16,6 @@ const (
 	MaxUnitName = 255
 	// Account is the job account.
 	Account = "let-him-cook"
-	// UnitFolder is where the units are installed.
-	UnitFolder = "/etc/systemd/system"
 	// RulePath is where the root rule is installed.
 	RulePath = "/etc/polkit-1/rules.d/50-let-him-cook.rules"
 )
@@ -26,6 +24,14 @@ const (
 // do the names in it: systemd follows links there as root. It is a variable only
 // because the everyday tests have no root.
 var State = "/var/lib/let-him-cook"
+
+// The other places on the server are variables for the same reason.
+var (
+	// UnitFolder is where the units are installed.
+	UnitFolder = "/etc/systemd/system"
+	// Cache is what the job units have as their cache. systemd makes it.
+	Cache = "/var/cache/let-him-cook"
+)
 
 // Root is the empty folder that the job units start from.
 func Root() string { return filepath.Join(State, "root") }

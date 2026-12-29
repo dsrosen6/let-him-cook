@@ -2,7 +2,6 @@
 package apply
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -17,13 +16,16 @@ import (
 	"strings"
 
 	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/remove"
+	"github.com/dsrosen6/let-him-cook/run"
 	"github.com/dsrosen6/let-him-cook/schedule"
 	"golang.org/x/term"
 )
 
 // Run shows what the last commit changes in the approved copy, and updates the
-// copy and the timers once the person has typed back a code.
-func Run(ctx context.Context, in io.Reader, out io.Writer, home string) error {
+// copy and the timers once the person has typed back a code. When the last commit has no
+// job any more, it removes what this server keeps of the repo, with that repo's runner.
+func Run(ctx context.Context, in io.Reader, out io.Writer, home string, runner func(repo string) (run.Runner, error)) error {
 	if os.Getuid() == 0 {
 		return errors.New("cook apply was started as root; start it from your own account, which keeps the approved copy")
 	}
@@ -43,7 +45,11 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, home string) error {
 	if err != nil {
 		return err
 	}
+	ask := remove.NewAsker(in, out)
 	now, err := job.Read(files)
+	if len(files) == 0 || err == nil && len(now.Jobs) == 0 {
+		return removeJob(ctx, ask, in, home, repo, len(files) == 0, runner)
+	}
 	if err != nil {
 		return err
 	}
@@ -79,14 +85,80 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, home string) error {
 		fmt.Fprintln(out)
 	}
 
-	if err := confirm(ctx, in, out); err != nil {
+	if err := needTerminal(in, "applied"); err != nil {
+		return err
+	}
+	gone := goneJobs(before, now)
+	if len(gone) > 0 {
+		// Its shift would take the new copy for a broken one.
+		if err := remove.EndRuns(ctx, ask, home, repo); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "This removes %s: the timers, and the note that it is broken, if there is one. "+
+			"The records, logs and unfinished work of %s stay, because they belong to the repo.\n", strings.Join(gone, ", "), repo)
+	}
+	if err := confirm(ctx, ask, "apply", "applied"); err != nil {
 		return err
 	}
 	if err := job.Approve(home, repo, files); err != nil {
 		return fmt.Errorf("saving the approved copy: %w", err)
 	}
 	fmt.Fprintf(out, "Applied. This is now the approved copy of %s.\n", repo)
-	return setUpTimers(ctx, out, home, repo, now)
+	if err := setUpTimers(ctx, out, home, repo, now); err != nil {
+		return err
+	}
+	for _, name := range gone {
+		report, err := run.ForgetJob(home, repo, name)
+		if err != nil {
+			return fmt.Errorf("deleting what was noted about the job %s: %w", name, err)
+		}
+		if report != 0 {
+			fmt.Fprintf(out, "Issue %d still reports that the job %s is broken. Close it by hand.\n", report, name)
+		}
+	}
+	return nil
+}
+
+// goneJobs returns the names of the jobs that are in before and not in now.
+func goneJobs(before, now job.Repo) []string {
+	var gone []string
+	for _, b := range before.Jobs {
+		if !slices.ContainsFunc(now.Jobs, func(j job.Job) bool { return j.Name == b.Name }) {
+			gone = append(gone, b.Name)
+		}
+	}
+	return gone
+}
+
+// removeJob is for a last commit without a job.
+func removeJob(ctx context.Context, ask *remove.Asker, in io.Reader, home, repo string, noFiles bool, runner func(repo string) (run.Runner, error)) error {
+	keeps, err := remove.Keeps(home, repo)
+	switch {
+	case err != nil:
+		return err
+	case !keeps && noFiles:
+		return fmt.Errorf("the last commit has no job files; add %s/repo.toml and commit it", job.Folder)
+	case !keeps:
+		return fmt.Errorf("the last commit has no job, and this server keeps nothing of %s; add one in %s/jobs and commit it", repo, job.Folder)
+	}
+	branch, err := git(ctx, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return err
+	}
+	clone, err := git(ctx, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(ask.Out, "The last commit here, on %s, has no job any more. So this removes the job of %s from this server.\n",
+		job.Printable(strings.TrimSpace(branch)), repo)
+	if err := needTerminal(in, "removed"); err != nil {
+		return err
+	}
+	r, err := runner(repo)
+	if err != nil {
+		return err
+	}
+	return remove.Repo(ctx, ask, r, strings.TrimSuffix(clone, "\n"), func() error { return confirm(ctx, ask, "remove", "removed") })
 }
 
 // setUpTimers also runs when there is nothing to apply, to repair what is missing.
@@ -109,16 +181,16 @@ func git(ctx context.Context, args ...string) (string, error) {
 	return string(said), nil
 }
 
-// committed returns the job files of the last commit.
+// committed returns the job files of the last commit, if it has any.
 func committed(ctx context.Context) (job.Files, error) {
 	list, err := git(ctx, "ls-tree", "-r", "-z", "--full-tree", "HEAD", "--", job.Folder)
 	if err != nil {
 		return nil, err
 	}
-	if list == "" {
-		return nil, fmt.Errorf("the last commit has no job files; add %s/repo.toml and commit it", job.Folder)
-	}
 	files := job.Files{}
+	if list == "" {
+		return files, nil
+	}
 	for entry := range strings.SplitSeq(strings.TrimSuffix(list, "\x00"), "\x00") {
 		// An entry is "MODE TYPE OBJECT\tPATH".
 		about, name, _ := strings.Cut(entry, "\t")
@@ -238,37 +310,25 @@ func newlyAllowed(before, now job.Repo) []string {
 	return sentences
 }
 
-// confirm returns nil once the person has typed the code that it prints.
-func confirm(ctx context.Context, in io.Reader, out io.Writer) error {
-	terminal, ok := in.(*os.File)
-	if !ok || !term.IsTerminal(int(terminal.Fd())) {
-		return errors.New("nothing was applied, because there is no terminal to type the code in; " +
-			"run cook apply in your own terminal")
-	}
-	code := rand.Text()[:6]
-	fmt.Fprintf(out, "To apply this, type %s: ", code)
-
-	type line struct {
-		text string
-		err  error
-	}
-	typed := make(chan line, 1)
-	// This can outlive a Ctrl-C, but then the program ends.
-	go func() {
-		text, err := bufio.NewReader(terminal).ReadString('\n')
-		typed <- line{text, err}
-	}()
-	select {
-	case <-ctx.Done():
-		fmt.Fprintln(out)
-		return errors.New("nothing was applied, because it was interrupted")
-	case answer := <-typed:
-		if answer.err != nil && !errors.Is(answer.err, io.EOF) {
-			return fmt.Errorf("nothing was applied: reading the code: %w", answer.err)
-		}
-		if !strings.EqualFold(strings.TrimSpace(answer.text), code) {
-			return errors.New("nothing was applied, because that wasn't the code; run cook apply again for a new one")
-		}
+// needTerminal returns an error unless a person can type at in. Done says what didn't
+// happen then.
+func needTerminal(in io.Reader, done string) error {
+	if terminal, ok := in.(*os.File); ok && term.IsTerminal(int(terminal.Fd())) {
 		return nil
 	}
+	return fmt.Errorf("nothing was %s, because there is no terminal to type the code in; run cook apply in your own terminal", done)
+}
+
+// confirm returns nil once the person has typed the code that it prints. Do and done are
+// forms of what happens then.
+func confirm(ctx context.Context, ask *remove.Asker, do, done string) error {
+	code := rand.Text()[:6]
+	answer, err := ask.Ask(ctx, fmt.Sprintf("To %s this, type %s: ", do, code))
+	if err != nil {
+		return fmt.Errorf("nothing was %s: %w", done, err)
+	}
+	if !strings.EqualFold(answer, code) {
+		return fmt.Errorf("nothing was %s, because that wasn't the code; run cook apply again for a new one", done)
+	}
+	return nil
 }

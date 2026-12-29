@@ -1,0 +1,232 @@
+package run
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/dsrosen6/let-him-cook/job"
+	"github.com/dsrosen6/let-him-cook/schedule"
+)
+
+// Going is what goes on in a repo now.
+type Going struct {
+	// Runs have a claim. One that a person is still asked about has only its number.
+	Runs []Record
+	// Shift says that a shift is going, which can be between two runs.
+	Shift bool
+}
+
+// Any says whether anything goes on.
+func (g Going) Any() bool { return g.Shift || len(g.Runs) > 0 }
+
+// Lines describes each thing that goes on.
+func (g Going) Lines() []string {
+	var lines []string
+	for _, r := range g.Runs {
+		switch {
+		case r.Run == "":
+			lines = append(lines, fmt.Sprintf("a run of %d, which is only being started", r.Number))
+		case r.Scheduled:
+			lines = append(lines, fmt.Sprintf("the scheduled run of %s, now at: %s", job.Printable(r.work().String()), job.Printable(r.Step)))
+		default:
+			lines = append(lines, fmt.Sprintf("the run by hand of %s, now at: %s", job.Printable(r.work().String()), job.Printable(r.Step)))
+		}
+	}
+	if g.Shift && !slices.ContainsFunc(g.Runs, func(r Record) bool { return r.Scheduled }) {
+		lines = append(lines, "the shift of the schedule, which is between two runs")
+	}
+	return lines
+}
+
+// GoingOn returns what goes on in a repo now.
+func GoingOn(ctx context.Context, home, repo string) (g Going, err error) {
+	// The shift first, because it can start a run after the runs were looked at.
+	if g.Shift, err = schedule.ShiftIsGoing(ctx, repo); err != nil {
+		// Without a schedule there may be no systemd to ask either.
+		if has, hasErr := schedule.Has(home, repo); has || hasErr != nil {
+			return Going{}, errors.Join(err, hasErr)
+		}
+	}
+	held, err := holders(home, repo)
+	if err != nil {
+		return Going{}, err
+	}
+	for number, h := range held {
+		r := Record{Number: number}
+		if h.Run != "" {
+			// Of one that is just being started, there may be no record yet.
+			if r, err = readRecord(home, repo, h.Run); errors.Is(err, fs.ErrNotExist) {
+				r = Record{Number: number}
+			} else if err != nil {
+				return Going{}, err
+			}
+		}
+		g.Runs = append(g.Runs, r)
+	}
+	slices.SortFunc(g.Runs, func(a, b Record) int { return a.Number - b.Number })
+	return g, nil
+}
+
+// holders returns who has a claim, by the number of the issue or pull request.
+func holders(home, repo string) (map[int]holder, error) {
+	entries, err := os.ReadDir(filepath.Dir(claimPath(home, repo, 0)))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	held := map[int]holder{}
+	for _, entry := range entries {
+		number, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		h, claimed, err := holderOf(home, repo, number)
+		if err != nil {
+			return nil, err
+		}
+		if claimed {
+			held[number] = h
+		}
+	}
+	return held, nil
+}
+
+// AwaitEnd waits until nothing goes on in a repo. The schedule has to be off. With now,
+// it ends the runs, as a shutdown would: their work is kept, and their issues and pull
+// requests are left as they were.
+func AwaitEnd(ctx context.Context, home, repo string, now bool, out io.Writer) error {
+	if has, err := schedule.Has(home, repo); err != nil {
+		return err
+	} else if now && has {
+		if err := schedule.EndShift(ctx, repo); err != nil {
+			return fmt.Errorf("ending the scheduled run: %w", err)
+		}
+	}
+	told := map[holder]bool{}
+	asking := false
+	for {
+		g, err := GoingOn(ctx, home, repo)
+		if err != nil || !g.Any() {
+			return err
+		}
+		held, err := holders(home, repo)
+		if err != nil {
+			return err
+		}
+		for number, h := range held {
+			if h.PID == 0 {
+				if h.Run == "" && !asking {
+					asking = true
+					fmt.Fprintf(out, "In another terminal, cook run %d may still wait for an answer. Give one there, or press Ctrl-C.\n", number)
+				}
+				continue
+			}
+			if now && !told[h] {
+				told[h] = true
+				if err := end(home, repo, number, h); err != nil {
+					return err
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("it was interrupted before all runs had ended")
+		case <-time.After(lookAgain):
+		}
+	}
+}
+
+// end asks the process that carries out a run to end it, as a shutdown would.
+func end(home, repo string, number int, has holder) error {
+	process, err := os.FindProcess(has.PID)
+	if err != nil {
+		return err
+	}
+	defer process.Release()
+	// Now that it can't be mistaken for a later one with its number: is it still that?
+	if now, claimed, err := holderOf(home, repo, number); err != nil || !claimed || now != has {
+		return err
+	}
+	if err := process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return fmt.Errorf("ending the process %d: %w", has.PID, err)
+	}
+	return nil
+}
+
+// Rescue keeps what killed runs made as unfinished work, deletes what else they left, and
+// takes their labels off. Labels that stay are in OnGitHub.
+func (r Runner) Rescue(ctx context.Context) error {
+	if err := r.endInterrupted(ctx); err != nil {
+		return err
+	}
+	if repo, _, err := r.approved(); err == nil {
+		r.correctLabels(ctx, repo.Labels, 0)
+	}
+	return nil
+}
+
+// OnGitHub returns what only the records of a repo still know about: the issues and pull
+// requests that have the in progress label from a run that is over, and the issues that
+// report a broken job.
+func OnGitHub(home, repo string) (inProgress, reports []int, err error) {
+	all, err := records(home, repo, everyRun)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, r := range all {
+		if r.InProgress && !slices.Contains(inProgress, r.Number) {
+			inProgress = append(inProgress, r.Number)
+		}
+	}
+	paths, err := filepath.Glob(troublePath(home, repo, "*"))
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, path := range paths {
+		t, found, err := readTrouble(path)
+		if err == nil && found && t.Issue != 0 { // a damaged one names none
+			reports = append(reports, t.Issue)
+		}
+	}
+	return inProgress, reports, nil
+}
+
+// ForgetJob deletes what is kept for one job, whose units are gone. The records, the logs
+// and the work belong to the repo. It returns the issue that reports the job as broken, or 0.
+func ForgetJob(home, repo, jobName string) (report int, err error) {
+	t, _, err := readTrouble(troublePath(home, repo, jobName))
+	if err != nil {
+		t = trouble{} // a damaged one names no issue
+	}
+	for _, path := range []string{notePath(home, repo, jobName), troublePath(home, repo, jobName)} {
+		for _, file := range []string{path, path + ".lock"} {
+			if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return t.Issue, err
+			}
+		}
+	}
+	return t.Issue, nil
+}
+
+// Repos returns the repos that this server keeps something of, in lower case.
+func Repos(home string) ([]string, error) {
+	folders, err := filepath.Glob(job.StateFolder(home, "*/*"))
+	if err != nil {
+		return nil, err
+	}
+	var repos []string
+	for _, folder := range folders {
+		if info, err := os.Stat(folder); err == nil && info.IsDir() {
+			repos = append(repos, filepath.Base(filepath.Dir(folder))+"/"+filepath.Base(folder))
+		}
+	}
+	return repos, nil
+}
