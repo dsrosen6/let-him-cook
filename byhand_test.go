@@ -20,6 +20,9 @@ import (
 func (g *fakeGitHub) queryStanding(w http.ResponseWriter, number int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.failing(w, "standing") {
+		return
+	}
 	issue, ok := g.issues[fmt.Sprintf("owner/repo#%d", number)]
 	if !ok {
 		respond(w, http.StatusOK, map[string]any{

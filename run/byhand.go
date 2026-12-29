@@ -116,13 +116,19 @@ func (r Runner) claimByHand(number int) (*Claim, error) {
 				is = fmt.Sprintf("pull request %d is being continued", number)
 			}
 		}
-		return nil, fmt.Errorf("%s already\nSee where it is with: cook status %d\nEnd it with: cook stop %d", is, number, number)
+		return nil, unfit("%s already\nSee where it is with: cook status %d\nEnd it with: cook stop %d", is, number, number)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("claiming issue %d: %w", number, err)
 	}
 	return claim, nil
 }
+
+// unfitError is the reason why an issue or pull request can't have a run as it is now.
+// Any other error, such as a lost network, says nothing about that.
+type unfitError struct{ error }
+
+func unfit(format string, args ...any) error { return unfitError{fmt.Errorf(format, args...)} }
 
 // doubt is why a person has to confirm that they want a run.
 type doubt struct {
@@ -150,9 +156,9 @@ func (r Runner) wanted(ctx context.Context, number int, base string, confirmed f
 	}
 	switch {
 	case !standing.Open:
-		return Record{}, fmt.Errorf("issue %d is closed; reopen it to have it built", number)
+		return Record{}, unfit("issue %d is closed; reopen it to have it built", number)
 	case standing.PullRequest != "":
-		return Record{}, fmt.Errorf("issue %d already has an open pull request; merge or close it first: %s", number, job.Printable(standing.PullRequest))
+		return Record{}, unfit("issue %d already has an open pull request; merge or close it first: %s", number, job.Printable(standing.PullRequest))
 	}
 	if d := standing.doubts(number, r.Repo); d.says != "" {
 		if err := confirmed(d); err != nil {
@@ -349,7 +355,7 @@ func (r Runner) mark(ctx context.Context, labels job.Labels) error {
 		if err != nil {
 			return err
 		}
-		k.Title, state = pull.Title, pull.State
+		k.Title, k.Continues, state = pull.Title, pull.Address, pull.State
 	} else {
 		standing, err := r.Tracker.Standing(ctx, k.Number)
 		if err != nil {

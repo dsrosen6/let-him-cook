@@ -70,6 +70,9 @@ type Record struct {
 	// it had when a person started the run all the same.
 	FollowUp  bool     `json:"follow_up,omitzero"`
 	Assignees []string `json:"assignees,omitzero"`
+	// Continues is the address of that pull request, however the run ended. Link is there
+	// only when it worked out.
+	Continues string `json:"continues,omitzero"`
 	// OnlyConflict says that such a run resolves a conflict and answers no comment.
 	OnlyConflict bool `json:"only_conflict,omitzero"`
 }

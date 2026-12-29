@@ -337,3 +337,56 @@ func TestAListThatIsEndedFromOutsideStaysEnded(t *testing.T) {
 		})
 	}
 }
+
+// The run beside the list left work that GitHub refused, so the list could end over it.
+func TestStopTakesOffANumberAndDropsItsFinishedWork(t *testing.T) {
+	t.Parallel()
+	r := newListed(t)
+	end := r.follows("in turn, hangs, the run beside it, builds", "64", "71", "62")
+	r.hub.refusePushes()
+	contains(t, r.mustFailOn("builds", "71"), "GitHub refuses the push")
+	r.waiting(1)
+	contains(t, r.must("stop", "71"), "71 is taken off the list 64 71 62", "Dropping the finished work of issue 71", "It was stopped")
+	r.waiting(0)
+	r.hub.allowPushes()
+	r.must("stop", "64")
+	inOrder(t, end(), "The list is over:", "71 was taken off the list", "62 opened")
+	r.wantBuilt(62)
+}
+
+func TestAListOutlastsAShortFaultOfGitHub(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		times int
+		says  []string
+		built []int
+	}{
+		"short": {1, []string{"64 opened", "71 opened", "62 opened"}, []int{64, 71, 62}},
+		"long": {1000, []string{"No other run could work either, so the list ends: reading issue 71: GitHub answered 502", "64 opened",
+			"71 wasn't started, because the list ended before", "62 wasn't started"}, []int{64}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newListed(t)
+			var once sync.Once
+			r.hub.whenAsked(func() { once.Do(func() { r.hub.fail("standing", tt.times) }) })
+			out, err := r.run("builds", "64", "71", "62")
+			if (err == nil) != (len(tt.built) == 3) {
+				t.Errorf("cook run ended with %v", err)
+			}
+			inOrder(t, out, tt.says...)
+			lacks(t, out, "skipped")
+			r.wantBuilt(tt.built...)
+		})
+	}
+}
+
+func TestAListLinksAPullRequestWhoseRunFailed(t *testing.T) {
+	t.Parallel()
+	r := newReviewed(t, 1, "nothing")
+	r.opened("says", nil)
+	r.hub.addIssue(64, "First", "")
+	r.hub.commentOnPull(comments("Why CSV?")...)
+	inOrder(t, r.mustFailList("in turn, says, crashes, crashes, says", "100", "64"), "The list is over:",
+		"100 ended without a push, and a comment on the pull request says why: "+r.hub.url+"/owner/repo/pull/100. See: cook status 100", "64 opened")
+}

@@ -401,7 +401,8 @@ func (r Runner) turn(ctx context.Context, name string, item listed) error {
 		return r.changeList(ctx, name, func(l *list) { l.Items[l.index(item.Number)].Run = run })
 	}
 	skip := func(why error) error {
-		if brokenBy(why).Cause != "" || ctx.Err() != nil {
+		_, isUnfit := errors.AsType[unfitError](why)
+		if brokenBy(why).Cause != "" || ctx.Err() != nil || !isUnfit && !errors.Is(why, ErrNoAccess) {
 			return why
 		}
 		first, _, _ := strings.Cut(why.Error(), "\n")
@@ -418,14 +419,23 @@ func (r Runner) turn(ctx context.Context, name string, item listed) error {
 	}
 	defer claim.Close()
 	r.correctLabels(ctx, repo.Labels, item.Number)
-	record, err := r.wanted(ctx, item.Number, repo.Base, func(d doubt) error {
+	accepted := func(d doubt) error {
 		if slices.ContainsFunc(d.about, func(a string) bool { return !slices.Contains(item.Accepted, a) }) {
-			return fmt.Errorf("%s Nobody was asked about that when the list started.", strings.ReplaceAll(d.says, "\n", " "))
+			return unfit("%s Nobody was asked about that when the list started.", strings.ReplaceAll(d.says, "\n", " "))
 		}
 		return nil
-	})
-	if err != nil {
-		return skip(err)
+	}
+	var record Record
+	var why error
+	// One short fault of GitHub's says nothing about the number.
+	if err := insist(func(bool) error {
+		record, why = r.wanted(ctx, item.Number, repo.Base, accepted)
+		if _, isUnfit := errors.AsType[unfitError](why); isUnfit || ctx.Err() != nil {
+			return nil
+		}
+		return why
+	}); err != nil || why != nil {
+		return skip(why)
 	}
 
 	// From here on, cook stop finds the run and no longer the waiting number.
@@ -503,7 +513,11 @@ func (r Runner) endOf(item listed) (line string, good bool, err error) {
 	if record.Link != "" {
 		return record.Outcome() + ": " + record.Link, true, nil
 	}
-	return fmt.Sprintf("%s. See: cook status %d", record.Outcome(), item.Number), false, nil
+	line = record.Outcome()
+	if record.Continues != "" {
+		line += ": " + record.Continues
+	}
+	return fmt.Sprintf("%s. See: cook status %d", line, item.Number), false, nil
 }
 
 // Place is where a number is in the newest list that has it.

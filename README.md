@@ -58,7 +58,7 @@ The run goes on in the background, and the terminal only follows it: Ctrl-C or c
 
 - **Before the first run,** it asks all its questions and names every number that is refused, such as that of a closed issue, one that is given twice, or one that waits in another list. Nothing starts until the list is right.
 - **In the background:** the whole list goes on after Ctrl-C or when the terminal is closed. A reboot ends it, and nothing starts it again by itself.
-- **At its turn,** each number is looked at again. One that can't be built any more, or that raises a question which nobody was asked, is skipped, and the list says why. So does `cook status` with that number.
+- **At its turn,** each number is looked at again. One that can't be built any more, or that raises a question which nobody was asked, is skipped, and the list says why. So does `cook status` with that number. When GitHub can't be reached, also after two more tries, the list ends.
 - **When a run fails** or hands its issue to a person, the next one starts. The list ends when no other run could work either: the job is broken, as below, Claude can't be reached or is at a real usage limit, or finished work can't be pushed.
 - **At the end,** one line for each number says how it ended, with the link of its pull request. `cook run` fails when a number didn't get what it was for.
 

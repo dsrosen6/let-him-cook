@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -232,7 +233,15 @@ its current run as above, and nothing more of it is started.`,
 			}
 			ended, found, err := run.Stop(cmd.Context(), home, repo, number, out)
 			if off && (!found && err == nil || errors.Is(err, run.ErrStarting)) {
-				return nil // the list may just have looked whether it can start that
+				// The list may just have looked whether it can start that, so no run is.
+				found, err = false, nil
+				waiting, waitErr := run.FinishedWork(home, repo)
+				if waitErr != nil {
+					return fmt.Errorf("looking for finished work of %d: %w", number, waitErr)
+				}
+				if !slices.ContainsFunc(waiting, func(r run.Record) bool { return r.Number == number }) {
+					return nil
+				}
 			}
 			if err != nil {
 				return err
