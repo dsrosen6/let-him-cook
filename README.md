@@ -47,11 +47,22 @@ The run goes on in the background, and the terminal only follows it: Ctrl-C or c
 
 | Command, in a clone | What it does |
 |---|---|
-| `cook status 12` | Shows the runs of issue or pull request 12: the step that one is at, or how it ended and what to do. It asks GitHub nothing. |
+| `cook status 12` | Shows the runs of issue or pull request 12: the step that one is at, or how it ended and what to do. For a number that waits in a list, as below, it shows the list and what comes before the number. It asks GitHub nothing. |
 | `cook logs 12` | Prints their full logs: what the run said, what its sessions were asked, each message of theirs as a line of JSON, and what the checks printed |
-| `cook stop 12` | Ends the run, keeps its work, and hands the issue or pull request to a person. Also drops finished work that waits to be pushed. |
+| `cook stop 12` | Ends the run, keeps its work, and hands the issue or pull request to a person. Also drops finished work that waits to be pushed, and takes a number that waits off its list. |
+| `cook stop --list 12` | Ends the whole list that 12 is in: its current run, as `cook stop` does, and nothing more of it starts. |
 
 `cook run 12` refuses an issue that is closed, is being built, or has an open pull request that would close it or that the runner opened for it. It asks before it builds one that is blocked by an open issue or split into sub-issues.
+
+`cook run 64 71 62` works through a list, one run after another, in the order given and never two at once. Each run is like one of `cook run 64`, and the numbers of pull requests that the runner opened work too.
+
+- **Before the first run,** it asks all its questions and names every number that is refused, such as that of a closed issue, one that is given twice, or one that waits in another list. Nothing starts until the list is right.
+- **In the background:** the whole list goes on after Ctrl-C or when the terminal is closed. A reboot ends it, and nothing starts it again by itself.
+- **At its turn,** each number is looked at again. One that can't be built any more, or that raises a question which nobody was asked, is skipped, and the list says why. So does `cook status` with that number. When GitHub can't be reached, also after two more tries, the list ends.
+- **When a run fails** or hands its issue to a person, the next one starts. The list ends when no other run could work either: the job is broken, as below, Claude can't be reached or is at a real usage limit, or finished work can't be pushed.
+- **At the end,** one line for each number says how it ended, with the link of its pull request. `cook run` fails when a number didn't get what it was for.
+
+A run that is started on its own, or by the schedule, can still go beside a list.
 
 `cook run` without a number shows what would be picked next, and gives one reason and the smallest fix for everything else that is waiting. It starts nothing and changes nothing on GitHub. The schedule makes the same choice. Pull requests with a new comment come first, then those with a conflict, and then ready issues, each lowest number first. A conflict waits until nothing has been merged into the base branch for 30 minutes. An issue counts as ready when the account that last added `ready` is a person with write access. These issues are passed over:
 

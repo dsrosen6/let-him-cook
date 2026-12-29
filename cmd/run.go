@@ -26,8 +26,8 @@ type Outside struct {
 
 func newRunCmd(outside Outside) *cobra.Command {
 	return &cobra.Command{
-		Use:   "run [NUMBER]",
-		Short: "Build an issue or continue a pull request in the background, or show what would be picked next",
+		Use:   "run [NUMBER...]",
+		Short: "Build issues or continue pull requests in the background, or show what would be picked next",
 		Long: `Build an issue in the background and open a pull request for it.
 
 Run it in a clone of the repo. A session builds the issue in a workspace of its
@@ -44,18 +44,28 @@ With the number of a pull request that cook opened, a new session answers the co
 there that have no answer yet, resolves a conflict with the base branch, and pushes the
 result on top.
 
+With several numbers, it works through them as a list, one run after another in the
+order given. Each run is like that of cook run with this number alone. All questions and
+refusals come before the first one, and nothing starts until every number can have a
+run. A number that can't have one any more at its turn is skipped. The list goes on
+after a run that failed, and ends when no other run could work either: the job is broken,
+a usage limit of Claude is reached, or finished work can't be pushed. A reboot ends it
+too. cook stop 12 ends one run of it or takes a number off, and cook stop --list 12 ends
+the whole list that 12 is in.
+
 Without a number, it shows what would be picked next, and why every other ready issue
 and every other pull request with a new comment or a conflict is passed over. That
 starts nothing and changes nothing on GitHub.`,
-		Example: "  cook run 12\n  cook run",
-		Args:    cobra.MaximumNArgs(1),
+		Example: "  cook run 12\n  cook run 64 71 62\n  cook run",
+		Args:    cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			number := 0
-			if len(args) > 0 {
-				var err error
-				if number, err = numberOf(args[0], "cook run"); err != nil {
+			var numbers []int
+			for _, arg := range args {
+				number, err := numberOf(arg, "cook run")
+				if err != nil {
 					return err
 				}
+				numbers = append(numbers, number)
 			}
 			repo, err := job.CurrentRepo(cmd.Context())
 			if err != nil {
@@ -65,8 +75,12 @@ starts nothing and changes nothing on GitHub.`,
 			if err != nil {
 				return err
 			}
-			if len(args) > 0 {
-				return r.ByHand(cmd.Context(), number, cmd.InOrStdin())
+			switch len(numbers) {
+			case 0:
+			case 1:
+				return r.ByHand(cmd.Context(), numbers[0], cmd.InOrStdin())
+			default:
+				return r.ListByHand(cmd.Context(), numbers, cmd.InOrStdin())
 			}
 			waiting, err := run.FinishedWork(r.Home, repo)
 			if err != nil {
@@ -122,6 +136,24 @@ func newCarryOutCmd(outside Outside) *cobra.Command {
 			// Its error is in the record by now, and in the log.
 			_ = r.CarryOut(cmd.Context(), args[1], claim)
 			return nil
+		},
+	}
+}
+
+// newCarryOutListCmd is what cook run starts in the background for several numbers.
+// Nobody types it.
+func newCarryOutListCmd(outside Outside) *cobra.Command {
+	return &cobra.Command{
+		Use:    "carry-out-list REPO LIST",
+		Short:  "Take one run after another of a list that cook run prepared",
+		Hidden: true,
+		Args:   cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			r, err := runner(outside, args[0], cmd.OutOrStdout())
+			if err != nil {
+				return err
+			}
+			return r.CarryOutList(cmd.Context(), args[1])
 		},
 	}
 }
