@@ -66,10 +66,14 @@ func Builder(repo job.Repo, j job.Job) string {
 	if !slices.Contains(j.Lift, job.CIWorkflows) {
 		locked = append(locked, ".github/workflows")
 	}
+	unpublished := "anything in " + code(locked)
+	if len(j.Locked) > 0 {
+		unpublished += ", and these files and folders: " + code(j.Locked)
+	}
 	return fill(builder,
 		"MUST_FIX", strings.TrimSpace(mustFix),
 		"CHECKS", checks,
-		"LOCKED", "anything in "+code(locked),
+		"LOCKED", unpublished,
 		"INSTRUCTIONS", instructions(j))
 }
 

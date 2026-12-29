@@ -44,6 +44,9 @@ type Job struct {
 	Name string
 	// Lift names the hard limits that a person lifted for this job.
 	Lift []string
+	// Locked are files and folders, from the top of the repo, that a person keeps this job
+	// from changing.
+	Locked []string
 	// MaxOpenPullRequests is 0 when there is no limit.
 	MaxOpenPullRequests int
 	Build, Review       Model
@@ -269,6 +272,13 @@ func readJob(t *table) Job {
 		KeepLogsDays:        t.whole("keep_logs_days", 1, math.MaxInt32, 30),
 	}
 
+	if _, found := t.values["locked"]; found {
+		for _, item := range t.list("locked", "the path of a file or folder from the top of the repo, without . or .. in it, and without * or ?",
+			`locked = [".claude/settings.json", "scripts"]`, lockable) {
+			job.Locked = append(job.Locked, strings.TrimSuffix(item, "/"))
+		}
+	}
+
 	limit := t.inner("session_limit", " in session_limit", `session_limit = { time = "2h", usd = 25 }`)
 	job.SessionTime = limit.duration("time", "2h")
 	if usd, whole := limit.values["usd"].(int64); whole {
@@ -358,6 +368,14 @@ func (t *table) duration(name, example string) time.Duration {
 	})
 	d, _ := time.ParseDuration(text) // checked above, or empty and reported
 	return d
+}
+
+// lockable keeps out what would never match a file in git, so that nobody relies on it.
+func lockable(s string) bool {
+	name := strings.TrimSuffix(s, "/")
+	return Printable(s) == s && strings.TrimSpace(s) == s && !strings.ContainsAny(s, "\t\n*?") &&
+		name != "" && name != "." && path.Clean(name) == name && !path.IsAbs(name) &&
+		name != ".." && !strings.HasPrefix(name, "../")
 }
 
 // branchName keeps out what git refuses in the name of a branch.

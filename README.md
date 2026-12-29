@@ -185,7 +185,7 @@ A conflict with the base branch also continues a pull request, without a comment
 - **When:** once the newest commit of the base branch is 30 minutes old, so that a round of merges is over. `cook run 105` doesn't wait, and neither does a run for a new comment. When there is both, one run takes care of the comment and the conflict.
 - **How:** the runner starts `git merge` in the workspace, and a session finishes it and commits it as a merge. When the two sides want different things, it asks. The checks and a new reviewer follow, who looks at how the conflict was resolved. The merge goes on top of the branch. Nothing is rebased or force-pushed.
 - **After that:** a short comment says that the conflict is resolved, and its hidden tag names the conflict. When the run can't go on, a comment says why, as above. The schedule then leaves that conflict alone, also when more is merged or pushed. A new comment, `cook run 105`, or merging the base branch yourself changes that.
-- **Changes to `.github/workflows` and to the job's own files** that come from the base branch don't count as the job's, as long as each file ends up as the base branch has it, or as git merges it by itself. Any other change there is refused, as below.
+- **Changes to `.github/workflows`, to the job's own files and to locked files** that come from the base branch don't count as the job's, as long as each file ends up as the base branch has it, or as git merges it by itself. Any other change there is refused, as below.
 - **The permission Workflows:** GitHub can refuse a push from an App without it, also when the change to a workflow file is only merged. The runner uses the permission when the App has it, and otherwise tries without. If GitHub refuses, a comment on the pull request says so, and you merge the base branch yourself or give the App the permission.
 
 Only pull requests that go into the repo's base branch have their conflicts resolved.
@@ -205,7 +205,20 @@ It gets the label `waiting`, and `ready` and `in_progress` come off the issue. T
 
 Mentions, closing words and HTML in a session's text do nothing on GitHub, also in the title and in commit messages. The runner takes the home folder and the workspace's path out of these texts. It can't recognize other output or names from the server there, so the prompts ask sessions to leave them out. Texts that are too long for GitHub are cut.
 
-Before anything goes to GitHub, the runner looks for the Claude token in it: in every commit with its message, and in every text. It also refuses a change to the job's own files, and one to `.github/workflows` unless the approved copy has `lift = ["ci-workflows"]`. This counts for every commit, so a change that a later commit undoes is refused too. If anything is found, nothing is published, the work stays on the server, and the issue or pull request gets a fixed comment that says why. This finds the token only as it is written, not a disguised copy, and it doesn't see what a session sends straight to an allowed host.
+Before anything goes to GitHub, the runner looks for the Claude token in it: in every commit with its message, and in every text. It also refuses a change to the job's own files, and one to `.github/workflows` unless the approved copy has `lift = ["ci-workflows"]`. This counts for every commit, so a change that a later commit undoes is refused too.
+
+A person can lock more files and folders for a job, with an optional line in its `job.toml`:
+
+```toml
+locked = ["scripts/release.sh", ".claude/settings.json", ".claude/hooks"]
+```
+
+- **What to lock:** the scripts that workflows run, above all those that get a secret, and Claude Code's settings and hooks, which can start commands in your own sessions.
+- **A path** starts at the top of the repo, and a folder stands for all that is in it. It may name something that isn't there yet. Patterns such as `*.sh` aren't accepted. Of a link, only the link itself is locked, and not what it leads to.
+- **A change to one** is refused in the same way, and the builder's prompt names them. A lift doesn't open what is locked, such as one of the workflow files.
+- **What comes from the base branch** when a conflict is resolved doesn't count, as for workflow files.
+
+If anything is found, nothing is published, the work stays on the server, and the issue or pull request gets a fixed comment that says why. This finds the token only as it is written, not a disguised copy, and it doesn't see what a session sends straight to an allowed host.
 
 The session is Claude Code with the model and effort of `build`. It gets the builder's text from `prompt/builder.md`, which ends with the job's `instructions.md`, and has to answer with the form in `prompt/builder.schema.json`. Inside the job unit it may use every tool without asking, because the unit is what holds it back. `cook` goes by the answer and the commits, not by the exit code. A session that crashes other than at a usage limit, leaves no readable answer, says that it built something without a commit, or reaches the time or the cost in `session_limit` fails, and a run gets one more try after its first failure. That one starts from the base branch again, and what the first try made is kept on the server. Only a session that was repairing a failed check or fixing findings goes on where it was.
 
