@@ -48,7 +48,16 @@ func (g *fakeGitHub) queryLabelled(w http.ResponseWriter, pulls bool, label stri
 func (r runnable) status(after time.Duration) string {
 	r.t.Helper()
 	r.setClock(startOfTests.Add(after))
-	server := func() []string { return slices.Sorted(maps.Keys(filesUnder(r.t, r.state(".")))) }
+	server := func() []string {
+		names := []string{}
+		for _, name := range namesIn(r.t, r.state(".")) {
+			// The look for conflicts can fetch into the runner's own clone, and git tidies that up.
+			if !strings.HasPrefix(name, "clone.git") {
+				names = append(names, slices.Sorted(maps.Keys(filesUnder(r.t, r.state(name))))...)
+			}
+		}
+		return names
+	}
 	readings := func() string {
 		text, _ := os.ReadFile(filepath.Join(r.madeUpServer.dir, "claude.readings"))
 		return string(text)

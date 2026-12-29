@@ -231,7 +231,7 @@ Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake 
 
 ## What the job is doing
 
-`cook status`, run in a clone, says what the job is doing, when it starts next, and why it isn't doing more. It starts no session and changes nothing.
+`cook status`, run in a clone, says what the job is doing, when it starts next, and why it isn't doing more. It starts no session and changes nothing about the job or on GitHub.
 
 - **State:** whether the job is working, idle, paused or broken, why the last start ended, and the next start
 - **What needs you:** each problem with the smallest fix, as a command when there is one. Examples are a broken job, job files in the last commit that differ from the approved copy, finished work that waits to be pushed, a list that ended before every number had its turn, and a removal that stopped partway.

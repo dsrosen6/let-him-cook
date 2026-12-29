@@ -37,7 +37,7 @@ broken, how the last start ended, and what is wrong, each with the smallest fix.
 the last usage figures with their age. Then it asks GitHub what waits on a person, and why
 each ready issue isn't picked. Without GitHub, it shows the rest.
 
-It starts no session and changes nothing.
+It starts no session and changes nothing about the job or on GitHub.
 
 With a number, it shows the runs of that issue or pull request: the step that a run is
 at, or how it ended and what to do. For a number that waits in a list of cook run, it
