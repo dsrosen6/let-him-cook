@@ -156,9 +156,9 @@ func (r Runner) dropFinished(ctx context.Context) {
 
 // sendFinished tries once more to publish the finished work of earlier runs, without a
 // session. The error says that some of it still waits. The runs that no longer do are
-// returned with how they ended. A person started this for the number byHand, if that
-// isn't 0.
-func (r Runner) sendFinished(ctx context.Context, byHand int) (over map[int]error, err error) {
+// returned with how they ended. The numbers byHand are those that a person started this
+// for.
+func (r Runner) sendFinished(ctx context.Context, byHand ...int) (over map[int]error, err error) {
 	waiting, err := FinishedWork(r.Home, r.Repo)
 	if err != nil {
 		return nil, fmt.Errorf("looking for finished work: %w", err)
@@ -181,7 +181,7 @@ func (r Runner) sendFinished(ctx context.Context, byHand int) (over map[int]erro
 			continue
 		}
 		again := r
-		again.Scheduled = record.Scheduled && record.Number != byHand
+		again.Scheduled = record.Scheduled && !slices.Contains(byHand, record.Number)
 		fmt.Fprintf(r.Out, "The finished work of %s waits to be pushed. Trying that again.\n", record.work())
 		err = again.carried(ctx, record.Run, claim, func(ctx context.Context, r Runner, repo job.Repo, theJob job.Job) error {
 			r.step("Publishing the finished work.")
@@ -205,6 +205,14 @@ func (r Runner) sendFinished(ctx context.Context, byHand int) (over map[int]erro
 		}
 	}
 	return over, errors.Join(failed...)
+}
+
+// sentBefore says whether an earlier run of a number was dealt with by sendFinished, so
+// that no new one is needed, and with which error that one ended.
+func sentBefore(over map[int]error, number int) (done bool, err error) {
+	err, tried := over[number]
+	_, cancelled := errors.AsType[cancelledError](err)
+	return tried && !cancelled && !errors.Is(err, errMoved), err
 }
 
 // Drop gives up finished work that waits to be pushed, and hands its issue or pull

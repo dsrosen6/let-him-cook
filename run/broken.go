@@ -136,6 +136,29 @@ func (r Runner) lookAtSetup(ctx context.Context, jobName string) error {
 	if err != nil {
 		return err
 	}
+	if err := r.lookAtRepo(ctx, repo, theJob); err != nil {
+		return err
+	}
+	t, found, err := readTrouble(troublePath(r.Home, r.Repo, jobName))
+	if err != nil || !found || t.Cause == Crashed || t.Cause == MayPass || t.Cause == NoUsage {
+		return err // only a run, or that there is nothing to do, shows that those are over
+	}
+	if t.Cause == PushRefused {
+		waiting, err := FinishedWork(r.Home, r.Repo)
+		if err != nil || len(waiting) > 0 {
+			return err // only another push shows whether that is over
+		}
+	}
+	if err := r.tryAgain(ctx, repo, theJob, t.Cause); err != nil {
+		return fmt.Errorf("the job is still broken, so nothing was started: %w", err)
+	}
+	r.worked(ctx, jobName)
+	return nil
+}
+
+// lookAtRepo returns an error when the job can't work with the repo as it is on the
+// tracker.
+func (r Runner) lookAtRepo(ctx context.Context, repo job.Repo, theJob job.Job) error {
 	// What the App lacks can make GitHub say that something is gone.
 	if err := r.Tracker.CheckApp(ctx, slices.Contains(theJob.Lift, job.CIWorkflows)); err != nil {
 		return err
@@ -156,20 +179,6 @@ func (r Runner) lookAtSetup(ctx context.Context, jobName string) error {
 		return broken(LabelGone, "%s has no label %s; add it on GitHub, or correct [labels] in repo.toml, commit it and run: cook apply",
 			r.Repo, strings.Join(setup.Missing, " and no label "))
 	}
-	t, found, err := readTrouble(troublePath(r.Home, r.Repo, jobName))
-	if err != nil || !found || t.Cause == Crashed || t.Cause == MayPass || t.Cause == NoUsage {
-		return err // only a run, or that there is nothing to do, shows that those are over
-	}
-	if t.Cause == PushRefused {
-		waiting, err := FinishedWork(r.Home, r.Repo)
-		if err != nil || len(waiting) > 0 {
-			return err // only another push shows whether that is over
-		}
-	}
-	if err := r.tryAgain(ctx, repo, theJob, t.Cause); err != nil {
-		return fmt.Errorf("the job is still broken, so nothing was started: %w", err)
-	}
-	r.worked(ctx, jobName)
 	return nil
 }
 

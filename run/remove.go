@@ -22,12 +22,14 @@ import (
 type Going struct {
 	// Runs have a claim. One that a person is still asked about has only its number.
 	Runs []Record
+	// Lists have a process that takes one run after another, also between two of them.
+	Lists []list
 	// Shift says that a shift is going, which can be between two runs.
 	Shift bool
 }
 
 // Any says whether anything goes on.
-func (g Going) Any() bool { return g.Shift || len(g.Runs) > 0 }
+func (g Going) Any() bool { return g.Shift || len(g.Runs) > 0 || len(g.Lists) > 0 }
 
 // Lines describes each thing that goes on.
 func (g Going) Lines() []string {
@@ -42,26 +44,45 @@ func (g Going) Lines() []string {
 			lines = append(lines, fmt.Sprintf("the run by hand of %s, now at: %s", job.Printable(r.work().String()), job.Printable(r.Step)))
 		}
 	}
+	for _, l := range g.Lists {
+		waits := "nothing waits any more"
+		if numbers := l.waiting(); len(numbers) > 0 {
+			waits = "these still wait: " + strings.Trim(strings.ReplaceAll(fmt.Sprint(numbers), " ", ", "), "[]")
+		}
+		lines = append(lines, fmt.Sprintf("%s of cook run, in which %s", l, waits))
+	}
 	if g.Shift && !slices.ContainsFunc(g.Runs, func(r Record) bool { return r.Scheduled }) {
 		lines = append(lines, "the shift of the schedule, which is between two runs")
 	}
 	return lines
 }
 
+// listed says whether a number waits in a list that is going.
+func (g Going) listed(number int) bool {
+	return slices.ContainsFunc(g.Lists, func(l list) bool { return slices.Contains(l.waiting(), number) })
+}
+
 // GoingOn returns what goes on in a repo now.
 func GoingOn(ctx context.Context, home, repo string) (g Going, err error) {
-	// The shift first, because it can start a run after the runs were looked at.
+	// The shift and the lists first, because they can start a run after the runs were
+	// looked at.
 	if g.Shift, err = schedule.ShiftIsGoing(ctx, repo); err != nil {
 		// Without a schedule there may be no systemd to ask either.
 		if has, hasErr := schedule.Has(home, repo); has || hasErr != nil {
 			return Going{}, errors.Join(err, hasErr)
 		}
 	}
+	if g.Lists, err = goingLists(ctx, home, repo); err != nil {
+		return Going{}, fmt.Errorf("looking for lists: %w", err)
+	}
 	held, err := holders(home, repo)
 	if err != nil {
 		return Going{}, err
 	}
 	for number, h := range held {
+		if h.Run == "" && g.listed(number) {
+			continue // the list looks whether that can have a run
+		}
 		r := Record{Number: number}
 		if h.Run != "" {
 			// Of one that is just being started, there may be no record yet.
@@ -102,7 +123,7 @@ func holders(home, repo string) (map[int]holder, error) {
 
 // AwaitEnd waits until nothing goes on in a repo. The schedule has to be off. With now,
 // it ends the runs, as a shutdown would: their work is kept, and their issues and pull
-// requests are left as they were.
+// requests are left as they were. Nothing more of a list is started then.
 func AwaitEnd(ctx context.Context, home, repo string, now bool, out io.Writer) error {
 	if has, err := schedule.Has(home, repo); err != nil {
 		return err
@@ -118,13 +139,27 @@ func AwaitEnd(ctx context.Context, home, repo string, now bool, out io.Writer) e
 		if err != nil || !g.Any() {
 			return err
 		}
+		if now {
+			// Before the runs, because a list starts its next one when one ends.
+			for _, l := range g.Lists {
+				if len(l.waiting()) == 0 {
+					continue
+				}
+				if err := (Runner{Home: home, Repo: repo}).changeList(ctx, l.Name, func(l *list) {
+					l.giveUp("wasn't started, because the list was ended for a removal")
+				}); err != nil {
+					return fmt.Errorf("ending %s: %w", l, err)
+				}
+				fmt.Fprintf(out, "Nothing more of %s is started.\n", l)
+			}
+		}
 		held, err := holders(home, repo)
 		if err != nil {
 			return err
 		}
 		for number, h := range held {
 			if h.PID == 0 {
-				if h.Run == "" && !asking {
+				if h.Run == "" && !asking && !g.listed(number) {
 					asking = true
 					fmt.Fprintf(out, "In another terminal, cook run %d may still wait for an answer. Give one there, or press Ctrl-C.\n", number)
 				}

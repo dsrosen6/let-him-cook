@@ -22,10 +22,10 @@ It also writes the start times of the schedule as timers of your own systemd. A
 schedule that is off stays off until cook resume.
 
 To remove a job, delete its folder in the repo, commit that, and run cook apply. It
-asks about a run that is going, lists unfinished work and finished work that waits to
-be pushed, and offers to save both as local branches. Then it removes the job's
-timers, approved copy, logs and records from this server. Pull requests, branches and
-labels stay. cook uninstall removes everything else.`,
+asks about a run or a list that is going, lists unfinished work and finished work that
+waits to be pushed, and offers to save both as local branches. Then it removes the
+job's timers, approved copy, logs and records from this server. Pull requests, branches
+and labels stay. cook uninstall removes everything else.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			home, err := os.UserHomeDir()

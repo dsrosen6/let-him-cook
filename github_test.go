@@ -43,6 +43,7 @@ type fakeGitHub struct {
 	files     map[string]string    // attached, by the id in their address
 	asked     func()               // called before an issue is handed out for the first time, if it is set
 	again     func()               // the same for each time after that
+	stood     func(number int)     // called before the state of an issue is given for cook run, if it is set
 	handedOut map[int]bool
 	looked    func(i *fakeIssue) // called before the state of issue 12 is, if it is set
 	listed    func()             // called before the pull requests are listed for the first time, if it is set
@@ -265,6 +266,13 @@ func (g *fakeGitHub) whenAsked(f func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.asked = f
+}
+
+// whenStood has f called whenever cook run looks whether an issue can have a run.
+func (g *fakeGitHub) whenStood(f func(number int)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.stood = f
 }
 
 func (g *fakeGitHub) refusePushes() {

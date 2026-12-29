@@ -145,6 +145,10 @@ func fakeClaude(args []string) int {
 			does = first
 		}
 	}
+	// What each session does, also over several runs, is after "in turn, ".
+	if each, found := strings.CutPrefix(does, "in turn, "); found {
+		does = strings.Split(each, ", ")[strings.Count(readServer("claude.sessions"), "real")-1]
+	}
 	// The first of these has "continues" or "merges" in front, and each is for one session or turn.
 	if strings.HasPrefix(does, "continues, ") || strings.HasPrefix(does, "merges, ") {
 		appendTo("turns", "x")

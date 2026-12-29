@@ -60,6 +60,10 @@ _Avoid_: Session (a run has several), build (only one kind of run), cycle
 Everything one start time of a job's schedule sets off: one run after another, until nothing is left or the job has to hold back.
 _Avoid_: Run, batch, pass, tick
 
+**List**:
+Several issues or pull requests that a person gives to one `cook run`, which takes one run after another in the order given. It isn't tied to a start time, and a reboot ends it.
+_Avoid_: Shift (which the schedule sets off), queue, batch
+
 **Follow-up**:
 One run that continues a pull request the runner has already opened, because a maintainer commented, it has a conflict, or a person started it.
 _Avoid_: Fix round (which happens within a run), rework, revision

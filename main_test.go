@@ -193,7 +193,7 @@ var standIns = map[string]func(args []string) int{
 			}
 			for _, path := range pids {
 				unit := strings.TrimSuffix(filepath.Base(path), ".pid")
-				if group, err := strconv.Atoi(readServer(unit + ".pid")); err == nil && syscall.Kill(-group, 0) == nil {
+				if group, err := strconv.Atoi(readServer(unit + ".pid")); err == nil && groupRuns(group) {
 					fmt.Println(unit, "loaded active running let-him-cook session")
 				}
 			}

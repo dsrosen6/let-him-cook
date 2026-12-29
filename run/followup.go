@@ -219,29 +219,34 @@ func (r Runner) followUps(ctx context.Context, own []OwnPull, access reader, bas
 
 // pullByHand returns the record of a follow-up that a person wants, or why there can be
 // none. The person is asked about a pull request that is assigned.
-func (r Runner) pullByHand(ctx context.Context, pull Pull, base string, confirmed func(question string) error) (Record, error) {
+func (r Runner) pullByHand(ctx context.Context, pull Pull, base string, confirmed func(doubt) error) (Record, error) {
 	switch {
 	case pull.Issue == 0:
-		return Record{}, fmt.Errorf("the runner didn't open pull request %d, and it continues only its own", pull.Number)
+		return Record{}, unfit("the runner didn't open pull request %d, and it continues only its own", pull.Number)
 	case !pull.Open:
-		return Record{}, fmt.Errorf("pull request %d is closed; reopen it to have it continued", pull.Number)
+		return Record{}, unfit("pull request %d is closed; reopen it to have it continued", pull.Number)
 	}
 	ids, err := r.openIDs(ctx, pull, base)
 	if err != nil {
 		return Record{}, err
 	}
 	if len(ids) == 0 {
-		return Record{}, fmt.Errorf("pull request %d has no comment that waits for an answer, and no conflict with %s; say there what to do, then run this again",
+		return Record{}, unfit("pull request %d has no comment that waits for an answer, and no conflict with %s; say there what to do, then run this again",
 			pull.Number, base)
 	}
 	if len(pull.Assignees) > 0 {
-		question := fmt.Sprintf("Pull request %d is assigned to %s, who may be working on it.\nContinue it anyway? [y/N] ",
-			pull.Number, strings.Join(pull.Assignees, ", "))
-		if err := confirmed(question); err != nil {
+		d := doubt{
+			says: fmt.Sprintf("Pull request %d is assigned to %s, who may be working on it.", pull.Number, strings.Join(pull.Assignees, ", ")),
+			ask:  "Continue it anyway?",
+		}
+		for _, name := range pull.Assignees {
+			d.about = append(d.about, "assigned to "+name)
+		}
+		if err := confirmed(d); err != nil {
 			return Record{}, err
 		}
 	}
-	return Record{Number: pull.Number, Title: pull.Title, FollowUp: true, Assignees: pull.Assignees}, nil
+	return Record{Number: pull.Number, Title: pull.Title, FollowUp: true, Assignees: pull.Assignees, Continues: pull.Address}, nil
 }
 
 // openPull returns the pull request of a follow-up as it is now, or an error when a

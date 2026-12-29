@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -514,6 +515,178 @@ func TestRemovalDeletesAWorkspaceThatCannotBeFetched(t *testing.T) {
 	contains(t, r.mustRemove("apply", removal{}), "LOST", "Removed.")
 	r.wantJob(false)
 	r.noWorkspace()
+}
+
+// listFor makes a scheduled job without its folder, and the issues 64, 71 and 62.
+func listFor(t *testing.T) runnable {
+	t.Helper()
+	r := newScheduled(t)
+	for _, number := range []int{64, 71, 62} {
+		r.hub.addIssue(number, "One of a list", "")
+	}
+	r.deleteJob()
+	return r
+}
+
+// startsList starts a list in the background, and returns what waits until its terminal
+// is done with it.
+func (r runnable) startsList(claude string) (wait func()) {
+	r.t.Helper()
+	cmd := r.start(claude, "64", "71", "62")
+	if err := cmd.Start(); err != nil {
+		r.t.Fatal(err)
+	}
+	return func() { _ = cmd.Wait() }
+}
+
+// betweenRuns starts a list and holds it once the run of 64 is over and that of 71 isn't
+// started yet.
+func (r runnable) betweenRuns() (goOn, wait func()) {
+	r.t.Helper()
+	reached, gone := make(chan struct{}), make(chan struct{})
+	looks := 0 // the first is before the list starts
+	r.hub.whenStood(func(number int) {
+		if number == 71 {
+			if looks++; looks == 2 {
+				close(reached)
+				<-gone
+			}
+		}
+	})
+	wait = r.startsList("builds")
+	<-reached
+	return sync.OnceFunc(func() { close(gone) }), wait
+}
+
+func TestRemovalAsksAboutAList(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{"apply", "uninstall"} {
+		for _, between := range []bool{false, true} {
+			for _, answer := range []string{"w", "e"} {
+				t.Run(fmt.Sprint(command, " between ", between, " ", answer), func(t *testing.T) {
+					t.Parallel()
+					r := listFor(t)
+					want := []string{"Nothing can be removed while something goes on:", "the list 64 71 62 of cook run, in which these still wait: 71, 62"}
+					goOn, wait := func() {}, func() {}
+					if between {
+						goOn, wait = r.betweenRuns()
+					} else {
+						want = append(want, "the run by hand of issue 64")
+						if answer == "w" {
+							reached, gone := make(chan struct{}), make(chan struct{})
+							var once sync.Once
+							r.hub.whenAsked(func() { once.Do(func() { close(reached); <-gone }) })
+							goOn = sync.OnceFunc(func() { close(gone) })
+							wait = r.startsList("builds")
+							<-reached
+						} else {
+							wait = r.startsList("hangs")
+							r.waitFor("hanging")
+						}
+					}
+					defer wait()
+					defer goOn()
+
+					out, err := r.remove(command, removal{runs: "n"})
+					if err == nil {
+						t.Error("the answer n was enough")
+					}
+					contains(t, out, append(want, "nothing was changed")...)
+					lacks(t, out, "a run of 71")
+					if !between {
+						lacks(t, out, "between two runs")
+					}
+					if len(r.commands("carry-out-list")) != 1 || len(r.isOn()) == 0 {
+						t.Error("something was ended unasked")
+					}
+					r.wantJob(true)
+
+					// The list is held until the answer is taken.
+					taken := func() bool { return len(r.isOn()) == 0 }
+					if answer == "e" {
+						taken = func() bool {
+							lists, _ := filepath.Glob(r.state("lists/*.json"))
+							if len(lists) != 1 {
+								return false
+							}
+							text, _ := os.ReadFile(lists[0])
+							return strings.Contains(string(text), "ended for a removal")
+						}
+					}
+					if between || answer == "w" {
+						go func() { comes(taken); goOn() }()
+					}
+					out = r.mustRemove(command, removal{runs: answer})
+					contains(t, out, append(want, "Nothing goes on any more.")...)
+					lacks(t, out, "may still wait for an answer")
+					r.wantJob(false)
+					r.listIsOver()
+					saved := r.savedIn(r.dir)
+					switch {
+					case answer == "w":
+						lacks(t, out, "Nothing more of the list")
+						r.wantBuilt(64, 71, 62)
+					case between:
+						contains(t, out, "Nothing more of the list 64 71 62 is started.")
+						r.wantBuilt(64)
+					default:
+						contains(t, out, "Nothing more of the list 64 71 62 is started.", "Issue 64, from the run of")
+						r.nothingPublished()
+						if !slices.Equal(saved, []string{"unfinished/64-20261227T120000Z/work"}) {
+							t.Errorf("the branches are %q\n%s", saved, out)
+						}
+					}
+					if answer == "e" && r.sessions() != 1 {
+						t.Errorf("%d sessions were started, want 1", r.sessions())
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestRemovalStopsWhenAListStartsMeanwhile(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{"apply", "uninstall"} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			r := listFor(t)
+			goOn, wait := func() {}, func() {}
+			out, err := r.remove(command, removal{first: func() { goOn, wait = r.betweenRuns() }})
+			if err == nil {
+				t.Error("it was removed beneath a list")
+			}
+			contains(t, out, "nothing was removed, but the schedule is off until cook resume: a list of runs of", "started in the meantime")
+			r.wantJob(true)
+			if root := r.asRoot(); root != "" {
+				t.Errorf("root commands ran:\n%s", root)
+			}
+			goOn()
+			wait()
+			r.wantBuilt(64, 71, 62) // because the approved copy is back
+		})
+	}
+}
+
+// Its questions are open while the job goes, and a list that isn't started is seen nowhere.
+func TestAListDoesNotStartAfterARemoval(t *testing.T) {
+	t.Parallel()
+	r := listFor(t)
+	r.changeIssue(71, func(i *fakeIssue) { i.subIssues = 2 })
+	cmd := r.start("builds", "64", "71")
+	said, err := converse(t, cmd, func(said string) string {
+		if !strings.HasSuffix(said, "[y/N] ") {
+			return ""
+		}
+		r.mustRemove("apply", removal{})
+		return "y\n"
+	})
+	if err == nil {
+		t.Error("cook run succeeded")
+	}
+	contains(t, said, "has no approved job files")
+	r.wantJob(false)
+	r.nothingPublished()
 }
 
 func TestRemovalStopsWhenARunStartsMeanwhile(t *testing.T) {

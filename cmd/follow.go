@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,7 +21,8 @@ func newStatusCmd(outside Outside) *cobra.Command {
 		Use:   "status NUMBER",
 		Short: "Show the runs of an issue or pull request",
 		Long: `Show the runs of an issue or pull request: the step that a run is at, or how it
-ended and what to do.
+ended and what to do. For a number that waits in a list of cook run, it shows which list
+that is and what comes before it.
 
 Run it in a clone of the repo. It reads what this server keeps and asks GitHub
 nothing.`,
@@ -39,19 +41,51 @@ nothing.`,
 			if err != nil {
 				return fmt.Errorf("reading the records of %s: %w", repo, err)
 			}
-			out := cmd.OutOrStdout()
-			if len(runs) == 0 {
-				fmt.Fprintf(out, "There is no run of %d in %s. Start one with: cook run %d\n", number, repo, number)
-				return nil
+			place, listed, err := run.PlaceOf(home, repo, number)
+			if err != nil {
+				return fmt.Errorf("reading the lists of %s: %w", repo, err)
 			}
-			fmt.Fprintf(out, "%d of %s: %s\n", number, repo, job.Printable(runs[len(runs)-1].Title))
+			// Why it got no run in a list is old news once there was a later run.
+			listed = listed && (place.Waits || place.Why != "" && (len(runs) == 0 || !runs[len(runs)-1].Started.After(place.Started)))
+			out := cmd.OutOrStdout()
+			switch {
+			case len(runs) > 0:
+				fmt.Fprintf(out, "%d of %s: %s\n", number, repo, job.Printable(runs[len(runs)-1].Title))
+			case listed:
+				fmt.Fprintf(out, "%d of %s has no run yet.\n", number, repo)
+			default:
+				fmt.Fprintf(out, "There is no run of %d in %s. Start one with: cook run %d\n", number, repo, number)
+			}
 			for _, r := range runs {
 				fmt.Fprintf(out, "\n%s\n", heading(r))
 				writeState(out, r, outside.Clock.Now())
 			}
+			if listed {
+				writePlace(out, number, place)
+			}
 			return nil
 		},
 	}
+}
+
+func writePlace(out io.Writer, number int, p run.Place) {
+	list := fmt.Sprintf("%s, started %s by hand", p.List, p.Started.Local().Format(dayAndTime))
+	if !p.Waits {
+		fmt.Fprintf(out, "\nIn %s:\n  %d %s\n  To start a run of it, run: cook run %d\n", list, number, job.Printable(p.Why), number)
+		return
+	}
+	var before []string
+	if p.Going > 0 {
+		before = append(before, fmt.Sprintf("%d, which is going", p.Going))
+	}
+	for _, n := range p.Before {
+		before = append(before, fmt.Sprint(n))
+	}
+	if len(before) == 0 {
+		before = []string{"nothing"}
+	}
+	fmt.Fprintf(out, "\nIt waits in %s.\n  Before it: %s\n  To take it off the list, run: cook stop %d\n  To end the whole list, run: cook stop --list %d\n",
+		list, strings.Join(before, ", then "), number, number)
 }
 
 const (
@@ -78,27 +112,7 @@ func writeState(out io.Writer, r run.Record, now time.Time) {
 		say(fmt.Sprintf("To end it, run: cook stop %d", r.Number))
 		return
 	}
-	state := "It " + map[run.End]string{
-		run.EndOpened:      "opened a pull request",
-		run.EndAnswered:    "answered the comments on the pull request",
-		run.EndHandedOver:  "ended without a pull request, and the issue says why",
-		run.EndCancelled:   "was cancelled",
-		run.EndStopped:     "was stopped",
-		run.EndInterrupted: "was interrupted",
-		run.EndFailed:      "failed",
-		run.EndKilled:      "was killed",
-		run.EndWaits:       "finished its work, and not all of that is on GitHub yet",
-		run.EndLimit:       "ended at a usage limit of Claude",
-	}[r.End]
-	if r.End == run.EndHandedOver && r.FollowUp {
-		state = "It ended without a push, and a comment on the pull request says why"
-	}
-	if r.End == run.EndAnswered && r.OnlyConflict {
-		state = "It resolved the conflict of the pull request"
-	}
-	if state == "It " { // one that a later version wrote
-		state = "It ended: " + string(r.End)
-	}
+	state := "It " + r.Outcome()
 	if !r.Ended.IsZero() {
 		state += fmt.Sprintf(", after %s", r.Ended.Sub(r.Started).Round(shortest))
 	}
@@ -178,7 +192,8 @@ func writeLog(out io.Writer, path string) error {
 }
 
 func newStopCmd(outside Outside) *cobra.Command {
-	return &cobra.Command{
+	var whole bool
+	stop := &cobra.Command{
 		Use:   "stop NUMBER",
 		Short: "End the run of an issue or pull request and hand it to a person",
 		Long: `End the run of an issue or pull request and hand it to a person.
@@ -188,8 +203,12 @@ label and a comment, and isn't built again until somebody asks for it. A pull re
 gets a comment too, and goes on with the next one of yours. The work so far is kept on
 this server, and cook unfinished lists it.
 
-It does the same with finished work that waits to be pushed, which is then never pushed.`,
-		Example: "  cook stop 12",
+It does the same with finished work that waits to be pushed, which is then never pushed.
+
+A number that waits in a list of cook run is taken off it, and nothing changes on GitHub.
+The list goes on in both cases. With --list, the whole list that the number is in ends:
+its current run as above, and nothing more of it is started.`,
+		Example: "  cook stop 12\n  cook stop --list 12",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			number, err := numberOf(args[0], "cook stop")
@@ -201,7 +220,29 @@ It does the same with finished work that waits to be pushed, which is then never
 				return err
 			}
 			out := cmd.OutOrStdout()
+			if whole {
+				ended, stopped, err := run.StopList(cmd.Context(), home, repo, number, out)
+				if err == nil && stopped {
+					writeState(out, ended, outside.Clock.Now())
+				}
+				return err
+			}
+			off, err := run.TakeOff(cmd.Context(), home, repo, number, out)
+			if err != nil {
+				return err
+			}
 			ended, found, err := run.Stop(cmd.Context(), home, repo, number, out)
+			if off && (!found && err == nil || errors.Is(err, run.ErrStarting)) {
+				// The list may just have looked whether it can start that, so no run is.
+				found, err = false, nil
+				waiting, waitErr := run.FinishedWork(home, repo)
+				if waitErr != nil {
+					return fmt.Errorf("looking for finished work of %d: %w", number, waitErr)
+				}
+				if !slices.ContainsFunc(waiting, func(r run.Record) bool { return r.Number == number }) {
+					return nil
+				}
+			}
 			if err != nil {
 				return err
 			}
@@ -224,4 +265,6 @@ It does the same with finished work that waits to be pushed, which is then never
 			return nil
 		},
 	}
+	stop.Flags().BoolVar(&whole, "list", false, "end the whole list of cook run that the number is in")
+	return stop
 }

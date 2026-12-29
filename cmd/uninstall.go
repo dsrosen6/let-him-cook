@@ -17,8 +17,8 @@ func newUninstallCmd(outside Outside) *cobra.Command {
 tokens, clones, caches and the program.
 
 It can be run anywhere, also after an installation that stopped halfway. It first
-asks about runs that are going, lists unfinished work and finished work that waits to
-be pushed, and offers to save both as local branches in a clone.
+asks about runs and lists that are going, lists unfinished work and finished work that
+waits to be pushed, and offers to save both as local branches in a clone.
 
 Everything that goes and every command that needs root is shown before anything is
 removed, and nothing is without a yes. Pull requests, branches, labels and the job

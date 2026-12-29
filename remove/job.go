@@ -103,7 +103,7 @@ func EndRuns(ctx context.Context, ask *Asker, home string, repos ...string) erro
 	if len(busy) == 0 {
 		return nil
 	}
-	answer, err := ask.Ask(ctx, "Type w to wait until that has ended, or e to end it now, which keeps its work and leaves its issue as it was.\n"+
+	answer, err := ask.Ask(ctx, "Type w to wait until all of that has ended, or e to end it now. That keeps the work of a run and leaves its issue as it was, and nothing more of a list is started.\n"+
 		"In both cases the schedule is turned off first. Anything else changes nothing: ")
 	if err != nil {
 		return fmt.Errorf("nothing was changed: %w", err)
@@ -137,6 +137,9 @@ func Quiet(ctx context.Context, home, repo string) error {
 	g, err := run.GoingOn(ctx, home, repo)
 	if err != nil {
 		return err
+	}
+	if len(g.Lists) > 0 {
+		return fmt.Errorf("a list of runs of %s started in the meantime", repo)
 	}
 	if g.Any() {
 		return fmt.Errorf("a run of %s started in the meantime", repo)
