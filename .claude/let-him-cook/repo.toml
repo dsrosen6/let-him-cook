@@ -7,21 +7,18 @@ base = "main"
 # What CI runs, apart from the systemd tests, which need root and a machine to throw
 # away. checks run after each change, and full_checks once, after the review.
 #
-# Two everyday tests can't pass in the job unit, so they are left out. CI runs them.
-# - TestInstallFailsWhenTheUnitDoesNotHold has cook attack a plain process and expects
-#   that more privileges and a change to the system are in reach. A process in the unit
-#   can't have either.
-# - TestTheNextStartCleansUpAfterAKilledRun waits until killed processes are gone. The
-#   first process in the unit is cook helper, which never collects them, so they stay
-#   as zombies.
+# One everyday test can't pass in the job unit, so it is left out. CI runs it.
+# TestInstallFailsWhenTheUnitDoesNotHold has cook attack a plain process and expects
+# that more privileges and a change to the system are in reach. A process in the unit
+# can't have either.
 checks = [
 	'test -z "$(gofmt -l . | tee /dev/stderr)"',
 	"go vet ./...",
 	"go vet -tags systemd ./...",
 	"shellcheck scripts/*.sh",
-	"go test -skip '^(TestInstallFailsWhenTheUnitDoesNotHold|TestTheNextStartCleansUpAfterAKilledRun)$' ./...",
+	"go test -skip '^TestInstallFailsWhenTheUnitDoesNotHold$' ./...",
 ]
-full_checks = ["go test -race -timeout 20m -skip '^(TestInstallFailsWhenTheUnitDoesNotHold|TestTheNextStartCleansUpAfterAKilledRun)$' ./..."]
+full_checks = ["go test -race -timeout 20m -skip '^TestInstallFailsWhenTheUnitDoesNotHold$' ./..."]
 
 # For the modules in go.mod. The proxy redirects to storage.googleapis.com for none of
 # them, and go.sum has their checksums, so neither that host nor sum.golang.org is
