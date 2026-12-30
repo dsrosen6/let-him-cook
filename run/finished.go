@@ -188,6 +188,10 @@ func (r Runner) sendFinished(ctx context.Context, byHand ...int) (over map[int]e
 		again := r
 		again.Scheduled = record.Scheduled && !slices.Contains(byHand, record.Number)
 		fmt.Fprintf(r.Out, "The finished work of %s waits to be pushed. Trying that again.\n", record.work())
+		done := func() {}
+		if r.Scheduled {
+			done = r.noteApart(Apart{What: "publishing the finished work of " + record.work().String()})
+		}
 		err = again.carried(ctx, record.Run, claim, func(ctx context.Context, r Runner, repo job.Repo, theJob job.Job) error {
 			r.step("Publishing the finished work.")
 			f, err := r.readFinished()
@@ -199,6 +203,7 @@ func (r Runner) sendFinished(ctx context.Context, byHand ...int) (over map[int]e
 			}
 			return r.handOver(ctx, repo.Labels, false, r.send(ctx, repo, theJob, f))
 		})
+		done()
 		if isFinished(r.Home, r.Repo, record.Run) {
 			failed = append(failed, fmt.Errorf("the finished work of %s still waits to be pushed, so no new session starts: %w\nTo drop it, run: cook stop %d",
 				record.work(), err, record.Number))

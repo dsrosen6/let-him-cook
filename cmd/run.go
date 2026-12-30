@@ -85,22 +85,37 @@ starts nothing and changes nothing on GitHub.`,
 			default:
 				return r.ListByHand(cmd.Context(), numbers, cmd.InOrStdin())
 			}
-			waiting, err := run.FinishedWork(r.Home, repo)
-			if err != nil {
-				return err
-			}
-			for _, w := range waiting {
-				fmt.Fprintf(cmd.OutOrStdout(), "The finished work of %d waits to be pushed. The next start tries that first, and starts nothing new until it works.\n"+
-					"To drop it, run: cook stop %d\n\n", w.Number, w.Number)
-			}
-			choice, err := r.Pick(cmd.Context())
-			if err != nil {
-				return err
-			}
-			choice.Write(cmd.OutOrStdout(), repo)
-			return nil
+			return writeNext(cmd.Context(), cmd.OutOrStdout(), r)
 		},
 	}
+}
+
+// writeNext shows what would be picked, and says the same about it as cook status.
+func writeNext(ctx context.Context, out io.Writer, r run.Runner) error {
+	o := r.Overview(ctx)
+	for _, lines := range o.Finished() {
+		fmt.Fprintf(out, "%s\n\n", lines)
+	}
+	answered := run.SayIfSlow(out)
+	defer answered()
+	problems := missing()
+	o.Lacks = len(problems) > 0
+	if !o.Gone && !o.Damaged {
+		onGitHub, err := r.LookAtRepo(ctx, &o)
+		if problems = append(problems, onGitHub...); err != nil {
+			answered()
+			writeProblems(out, "What needs you:", problems)
+			return fmt.Errorf("looking for what would be picked: %w", err)
+		}
+	}
+	choice, err := r.Pick(ctx)
+	answered()
+	if err != nil {
+		return err
+	}
+	choice.Write(out, o)
+	writeProblems(out, "What needs you:", problems)
+	return nil
 }
 
 // newCarryOutCmd is what cook run starts in the background. Nobody types it.

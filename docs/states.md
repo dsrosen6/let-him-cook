@@ -1,0 +1,76 @@
+# States
+
+What `cook` makes of each state that an issue, a pull request, a run, a shift or the job can be in. The table `states` in `states_test.go` has the same rows and checks each with the job on and with it paused.
+
+**When you add a kind of work, a way for a run to end, a cause of a broken job, a reason to pass work over, or something that a shift does apart from its runs:** add a row here and there. `TestEveryStateHasARow` and `TestStatesAreInTheDocs` fail until you do.
+
+## Rules
+
+- Nothing is both waiting on a person and next or passed over. What the runner takes by itself, now or later, doesn't wait on a person.
+- Whatever has the label `waiting` is under "Waits on a person". The rows name the exceptions.
+- Whatever is next or passed over has a reason, and `cook run` without a number gives the same one as `cook status`.
+- Only what a start is going to take by itself is to be waited for. While the job is paused, nothing says "wait" or that a start tries again, but that `cook resume` is needed.
+- No command waits for more than a few seconds without saying what for.
+
+## The table
+
+The labels have their names from `[labels]` in `repo.toml`. "Both" is a comment on GitHub and a message through `cook notify`. While the job is paused, there is no next start, and the rest stays the same.
+
+### An issue
+
+| State | Labels on GitHub | `cook status` and `cook run` | The next start | `cook pause`, `cook pause --now`, `cook stop N` | Comment or message |
+|---|---|---|---|---|---|
+| ready | `ready` | next, or passed over because it comes after other work | builds it | no effect on it | none |
+| ready, but not for the schedule | `ready` | passed over, with the reason: added by an outsider, edited, blocked, split, assigned | passes it over, and hands an edited one to a person | no effect on it | both, for an edited one |
+| ready, with too many pull requests | `ready` | passed over, because of `max_open_pull_requests` or its own pull request | passes it over | no effect on it | none |
+| handed over | `waiting` | waits on a person | nothing | no effect on it | both |
+| cancelled | as a person left them | nothing | nothing | no effect on it | none |
+| stopped | `waiting` | waits on a person | nothing | no effect on it | comment |
+
+### A run that settled nothing
+
+| State | Labels on GitHub | `cook status` and `cook run` | The next start | `cook pause`, `cook pause --now`, `cook stop N` | Comment or message |
+|---|---|---|---|---|---|
+| interrupted | as before the run | next, if it was ready | takes it again | no effect on it | none |
+| failed | as before the run | next, if it was ready, and why the last start failed | takes it again | no effect on it | none, or that the job is broken |
+| killed | `in progress` until a run, a start or `cook stop` corrects that | what needs you | corrects the labels | `cook stop` corrects the labels | none |
+| at a usage limit of Claude | as before the run | next, held back by the limit | takes it again after the reset | no effect on it | none |
+| at a usage limit of Claude, by hand | as before the run | nothing, if it wasn't ready | nothing, if it wasn't ready | no effect on it | none |
+| finished work waits | as before the run | what needs you, and nothing new starts until it is pushed | pushes it | `cook stop` drops it | issue and message that the job is broken |
+
+### A pull request of cook's
+
+| State | Labels on GitHub | `cook status` and `cook run` | The next start | `cook pause`, `cook pause --now`, `cook stop N` | Comment or message |
+|---|---|---|---|---|---|
+| opened | `waiting` | waits on a person | nothing | no effect on it | message |
+| closed, and its issue is open | `waiting` on the issue | the issue waits on a person | nothing | no effect on it | none |
+| with a new comment | `waiting` until its run starts | next | continues it | no effect on it | none |
+| answered | `waiting` | waits on a person | nothing | no effect on it | both |
+| its merge isn't tested | `waiting`, because it can be merged without the test | passed over, and why it keeps the label | tests the merge | no effect on it | none |
+| its merge isn't tested, and an issue is ready | the same | the issue is next, after the test | tests the merge, then builds the issue | no effect on it | none |
+| its merge isn't tested, and something was just merged | the same | passed over, for up to 30 minutes | tests it once those have passed | no effect on it | none |
+| with a conflict, and something was just merged | none once a start saw it | passed over, for up to 30 minutes | resolves it once those have passed | no effect on it | none |
+| its merge fails the checks | none | next | repairs it | no effect on it | none |
+| its merge fails the checks, and it is assigned | `waiting` after the next start | waits on a person | puts the label back | no effect on it | none |
+| its merge failed the checks, and a push fixed that | `waiting` after the next start | waits on a person | puts the label back | no effect on it | none |
+
+### The job
+
+| State | Labels on GitHub | `cook status` and `cook run` | The next start | `cook pause`, `cook pause --now`, `cook stop N` | Comment or message |
+|---|---|---|---|---|---|
+| a label is gone | as they are | the next start would fail, and work waits until that is fixed | fails, and the job is broken | no effect on it | issue and message |
+| a part of cook is missing | as they are | what needs you, and work waits until that is fixed | fails | no effect on it | issue and message |
+
+### What goes on
+
+| State | Labels on GitHub | `cook status` and `cook run` | The next start | `cook pause`, `cook pause --now`, `cook stop N` | Comment or message |
+|---|---|---|---|---|---|
+| a scheduled run | `in progress` | going on now | waits for the end of the shift | it finishes; ends, and the next start takes it; ends, and it waits on a person | at its end |
+| a run by hand | `in progress` | going on now | can go beside it | it goes on; it goes on; ends, and it waits on a person | at its end |
+| a list | `in progress` on the current one | going on now, and the rest waits in the list | can go beside it | it goes on; it goes on; takes a number off, or ends it all with `--list` | at the end of each run |
+| a test of a merge | `waiting` | going on now | waits for the end of the shift | it finishes, and no run follows; ends; says that it is no run | none |
+| a new try of what failed | as they are | going on now, and the job is broken | waits for the end of the shift | the same | a message once the job works |
+| a reading of the usage | as they are | going on now | waits for the end of the shift | the same | none |
+| a push of finished work | as they are | going on now, as a run | waits for the end of the shift | it finishes, and no run follows; ends as soon as the push does; ends, and it waits on a person | message |
+| an update of cook | as they are | going on now, and work waits for it | waits for the update | no run follows; ends the shift; no effect on it | none |
+| a rehearsal | as they are | going on now | waits for its end | it finishes; ends; no effect on it | none |

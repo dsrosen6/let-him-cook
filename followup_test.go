@@ -281,7 +281,7 @@ func TestPickTakesNewCommentsFirst(t *testing.T) {
 		pull("Newer", own, nil),
 	)
 	want := `Next in owner/repo is pull request 106: Older, because it has new comments
-Nothing was started. To start it now, run: cook run 106
+Nothing was started. The job is paused, so run cook resume. To start it now, run: cook run 106
 
 Passed over:
   12: Export the list
@@ -289,7 +289,7 @@ Passed over:
   105: Assigned
      It is assigned to colleague, so unassign it to have its new comments answered.
   107: Newer
-     It comes after pull request 106, so wait, or start it now with: cook run 107
+     It comes after pull request 106. The job is paused, so run cook resume. To start it now, run: cook run 107
 `
 	if out := r.must("run"); out != want {
 		t.Errorf("cook run printed:\n%s\nwant:\n%s", out, want)

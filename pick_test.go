@@ -135,7 +135,7 @@ func TestRunWithoutANumberShowsWhatIsNext(t *testing.T) {
 	out := r.must("run")
 	const outsider = ", who has no write access, so "
 	want := `Next in owner/repo is issue 14: Accepted again
-Nothing was started. To start it now, run: cook run 14
+Nothing was started. The job is paused, so run cook resume. To start it now, run: cook run 14
 
 Passed over:
   5: Marked by a stranger
@@ -157,7 +157,7 @@ Passed over:
   13: Split
      It is split into sub-issues (2), so mark those ready instead, or build it as a whole with: cook run 13
   15: Edited by a colleague
-     It comes after issue 14, so wait, or start it now with: cook run 15
+     It comes after issue 14. The job is paused, so run cook resume. To start it now, run: cook run 15
 `
 	if out != want {
 		t.Errorf("cook run printed:\n%s\nwant:\n%s", out, want)

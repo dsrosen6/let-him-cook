@@ -93,8 +93,10 @@ type Choice struct {
 	// untested are the pull requests that may be work too, once the checks ran on them
 	// merged with the base branch.
 	untested []untestedMerge
-	// mislabelled are the pull requests whose waiting label isn't right any more.
+	// mislabelled are the pull requests whose waiting label isn't right any more, and
+	// unlabelled are those of them that wait for a person without it.
 	mislabelled []int
+	unlabelled  []Labelled
 }
 
 // takes says whether the runner takes a number by itself, now or later.
@@ -102,10 +104,32 @@ func (c Choice) takes(number int) bool {
 	return number == c.Next.Number || slices.ContainsFunc(c.Skipped, func(s Skipped) bool { return s.Number == number && s.Later })
 }
 
+// Reason is why work isn't picked. Each has a row in docs/states.md and in the table of
+// the tests.
+type Reason string
+
+const (
+	HasRun       Reason = "a run has it"
+	MarkedBy     Reason = "marked ready by an outsider"
+	Edited       Reason = "edited by an outsider"
+	HasPull      Reason = "has a pull request"
+	IsBlocked    Reason = "blocked"
+	IsSplit      Reason = "split"
+	Assigned     Reason = "assigned"
+	TooManyPulls Reason = "too many pull requests"
+	ComesAfter   Reason = "comes after other work"
+	Untested     Reason = "merge untested"
+	NotCalm      Reason = "something was just merged"
+)
+
 // Skipped is work that isn't picked.
 type Skipped struct {
 	Work
-	Why string // a sentence that ends with the smallest fix
+	Reason Reason
+	Why    string // a sentence with the smallest fix, but for what follows from Wish
+	// Wish is there when the runner takes the work by itself once its turn comes, and says
+	// what cook run does before that, such as "start it".
+	Wish string
 	// Edit is there when somebody without write access changed the issue after it was
 	// marked ready.
 	Edit *Edit
@@ -113,13 +137,16 @@ type Skipped struct {
 	Later bool
 }
 
-// Write says what would be picked next, and why nothing else is.
-func (c Choice) Write(out io.Writer, repo string) {
-	next := c.Next
+// Write says what would be picked next, and why nothing else is, as cook status does.
+func (c Choice) Write(out io.Writer, o Overview) {
+	next, repo := c.Next, o.repoName
 	switch {
 	case next.Number > 0:
-		fmt.Fprintf(out, "Next in %s is %s: %s\nNothing was started. To start it now, run: cook run %d\n",
-			repo, next, job.Printable(next.titled()), next.Number)
+		now := o.holdFor(next.Number)
+		if now == "" {
+			now = startNow(next.Number)
+		}
+		fmt.Fprintf(out, "Next in %s is %s: %s\nNothing was started. %s\n", repo, next, job.Printable(next.titled()), job.Printable(now))
 	case len(c.Skipped) > 0:
 		fmt.Fprintf(out, "Nothing in %s would be picked now.\n", repo)
 	default:
@@ -129,7 +156,7 @@ func (c Choice) Write(out io.Writer, repo string) {
 		fmt.Fprintln(out, "\nPassed over:")
 	}
 	for _, skipped := range c.Skipped {
-		fmt.Fprintf(out, "  %d: %s\n     %s\n", skipped.Number, job.Printable(skipped.Title), job.Printable(skipped.Why))
+		fmt.Fprintf(out, "  %d: %s\n     %s\n", skipped.Number, job.Printable(skipped.Title), job.Printable(o.why(skipped)))
 	}
 }
 
@@ -173,12 +200,12 @@ func (r Runner) Pick(ctx context.Context) (Choice, error) {
 	if c.pulls, err = r.Tracker.OwnPulls(ctx); err != nil {
 		return Choice{}, fmt.Errorf("reading the open pull requests: %w", err)
 	}
-	untested, mislabelled, err := r.followUps(ctx, &c, access, repo)
+	found, err := r.followUps(ctx, &c, access, repo)
 	if err != nil {
 		return Choice{}, err
 	}
 	choice := c.choose(r.Repo)
-	choice.untested, choice.mislabelled = untested, mislabelled
+	choice.untested, choice.mislabelled, choice.unlabelled = found.untested, found.mislabelled, found.unlabelled
 	return choice, nil
 }
 
@@ -201,8 +228,8 @@ func (c candidates) choose(repo string) Choice {
 	order := slices.Clone(c.followUps)
 	for _, issue := range c.issues {
 		work := Work{Kind: Build, Number: issue.Number, Title: issue.Title}
-		if why, edit := c.objection(issue, repo); why != "" {
-			choice.Skipped = append(choice.Skipped, Skipped{Work: work, Why: why, Edit: edit, Later: c.building[issue.Number]})
+		if reason, why, edit := c.objection(issue, repo); why != "" {
+			choice.Skipped = append(choice.Skipped, Skipped{Work: work, Reason: reason, Why: why, Edit: edit, Later: c.building[issue.Number]})
 			continue
 		}
 		order = append(order, work)
@@ -211,18 +238,18 @@ func (c candidates) choose(repo string) Choice {
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Number, b.Number))
 	})
 	for _, work := range order {
-		why := ""
+		skipped := Skipped{Work: work, Later: true}
 		switch {
 		case work.Kind == Build && c.mostPulls > 0 && len(c.pulls) >= c.mostPulls:
-			why = fmt.Sprintf("The number of open pull requests that the runner opened is %d, and max_open_pull_requests is %d, so merge or close one.",
+			skipped.Reason, skipped.Why = TooManyPulls, fmt.Sprintf("The number of open pull requests that the runner opened is %d, and max_open_pull_requests is %d, so merge or close one.",
 				len(c.pulls), c.mostPulls)
 		case choice.Next.Number == 0:
 			choice.Next = work
 			continue
 		default:
-			why = fmt.Sprintf("It comes after %s, so wait, or start it now with: cook run %d", choice.Next, work.Number)
+			skipped.Reason, skipped.Why, skipped.Wish = ComesAfter, fmt.Sprintf("It comes after %s", choice.Next), "start it"
 		}
-		choice.Skipped = append(choice.Skipped, Skipped{Work: work, Why: why, Later: true})
+		choice.Skipped = append(choice.Skipped, skipped)
 	}
 	slices.SortFunc(choice.Skipped, func(a, b Skipped) int { return cmp.Compare(a.Number, b.Number) })
 	return choice
@@ -230,12 +257,12 @@ func (c candidates) choose(repo string) Choice {
 
 // objection says why an issue can't be picked whatever the others are, or nothing. The
 // edit is there when it is the reason.
-func (c candidates) objection(issue Marked, repo string) (why string, edit *Edit) {
+func (c candidates) objection(issue Marked, repo string) (reason Reason, why string, edit *Edit) {
 	if c.building[issue.Number] {
-		return fmt.Sprintf("A run has it already, so follow that with: cook status %d", issue.Number), nil
+		return HasRun, fmt.Sprintf("A run has it already, so follow that with: cook status %d", issue.Number), nil
 	}
 	if !c.trusts(issue.ReadyBy) {
-		return fmt.Sprintf("The label %s was last added by %s, so take it off and add it again.", c.ready, outsider(issue.ReadyBy)), nil
+		return MarkedBy, fmt.Sprintf("The label %s was last added by %s, so take it off and add it again.", c.ready, outsider(issue.ReadyBy)), nil
 	}
 	for _, e := range issue.laterEdits() {
 		if !c.trusts(e.By) && (edit == nil || e.At.After(edit.At)) {
@@ -243,7 +270,7 @@ func (c candidates) objection(issue Marked, repo string) (why string, edit *Edit
 		}
 	}
 	if edit != nil {
-		return fmt.Sprintf("Its title or text was edited after it was marked ready, by %s, so read it, then take the label %s off and add it again.",
+		return Edited, fmt.Sprintf("Its title or text was edited after it was marked ready, by %s, so read it, then take the label %s off and add it again.",
 			outsider(edit.By), c.ready), edit
 	}
 	pull := issue.PullRequest
@@ -252,18 +279,18 @@ func (c candidates) objection(issue Marked, repo string) (why string, edit *Edit
 	}
 	switch {
 	case pull != "":
-		return "It already has an open pull request, so merge or close that first: " + pull, nil
+		return HasPull, "It already has an open pull request, so merge or close that first: " + pull, nil
 	case len(issue.BlockedBy) == 1:
-		return fmt.Sprintf("It is blocked by %s, which is still open, so finish and close that one first.", issue.blockers(repo)), nil
+		return IsBlocked, fmt.Sprintf("It is blocked by %s, which is still open, so finish and close that one first.", issue.blockers(repo)), nil
 	case len(issue.BlockedBy) > 1:
-		return fmt.Sprintf("It is blocked by %s, which are still open, so finish and close those first.", issue.blockers(repo)), nil
+		return IsBlocked, fmt.Sprintf("It is blocked by %s, which are still open, so finish and close those first.", issue.blockers(repo)), nil
 	case issue.SubIssues > 0:
-		return fmt.Sprintf("It is split into sub-issues (%d), so mark those ready instead, or build it as a whole with: cook run %d",
+		return IsSplit, fmt.Sprintf("It is split into sub-issues (%d), so mark those ready instead, or build it as a whole with: cook run %d",
 			issue.SubIssues, issue.Number), nil
 	case len(issue.Assignees) > 0:
-		return fmt.Sprintf("It is assigned to %s, so unassign it to have it built.", strings.Join(issue.Assignees, ", ")), nil
+		return Assigned, fmt.Sprintf("It is assigned to %s, so unassign it to have it built.", strings.Join(issue.Assignees, ", ")), nil
 	}
-	return "", nil
+	return "", "", nil
 }
 
 func (c candidates) trusts(a Account) bool { return a.Person && c.writers[a.Name] }

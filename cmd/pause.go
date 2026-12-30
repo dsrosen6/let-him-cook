@@ -3,6 +3,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/dsrosen6/let-him-cook/run"
 	"github.com/spf13/cobra"
@@ -45,6 +46,13 @@ Runs started by hand go on in both cases, and cook run still starts new ones.`,
 					fmt.Fprintf(out, "The scheduled run of %d has ended.\n", r.Number)
 					writeState(out, r, outside.Clock.Now())
 				}
+			}
+			first, lists, err := run.GoingLists(cmd.Context(), home, repo)
+			if err != nil {
+				return err
+			}
+			for i, list := range lists {
+				fmt.Fprintf(out, "%s was started by hand and goes on too. To end all of it, run: cook stop --list %d\n", strings.ToUpper(list[:1])+list[1:], first[i])
 			}
 			if !scheduled && !paused.Other {
 				fmt.Fprintln(out, "No scheduled run is going.")

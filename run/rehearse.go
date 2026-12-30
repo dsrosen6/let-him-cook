@@ -630,7 +630,7 @@ func (r Runner) rehearsePick(ctx context.Context, t *trying, theJob job.Job) {
 		}
 	}
 	if picked {
-		choice.Write(r.Out, r.Repo)
+		choice.Write(r.Out, r.Overview(ctx))
 	}
 	const trial = "\nWrite access to pull requests shows only in the trial run, which opens a real one, such as: cook run 12"
 	if failed := t.Failed(); failed > 0 {

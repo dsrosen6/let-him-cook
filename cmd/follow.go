@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,11 +14,12 @@ import (
 
 	"github.com/dsrosen6/let-him-cook/job"
 	"github.com/dsrosen6/let-him-cook/run"
+	"github.com/dsrosen6/let-him-cook/schedule"
 	"github.com/spf13/cobra"
 )
 
 // writeRuns shows the runs of one issue or pull request, and its place in a list.
-func writeRuns(out io.Writer, home, repo string, number int, now time.Time) error {
+func writeRuns(ctx context.Context, out io.Writer, home, repo string, number int, now time.Time) error {
 	runs, err := run.Runs(home, repo, number)
 	if err != nil {
 		return fmt.Errorf("reading the records of %s: %w", repo, err)
@@ -28,17 +30,40 @@ func writeRuns(out io.Writer, home, repo string, number int, now time.Time) erro
 	}
 	// Why it got no run in a list is old news once there was a later run.
 	listed = listed && (place.Waits || place.Why != "" && (len(runs) == 0 || !runs[len(runs)-1].Started.After(place.Started)))
+	testing, err := run.Testing(home, repo, number)
+	if err != nil {
+		return err
+	}
+	opener, err := run.OpenedBy(home, repo, number)
+	if err != nil {
+		return err
+	}
 	switch {
 	case len(runs) > 0:
 		fmt.Fprintf(out, "%d of %s: %s\n", number, repo, job.Printable(runs[len(runs)-1].Title))
 	case listed:
 		fmt.Fprintf(out, "%d of %s has no run yet.\n", number, repo)
+	case testing != "":
+		fmt.Fprintf(out, "There is no run of %d in %s.\n", number, repo)
+	case opener != 0:
+		fmt.Fprintf(out, "There is no run of %d in %s since the one of issue %d opened it. See that with: cook status %[3]d\nWhat happens to it next is in: cook status\n",
+			number, repo, opener)
 	default:
 		fmt.Fprintf(out, "There is no run of %d in %s. Start one with: cook run %d\n", number, repo, number)
 	}
 	for _, r := range runs {
 		fmt.Fprintf(out, "\n%s\n", heading(r))
 		writeState(out, r, now)
+	}
+	if len(runs) > 0 && runs[len(runs)-1].IsLeft() {
+		if s, err := schedule.Look(ctx, home, repo); err != nil {
+			return err
+		} else if s.Starts > 0 && !s.On {
+			fmt.Fprintln(out, "\nThe job is paused, so nothing takes it by itself before cook resume.")
+		}
+	}
+	if testing != "" {
+		fmt.Fprintf(out, "\nThe shift is %s now. To end that, run: cook pause --now\n", testing)
 	}
 	if listed {
 		writePlace(out, number, place)
@@ -97,8 +122,8 @@ func writeState(out io.Writer, r run.Record, now time.Time) {
 	say(state + ".")
 	say(r.Link)
 	say(r.Said)
-	if r.Next != "" {
-		say("What to do: " + r.Next)
+	if todo := r.ToDo(); todo != "" {
+		say("What to do: " + todo)
 	}
 }
 
@@ -225,6 +250,7 @@ its current run as above, and nothing more of it is started.`,
 				return err
 			}
 			if !found {
+				defer run.SayIfSlow(out)()
 				r, err := runner(outside, repo, out)
 				if err == nil {
 					if ended, found, err = r.Drop(cmd.Context(), number); found && err == nil {
@@ -237,7 +263,11 @@ its current run as above, and nothing more of it is started.`,
 					// A killed run can have left its label.
 					err = r.CorrectLabels(cmd.Context())
 				}
-				return errors.Join(fmt.Errorf("no run of %d is going; see how the last one ended with: cook status %d", number, number), err)
+				noRun := fmt.Errorf("no run of %d is going; see how the last one ended with: cook status %d", number, number)
+				if testing, testErr := run.Testing(home, repo, number); testErr != nil || testing != "" {
+					noRun = errors.Join(fmt.Errorf("no run of %d is going, but the shift is %s; to end that, run: cook pause --now", number, testing), testErr)
+				}
+				return errors.Join(noRun, err)
 			}
 			writeState(out, ended, outside.Clock.Now())
 			return nil

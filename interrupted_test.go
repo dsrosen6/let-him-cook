@@ -193,7 +193,7 @@ func TestARefusedPushIsTriedAgainWithoutASession(t *testing.T) {
 	r.wantReady()
 	contains(t, r.report().body, "GitHub refuses the push of finished work", "The work for #12 is kept", "`cook stop 12`")
 	contains(t, r.must("status", "12"), "not all of that is on GitHub yet", "cook stop 12", "cook run 12")
-	contains(t, r.must("run"), "The finished work of 12 waits to be pushed.")
+	contains(t, r.must("run"), "The finished work of 12 waits to be pushed, and nothing new starts until it is. The next start tries that first.")
 	contains(t, r.unfinished(), "finished and waiting to be pushed")
 	r.wantSessions(0, 1)
 
