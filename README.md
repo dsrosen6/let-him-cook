@@ -106,7 +106,8 @@ A start time sets off a shift, which takes one run after another:
 - There is never more than one shift of a job. An entry that starts during one puts its own `stop`, `max_5h` and `max_week` in force from the next run on. Of two in the same minute, the later one in the file wins. A run started by hand can go beside a shift.
 - With nothing to do, it ends without a Claude session. A start that was missed, such as while the server was off, isn't made up for.
 - Once the text of an issue is copied, a scheduled run checks again that it can be picked. So an edit by an outsider in the last moment is noticed too. The same goes for a pull request and its comments.
-- When a run ends and its work is still the next, such as when GitHub can't be told how it ended, the shift ends. It also ends as soon as the job is broken, as below. The next start tries again. A pull request that was handed over again during its run is new work, so the shift goes on with that. A conflict that still has to wait doesn't keep a shift going, and the next start looks again.
+- When a run ends and its work is still the next, such as when GitHub can't be told how it ended, the shift ends. It also ends as soon as the job is broken, as below. The next start tries again. A pull request that was handed over again during its run is new work, so the shift goes on with that. A conflict or a test of a merge that still has to wait doesn't keep a shift going, and a later start looks again.
+- `cook status` shows why the last start ended, with the work that it left and what that waits for. It says "Nothing is left to do." only if there was none, beside what waits on a person.
 
 `max_5h` and `max_week` say at which percentage of the 5-hour window and of the week no new scheduled run starts, so that enough is left for your own work. The figures are for the whole Claude account, whatever else uses it.
 

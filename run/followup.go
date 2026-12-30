@@ -187,8 +187,11 @@ type assessment struct {
 	why, wish string
 	itself    string // that of Skipped
 	turn      turn
-	// untested is there when the checks have to run on the merge now.
+	// untested is there when the checks have to run on the merge, now or at calmAt.
 	untested *untestedMerge
+	// calmAt is there when a conflict or that test has to wait, because something was just
+	// merged.
+	calmAt time.Time
 }
 
 // assess finds out whether the runner goes on with a pull request, or a person has to.
@@ -228,13 +231,13 @@ func (c *conflicts) assess(ctx context.Context, pull Pull, said said, h handover
 	}
 	work.reason = strings.Join(reasons, ", and ")
 
-	calm := true
 	if !comments && (repairs || untested) {
-		if calm, err = c.isCalm(ctx); err != nil {
+		if a.calmAt, err = c.calmAt(ctx); err != nil {
 			return assessment{}, fmt.Errorf("looking when something was last merged into %s: %w", base, err)
 		}
 	}
-	if untested && !comments && calm && !going && !assigned {
+	calm := a.calmAt.IsZero()
+	if untested && !comments && !going && !assigned {
 		a.untested = &untestedMerge{pull.Number, b}
 	}
 	const justMerged = ", where something was merged less than %.0f minutes ago"
@@ -291,8 +294,8 @@ func (c *conflicts) assess(ctx context.Context, pull Pull, said said, h handover
 // followUps finds the pull requests with comments that were handed over, a conflict or a
 // merge that fails the checks, which no follow-up was about yet, and adds them to the
 // candidates. So it does with those that can't be continued now, or that a person has to
-// hand over first. What it returns is the rest of a choice: the untested, the mislabelled
-// and the unlabelled.
+// hand over first. What it returns is the rest of a choice: the untested, those to be tested
+// later, the mislabelled and the unlabelled.
 func (r Runner) followUps(ctx context.Context, c *candidates, access reader, repo job.Repo) (found Choice, err error) {
 	conflicts := &conflicts{runner: r, repo: repo}
 	for _, o := range c.pulls {
@@ -330,8 +333,15 @@ func (r Runner) followUps(ctx context.Context, c *candidates, access reader, rep
 				found.unlabelled = append(found.unlabelled, Labelled{pull.Number, pull.Title, pull.Address, true})
 			}
 		}
-		if a.untested != nil {
+		if !a.calmAt.IsZero() {
+			found.calmAt = a.calmAt
+		}
+		switch {
+		case a.untested == nil:
+		case a.calmAt.IsZero():
 			found.untested = append(found.untested, *a.untested)
+		default:
+			found.testLater = append(found.testLater, *a.untested)
 		}
 		switch {
 		case a.work.Number == 0:
@@ -341,7 +351,7 @@ func (r Runner) followUps(ctx context.Context, c *candidates, access reader, rep
 			mergeable := a.reason == Untested && !h.on
 			later := going || len(pull.Assignees) == 0 && a.turn != persons && !mergeable
 			c.held = append(c.held, Skipped{Work: a.work, Reason: a.reason, Why: a.why, Wish: a.wish, Later: later,
-				Itself: a.itself, Mergeable: mergeable})
+				Itself: a.itself, Mergeable: mergeable, persons: a.turn == persons})
 		default:
 			c.followUps = append(c.followUps, a.work)
 		}

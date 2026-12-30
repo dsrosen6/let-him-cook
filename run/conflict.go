@@ -223,20 +223,24 @@ func (c *conflicts) look(ctx context.Context, pull Pull) (branches, error) {
 	return c.runner.compare(ctx, c.repo, pull.Number, c.tip, start)
 }
 
-// isCalm says whether nothing was merged into the base branch for a while. It goes by the
-// date of the newest commit there, which GitHub sets when it merges.
-func (c *conflicts) isCalm(ctx context.Context) (bool, error) {
+// calmAt returns when nothing will have been merged into the base branch for a while, or
+// zero if that is so now. It goes by the date of the newest commit there, which GitHub sets
+// when it merges.
+func (c *conflicts) calmAt(ctx context.Context) (time.Time, error) {
 	said, err := workspace.Git(ctx, c.runner.clone(), "show", "--no-patch", "--format=%ct", c.tip)
 	if err != nil {
-		return false, err
+		return time.Time{}, err
 	}
 	seconds, err := strconv.ParseInt(said, 10, 64)
 	if err != nil {
-		return false, err
+		return time.Time{}, err
 	}
 	// Somebody's clock can be wrong, and that must not hold a conflict back for long.
-	since := c.runner.Clock.Now().Sub(time.Unix(seconds, 0))
-	return since.Abs() >= calmFor, nil
+	merged := time.Unix(seconds, 0)
+	if c.runner.Clock.Now().Sub(merged).Abs() >= calmFor {
+		return time.Time{}, nil
+	}
+	return merged.Add(calmFor), nil
 }
 
 // decide settles what the run is about, now that both branches are compared: the comments

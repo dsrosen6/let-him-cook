@@ -95,7 +95,7 @@ func TestPersonsTurnWithoutARun(t *testing.T) {
 			r.at(hour, "crashes")
 			r.wantTurn(readyLabel)
 			change(r)
-			contains(t, r.at(hour+time.Minute, "crashes"), "Nothing is left to do.")
+			contains(t, r.at(hour+time.Minute, "crashes"), "Nothing else is left to do.")
 			r.wantTurn(waitsOnAPerson)
 			r.wantSessions(0, 0)
 			contains(t, r.status(hour+time.Minute), "Waits on a person:\n  100: Add users\n")

@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/dsrosen6/let-him-cook/job"
@@ -179,13 +180,14 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 		over  string // why this start is over, once it is
 		stays bool   // with this program, because the new one can't be started
 		hold  *Hold  // from one look at the note to the next
+		seen  Choice // the last one, without what a run settled since
 	)
 	defer func() { hold.Close() }()
 	for {
 		hold.Close()
 		var err error
 		if hold, err = r.awaitHold(ctx); ctx.Err() != nil {
-			r.endedOutside(jobName, start, over)
+			r.endedOutside(jobName, start, over, seen)
 			return nil
 		}
 		if err != nil {
@@ -237,7 +239,7 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 				unlock()
 				return fmt.Errorf("noting that the start time is taken up: %w", err)
 			}
-			start, last, over, fresh = now, Work{}, "", true
+			start, last, over, fresh, seen = now, Work{}, "", true, Choice{}
 			start.began = r.Clock.Now()
 			fmt.Fprintf(r.Out, "Start time %d (%s) is in force.\n", start.Entry, start.Limits.At)
 		}
@@ -252,9 +254,9 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 			fresh = false
 		}
 		var why error
-		last, over, why = r.next(ctx, jobName, start, last)
+		last, over, why = r.next(ctx, jobName, start, last, &seen)
 		if ctx.Err() != nil {
-			r.endedOutside(jobName, start, "")
+			r.endedOutside(jobName, start, "", seen)
 			return nil
 		}
 		if why != nil {
@@ -277,10 +279,11 @@ func (r Runner) Shift(ctx context.Context, jobName string) error {
 }
 
 // endedOutside says so. A start that was over by then has its reason already.
-func (r Runner) endedOutside(jobName string, start note, over string) {
+func (r Runner) endedOutside(jobName string, start note, over string, seen Choice) {
 	fmt.Fprintln(r.Out, "The shift was ended from outside.")
 	if !start.began.IsZero() && over == "" {
-		r.noteEnd(jobName, start, "It was ended from outside, such as by cook pause --now or a shutdown.", false)
+		why := "It was ended from outside, such as by cook pause --now or a shutdown."
+		r.noteEnd(jobName, start, r.endWith(why, seen), false)
 	}
 }
 
@@ -306,18 +309,107 @@ const (
 	stopPassed  = "The stop time has passed."
 	isPaused    = "The job is paused, so no scheduled run starts."
 	nothingLeft = "Nothing is left to do."
+	noneElse    = "Nothing else is left to do."
 )
+
+// leaves is what left says. Without the approved copy it is empty, because why the shift
+// ends matters more.
+func (r Runner) leaves(c Choice) string {
+	repo, _, err := r.approved()
+	if err != nil {
+		return ""
+	}
+	return c.left(repo)
+}
+
+// endWith adds to why a shift ends what it leaves, and says that too.
+func (r Runner) endWith(why string, c Choice) string {
+	left := r.leaves(c)
+	if left == "" {
+		return why
+	}
+	fmt.Fprintln(r.Out, left)
+	return why + " " + left
+}
+
+// left names the work that a shift leaves when it ends with this choice, and what that
+// waits for. It is empty when nothing is left but what waits on a person, such as a pull
+// request to merge. It stays true once the job is paused or that time has come, because cook
+// status shows it until the next start.
+func (c Choice) left(repo job.Repo) string {
+	const later = "for a later start"
+	var order []string
+	names := map[string][]string{}
+	leave := func(name, how string) {
+		if names[how] == nil {
+			order = append(order, how)
+		}
+		names[how] = append(names[how], name)
+	}
+	test := func(m untestedMerge) string {
+		return fmt.Sprintf("the test of pull request %d merged with %s", m.number, repo.Base)
+	}
+	// Rounded up, because a start in the minute before the end of it still comes too early.
+	calm := fmt.Sprintf("for a start at %s or later, because something had just been merged into %s",
+		c.calmAt.Add(time.Minute-time.Nanosecond).Truncate(time.Minute).Local().Format(clockTime), repo.Base)
+	if c.Next.Number != 0 {
+		leave(c.Next.String(), later)
+	}
+	for _, s := range c.Skipped {
+		if s.persons {
+			continue
+		}
+		how := "to a person" // who finds the reason in cook status
+		switch s.Reason {
+		case Untested:
+			continue // it is among those below
+		case ComesAfter:
+			how = later
+		case NotCalm:
+			how = calm
+		case HasRun:
+			how = "to a run that was going already"
+		case TooManyPulls:
+			how = "until fewer pull requests are open than max_open_pull_requests allows"
+		case IsBlocked:
+			how = "because of an open issue in the way"
+		case HasPull:
+			how = "because of an open pull request"
+		case Assigned:
+			how = "because of an assignee"
+		case IsSplit:
+			how = "because of sub-issues"
+		case MarkedBy:
+			how = "until a person with write access adds the label " + repo.Labels.Ready
+		case Edited:
+			how = "until a person accepts the edit of an outsider"
+		}
+		leave(s.String(), how)
+	}
+	for _, m := range c.untested {
+		leave(test(m), later)
+	}
+	for _, m := range c.testLater {
+		leave(test(m), calm)
+	}
+	var said []string
+	for _, how := range order {
+		was := "was"
+		if len(names[how]) > 1 {
+			was = "were"
+		}
+		said = append(said, fmt.Sprintf("%s %s left %s.", upper(inWords(names[how])), was, how))
+	}
+	return strings.Join(said, " ")
+}
 
 // next makes one run and returns what it took, or tests one pull request with the base
 // branch. Over says why the shift is over, if it is,
 // and the error the same if that isn't how a shift should end. The last work is what the
-// run before had.
-func (r Runner) next(ctx context.Context, jobName string, start note, last Work) (took Work, over string, why error) {
+// run before had. Seen is set to what there was to choose from, without what the run settled.
+func (r Runner) next(ctx context.Context, jobName string, start note, last Work, seen *Choice) (took Work, over string, why error) {
 	if r.stopTimePassed(start) {
-		if last.Number == 0 { // nothing was started for this start
-			r.lookIfHeld(ctx, jobName)
-		}
-		return last, stopPassed, nil
+		return last, r.endWith(stopPassed, r.lookIfHeld(ctx, jobName, last.Number != 0)), nil
 	}
 	if _, err := r.approvedJob(jobName); err != nil {
 		return last, "", err
@@ -343,6 +435,7 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 		fmt.Fprintln(r.Out, err) // those issues aren't picked, so the others go on
 	}
 	r.correctTurns(ctx, choice.mislabelled...)
+	*seen = choice
 	work := choice.Next
 	if (work.Number == 0 || work.Kind == Build) && len(choice.untested) > 0 {
 		// One at a time, because each can take long. Then all is looked at again.
@@ -352,6 +445,7 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 		if held, err := r.heldBack(ctx, jobName, start); held != "" || err != nil {
 			if err == nil {
 				r.held(ctx, work)
+				held = r.endWith(held, choice)
 			}
 			return last, held, err
 		}
@@ -364,17 +458,23 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 		if work.Number != 0 {
 			r.held(ctx, work)
 		}
-		return last, stopPassed, nil
+		return last, r.endWith(stopPassed, choice), nil
 	}
 	switch {
 	case work.Number == 0:
 		r.notHeld()
-		fmt.Fprintln(r.Out, nothingLeft)
+		over := nothingLeft
+		if repo, _, err := r.approved(); err != nil {
+			return last, "", err
+		} else if left := choice.left(repo); left != "" {
+			over = left + " " + noneElse
+		}
+		fmt.Fprintln(r.Out, over)
 		r.worked(ctx, jobName)
-		return last, nothingLeft, nil
+		return last, over, nil
 	case work.same(last):
 		// Its run changed nothing, so another one now would most likely end the same way.
-		return last, "", fmt.Errorf("%s is still to be done after its run, so the shift ends and the next start tries again", work)
+		return last, "", fmt.Errorf("%s is still to be done after its run, so the shift ends. %s", work, r.leaves(choice))
 	}
 	if work.Kind == Build {
 		err = r.Build(ctx, work.Number)
@@ -384,6 +484,9 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 	if errors.Is(err, errClaimed) {
 		return last, "", nil // by a run by hand, since it was picked
 	}
+	if r.isSettled(work) {
+		seen.Next = Work{}
+	}
 	if ctx.Err() != nil {
 		return work, "", err
 	}
@@ -391,7 +494,12 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 		over := fmt.Sprintf("The run of %s ended: %v", work, err)
 		fmt.Fprintln(r.Out, over)
 		r.worked(ctx, jobName)
-		return work, over, nil
+		now, err := r.Pick(ctx) // because the run can have taken hours
+		if err != nil {
+			fmt.Fprintf(r.Out, "What else is left to do isn't known: %v\n", err)
+			now = *seen
+		}
+		return work, r.endWith(over, now), nil
 	}
 	if brokenBy(err).Cause != "" {
 		return work, "", fmt.Errorf("the run of %s ended: %w", work, err)
@@ -403,6 +511,12 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 		r.worked(ctx, jobName)
 	}
 	return work, "", nil
+}
+
+// isSettled says whether the last run of some work left nothing of it to take again.
+func (r Runner) isSettled(work Work) bool {
+	records, err := runsOf(r.Home, r.Repo, func(number int) bool { return number == work.Number })
+	return err == nil && len(records) > 0 && records[len(records)-1].settledIt()
 }
 
 // stopTimePassed says so if it has.

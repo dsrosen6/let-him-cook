@@ -224,22 +224,26 @@ func (r Runner) held(ctx context.Context, next Work) {
 	r.sendMessages(ctx)
 }
 
-// lookIfHeld is for a start whose stop time passed before it looked for work.
-func (r Runner) lookIfHeld(ctx context.Context, jobName string) {
+// lookIfHeld returns what a start leaves whose stop time passed before it looked for work
+// again. That holds work back only if nothing was started for this start.
+func (r Runner) lookIfHeld(ctx context.Context, jobName string, started bool) Choice {
 	if _, err := r.approvedJob(jobName); err != nil {
-		return
+		return Choice{}
 	}
 	if paused, err := r.paused(ctx, jobName); err != nil || paused {
-		return
+		return Choice{}
 	}
-	switch choice, err := r.Pick(ctx); {
+	choice, err := r.Pick(ctx)
+	switch {
 	case err != nil:
 		fmt.Fprintf(r.Out, "Whether that holds back any work isn't known: %v\n", err)
+	case started:
 	case choice.Next.Number == 0:
 		r.notHeld()
 	default:
 		r.held(ctx, choice.Next)
 	}
+	return choice
 }
 
 // tokenEnds adds to an overview that the Claude token ends soon.

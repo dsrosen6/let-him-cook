@@ -139,7 +139,7 @@ func TestConflictWaitsUntilNothingIsMerged(t *testing.T) {
 	contains(t, r.must("run"), notPicked, "  100: Add an export\n     It has a conflict with main, where something was merged less than 30 minutes ago, "+
 		"so wait, or have it resolved now with: cook run 100")
 	sessions := r.sessions()
-	contains(t, r.shift("merges"), "Nothing is left to do.")
+	contains(t, r.shift("merges"), "Pull request 100 was left for a start at 2026-12-27 14:01 or later, because something had just been merged into main. Nothing else is left to do.")
 	r.wantSessions(sessions, 0)
 	r.wantReadings(0) // as nothing can start
 

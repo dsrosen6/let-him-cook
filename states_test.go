@@ -47,6 +47,7 @@ type state struct {
 	ended   []string         // what that says
 	comment string           // what the last comment on the number says after all that
 	more    func(r runnable) // looks at more, after all that
+	fresh   bool             // nothing came since the last start, so why it ended has to fit the rest
 }
 
 const (
@@ -110,8 +111,9 @@ var states = map[string]state{
 		status: []string{"Nothing waits on a person.", "Passed over:", "  5: Marked\n     The label", "so take it off and add it again.", "  6: Edited\n     Its title or text was edited",
 			"  7: Blocked\n     It is blocked by #4", "  8: Split\n     It is split into sub-issues (2)", "  9: Assigned\n     It is assigned to colleague, so unassign it to have it built."},
 		paused: []string{"  7: Blocked\n     It is blocked by #4, which is still open, so finish and close that one first."},
-		start:  []string{"Nothing is left to do."},
-		after:  "4:  | 5: bug, Ready-for-agent | 6: bug, needs-maintainer | 7: bug, Ready-for-agent | 8: bug, Ready-for-agent | 9: bug, Ready-for-agent",
+		start: []string{"Issue 5 was left until a person with write access adds the label ready-for-agent. Issue 6 was left until a person accepts the edit of an outsider. " +
+			"Issue 7 was left because of an open issue in the way. Issue 8 was left because of sub-issues. Issue 9 was left because of an assignee. Nothing else is left to do."},
+		after: "4:  | 5: bug, Ready-for-agent | 6: bug, needs-maintainer | 7: bug, Ready-for-agent | 8: bug, Ready-for-agent | 9: bug, Ready-for-agent",
 	},
 	"ready, with too many pull requests": {
 		covers: []any{run.TooManyPulls, run.HasPull},
@@ -125,12 +127,27 @@ var states = map[string]state{
 		labels: both + " | 100: needs-maintainer", number: "12",
 		status: []string{"Waits on a person:\n  100: Add users\n     Read the pull request", "  12: Export the list\n     The number of open pull requests", "so merge or close one.",
 			"  13: Another\n     It already has an open pull request, so merge or close that first: "},
-		start: []string{"Nothing is left to do."}, after: both + " | 100: needs-maintainer",
+		start: []string{"Issue 12 was left until fewer pull requests are open than max_open_pull_requests allows. " +
+			"Issue 13 was left because of an open pull request. Nothing else is left to do."},
+		after: both + " | 100: needs-maintainer",
+	},
+	"ready, and the stop time came": {
+		bring: func(r runnable) {
+			r.setSchedule(entry("*:0/15", "12:30"))
+			r.hub.addIssue(13, "Another", "")
+			r.hub.whenPulls(func() { r.setClock(startOfTests.Add(30 * time.Minute)) })
+			r.at(0, "crashes")
+			r.hub.whenPulls(nil)
+		},
+		labels: both, number: "13", fresh: true,
+		status: []string{"is idle.", "The stop time has passed. Issue 12 and issue 13 were left for a later start.\n", "Issue 12 is next: Export the list\n" + takesIt},
+		paused: []string{"Issue 12 and issue 13 were left for a later start.\n", "Issue 12 is next: Export the list\n" + pausedNow},
+		claude: "builds", start: []string{"Opened ", "Opened ", "Nothing is left to do."}, after: "12: bug | 13: bug | 100: needs-maintainer | 101: needs-maintainer",
 	},
 	"handed over": {
 		covers: []any{run.EndHandedOver}, bring: func(r runnable) { r.at(0, "asks") },
-		labels: "12: bug, needs-maintainer", number: "12",
-		status:  []string{"Waits on a person:\n  12: Export the list\n     Answer in a new comment, then add the ready-for-agent label, or run: cook run 12", noneReady},
+		labels: "12: bug, needs-maintainer", number: "12", fresh: true,
+		status:  []string{"Nothing is left to do.\n", "Waits on a person:\n  12: Export the list\n     Answer in a new comment, then add the ready-for-agent label, or run: cook run 12", noneReady},
 		one:     []string{"It ended without a pull request, and the issue says why", "What to do: Answer in a new comment"},
 		start:   []string{"Nothing is left to do."},
 		after:   "12: bug, needs-maintainer",
@@ -203,11 +220,11 @@ var states = map[string]state{
 	},
 	"at a usage limit of Claude": {
 		covers: []any{run.EndLimit, run.AtLimit}, bring: func(r runnable) { r.at(0, "reaches the limit") },
-		labels: "12: bug, Ready-for-agent", number: "12",
-		status: []string{"is idle.", "Nothing waits on a person.", "Issue 12 is next: Export the list\n", "The usage limits above hold it back. To start it now, run: cook run 12"},
+		labels: "12: bug, Ready-for-agent", number: "12", fresh: true,
+		status: []string{"is idle.", "The run of issue 12 ended: ", "Issue 12 was left for a later start.\n", "Nothing waits on a person.", "Issue 12 is next: Export the list\n", "The usage limits above hold it back. To start it now, run: cook run 12"},
 		one:    []string{"The schedule takes it again once the limit has reset."},
 		paused: []string{pausedNow + " To start it now, run: cook run 12"},
-		start:  []string{"so no run starts. It resets at"}, after: "12: bug, Ready-for-agent",
+		start:  []string{"so no run starts. It resets at", "Issue 12 was left for a later start."}, after: "12: bug, Ready-for-agent",
 	},
 	"at a usage limit of Claude, by hand": {
 		bring: func(r runnable) {
@@ -238,8 +255,8 @@ var states = map[string]state{
 	// A pull request of cook's.
 	"opened": {
 		covers: []any{run.EndOpened}, bring: func(r runnable) { r.at(0, "builds") },
-		labels: "12: bug | 100: needs-maintainer", number: "100",
-		status: []string{"is idle.", "Waits on a person:\n  100: Add an export\n     Read the pull request, then merge or close it."},
+		labels: "12: bug | 100: needs-maintainer", number: "100", fresh: true,
+		status: []string{"is idle.", "Nothing is left to do.\n", "Waits on a person:\n  100: Add an export\n     Read the pull request, then merge or close it."},
 		one:    []string{"There is no run of 100 in owner/repo since the one of issue 12 opened it. See that with: cook status 12"},
 		start:  []string{"Nothing is left to do."}, after: "12: bug | 100: needs-maintainer",
 	},
@@ -283,9 +300,10 @@ var states = map[string]state{
 			r.assign()
 			r.at(time.Minute, "crashes")
 		},
-		labels: "12: bug | 100: ready-for-agent", number: "100",
-		status: []string{"Nothing waits on a person.", "Passed over:\n  100: Add an export\n     It is assigned to maintainer, so unassign it to have its new comments answered."},
-		start:  []string{"Nothing is left to do."}, after: "12: bug | 100: ready-for-agent",
+		labels: "12: bug | 100: ready-for-agent", number: "100", fresh: true,
+		status: []string{"Pull request 100 was left because of an assignee. Nothing else is left to do.\n",
+			"Nothing waits on a person.", "Passed over:\n  100: Add an export\n     It is assigned to maintainer, so unassign it to have its new comments answered."},
+		start: []string{"Pull request 100 was left because of an assignee. Nothing else is left to do."}, after: "12: bug | 100: ready-for-agent",
 	},
 	"with a comment, and marked ready by an outsider": {
 		covers: []any{run.MarkedBy},
@@ -345,12 +363,25 @@ var states = map[string]state{
 		claude: "builds", start: []string{"The checks pass on pull request 100 merged with main.", "Opened "}, after: "12:  | 13: bug | 100: needs-maintainer | 101: needs-maintainer",
 	},
 	"its merge isn't tested, and something was just merged": {
-		bring:  func(r runnable) { r.behind(startOfTests.Add(hour)) },
-		labels: "12:  | 100: needs-maintainer", number: "100",
-		status: []string{"Waits on a person:\n  100: Add users\n     The checks still have to run on it merged with main, where something was merged less than 30 minutes ago. " +
+		bring: func(r runnable) {
+			r.behind(startOfTests.Add(hour))
+			r.at(hour, "crashes")
+		},
+		labels: "12:  | 100: needs-maintainer", number: "100", fresh: true,
+		status: []string{"The test of pull request 100 merged with main was left for a start at 2026-12-27 13:30 or later, because something had just been merged into main. Nothing else is left to do.\n", "Waits on a person:\n  100: Add users\n     The checks still have to run on it merged with main, where something was merged less than 30 minutes ago. " +
 			"A start does that by itself once those have passed. To have that done now, run: cook run 100. You can also merge it without that.\n"},
 		paused: []string{"Waits on a person:", "less than 30 minutes ago. " + pausedNow},
-		start:  []string{"The checks pass on pull request 100 merged with main."}, after: "12:  | 100: needs-maintainer",
+		start:  []string{"The checks pass on pull request 100 merged with main.", "Nothing is left to do."}, after: "12:  | 100: needs-maintainer",
+	},
+	"its merge isn't tested, something was just merged, and a comment that nobody handed over": {
+		bring: func(r runnable) {
+			r.behind(startOfTests.Add(hour))
+			r.hub.commentOnPull(comments("Why?")...)
+			r.at(hour, "crashes")
+		},
+		labels: "12:  | 100: needs-maintainer", number: "100", fresh: true,
+		status: []string{"The test of pull request 100 merged with main was left for a start at 2026-12-27 13:30 or later, because something had just been merged into main. Nothing else is left to do.\n", "Waits on a person:\n  100: Add users\n     It has new comments."},
+		start:  []string{"The checks pass on pull request 100 merged with main.", "Nothing is left to do."}, after: "12:  | 100: needs-maintainer",
 	},
 	"with a conflict, and something was just merged": {
 		covers: []any{run.NotCalm},
@@ -360,8 +391,8 @@ var states = map[string]state{
 			r.merged(startOfTests.Add(hour), map[string]string{theirs: "theirs\n"})
 			r.at(hour, "crashes")
 		},
-		labels: "12:  | 100: ready-for-agent", number: "100",
-		status: []string{"Nothing waits on a person.", "  100: Add an export\n     It has a conflict with main, where something was merged less than 30 minutes ago, so wait, or have it resolved now with: cook run 100"},
+		labels: "12:  | 100: ready-for-agent", number: "100", fresh: true,
+		status: []string{"Pull request 100 was left for a start at 2026-12-27 13:30 or later, because something had just been merged into main. Nothing else is left to do.\n", "Nothing waits on a person.", "  100: Add an export\n     It has a conflict with main, where something was merged less than 30 minutes ago, so wait, or have it resolved now with: cook run 100"},
 		paused: []string{"Nothing waits on a person.", "less than 30 minutes ago. " + pausedNow + " To have it resolved now, run: cook run 100"},
 		claude: "asks", start: []string{"Continuing pull request 100"}, after: "12:  | 100: needs-maintainer",
 	},
@@ -377,8 +408,8 @@ var states = map[string]state{
 	},
 	"its merge fails the checks": {
 		covers: []any{run.Conflict}, bring: func(r runnable) { r.failsAndIsHeld() },
-		labels: "12: bug, Ready-for-agent | 100: ready-for-agent", number: "100",
-		status: []string{"Nothing waits on a person.", "Pull request 100 is next: Add users, " + checkFails + "\nThe usage limits above hold it back."},
+		labels: "12: bug, Ready-for-agent | 100: ready-for-agent", number: "100", fresh: true,
+		status: []string{"so no run starts. It resets at", "Pull request 100 was left for a later start. Issue 12 was left because of an open pull request.\n", "Nothing waits on a person.", "Pull request 100 is next: Add users, " + checkFails + "\nThe usage limits above hold it back."},
 		paused: []string{"Nothing waits on a person.", "Pull request 100 is next: Add users, " + checkFails + "\n" + pausedNow},
 		start:  []string{"60% of the 5-hour window is used"}, after: "12: bug, Ready-for-agent | 100: ready-for-agent",
 	},
@@ -399,7 +430,7 @@ var states = map[string]state{
 		},
 		labels: "12: bug, Ready-for-agent | 100: ready-for-agent", late: []int{100}, number: "100",
 		status: []string{"Waits on a person:\n  100: Add users\n     It is assigned to maintainer, so unassign it to have its merge with the base branch repaired."},
-		start:  []string{"Nothing is left to do."}, after: "12: bug, Ready-for-agent | 100: needs-maintainer",
+		start:  []string{"Issue 12 was left because of an open pull request. Nothing else is left to do."}, after: "12: bug, Ready-for-agent | 100: needs-maintainer",
 	},
 	"its merge failed the checks, and a push fixed that": {
 		bring: func(r runnable) {
@@ -409,7 +440,7 @@ var states = map[string]state{
 		},
 		labels: "12: bug, Ready-for-agent | 100: ready-for-agent", late: []int{100}, number: "100",
 		status: []string{"Waits on a person:\n  100: Add users\n     Read the pull request, then merge or close it"},
-		start:  []string{"Nothing is left to do."}, after: "12: bug, Ready-for-agent | 100: needs-maintainer",
+		start:  []string{"Issue 12 was left because of an open pull request. Nothing else is left to do."}, after: "12: bug, Ready-for-agent | 100: needs-maintainer",
 	},
 
 	// The job, when nothing goes on.
@@ -472,6 +503,18 @@ var states = map[string]state{
 		pause:  []string{"The run of 12 was started by hand and goes on. To end it, run: cook stop 12", "No scheduled run is going."},
 		paused: []string{"is working and paused."},
 		end:    []string{"stop", "12"}, ended: []string{"It was stopped"}, after: "12: bug, needs-maintainer", comment: "this run was stopped by hand",
+	},
+	"a run by hand, and a start finds nothing else": {
+		goes: true, fresh: true,
+		bring: func(r runnable) {
+			r.inBackground(r.start("hangs", "12"))
+			r.at(hour, "crashes")
+		},
+		labels: "12: bug, Ready-for-agent, in-progress", number: "12",
+		status: []string{"is working.", "Issue 12 was left to a run that was going already. Nothing else is left to do.\n", "- the run by hand of issue 12, now at: "},
+		pause:  []string{"The run of 12 was started by hand and goes on. To end it, run: cook stop 12", "No scheduled run is going."},
+		paused: []string{"is working and paused."},
+		end:    []string{"stop", "12"}, ended: []string{"It was stopped"}, after: "12: bug, needs-maintainer",
 	},
 	"a list": {
 		goes: true,
@@ -628,6 +671,7 @@ func TestStates(t *testing.T) {
 				r.mustResume()
 				inOrder(t, r.at(hour+45*time.Minute, s.claude), s.start...)
 				r.wantOnGitHub(s.after)
+				r.endFits(r.quick("status"))
 				out, err := r.do("stop", s.number)
 				if err == nil {
 					contains(t, out, "Dropping the finished work")
@@ -768,6 +812,10 @@ func (r runnable) agrees(s state, paused bool) string {
 		}
 	}
 
+	if s.fresh {
+		r.endFits(status)
+	}
+
 	one := r.quick("status", s.number)
 	if !paused {
 		return status
@@ -781,6 +829,55 @@ func (r runnable) agrees(s state, paused bool) string {
 		}
 	}
 	return status
+}
+
+var (
+	endLine   = regexp.MustCompile(`(?m)^Last start: .* It (ended|failed) at \S+ \d+:\d+(?:: (.*)|, as below\.)$`)
+	workNamed = regexp.MustCompile(`(?:[Ii]ssue|[Pp]ull request) (\d+)`)
+)
+
+// endFits checks that why the last start ended fits the rest of cook status. Nothing may
+// have come since that start.
+func (r runnable) endFits(status string) {
+	r.t.Helper()
+	found := endLine.FindStringSubmatch(status)
+	if found == nil {
+		r.t.Errorf("cook status doesn't say how the last start ended:\n%s", status)
+		return
+	}
+	if found[1] == "failed" {
+		return // it says what failed, and that holds up everything
+	}
+	said := map[string]bool{}
+	for _, name := range workNamed.FindAllStringSubmatch(found[2], -1) {
+		said[name[1]] = true
+	}
+	_, rest, _ := strings.Cut(status, found[0])
+	left := map[string]bool{} // what a start didn't take, and has to be named
+	if next := nextLines.FindStringSubmatch(rest); next != nil {
+		left[next[1]] = true
+	}
+	for number := range items(rest, "Passed over:") {
+		left[strconv.Itoa(number)] = true
+	}
+	for number, why := range items(rest, "Waits on a person:") {
+		if strings.Contains(why, "The checks still have to run on it") {
+			left[strconv.Itoa(number)] = true
+		}
+	}
+	for number := range left {
+		if !said[number] {
+			r.t.Errorf("the last start left %s, and why it ended doesn't say so:\n%s", number, status)
+		}
+	}
+	for number := range said {
+		if !left[number] && !regexp.MustCompile(`(?m)^  `+number+`: |^  - .* of (issue|pull request) `+number+`\b`).MatchString(rest) {
+			r.t.Errorf("why the last start ended names %s, and the rest doesn't:\n%s", number, status)
+		}
+	}
+	if len(left) > 0 && strings.Contains(found[2], "Nothing is left to do.") {
+		r.t.Errorf("nothing is left to do, and there is work:\n%s", status)
+	}
 }
 
 func (r runnable) whatIsNext() (string, error) { return r.quickly("run") }
@@ -1019,7 +1116,8 @@ func TestStatesAreInTheDocs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var rows []string
-	for _, row := range regexp.MustCompile(`(?m)^\| ([^|]+?) +\|`).FindAllStringSubmatch(string(text), -1) {
+	_, table, _ := strings.Cut(string(text), "\n## The table\n")
+	for _, row := range regexp.MustCompile(`(?m)^\| ([^|]+?) +\|`).FindAllStringSubmatch(table, -1) {
 		if row[1] != "State" && !strings.HasPrefix(row[1], "--") {
 			rows = append(rows, row[1])
 		}
