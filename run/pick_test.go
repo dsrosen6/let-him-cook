@@ -83,7 +83,7 @@ func TestChooseSkips(t *testing.T) {
 			}
 			skipped := got.Skipped[0]
 			if tt.want == "" {
-				if got.Next.Number != 12 || skipped.Number != 13 || skipped.Why != "It comes after issue 12, so wait, or start it now with: cook run 13" {
+				if got.Next.Number != 12 || skipped.Number != 13 || skipped.Why != "It comes after issue 12" || skipped.Wish != "start it" {
 					t.Errorf("the choice is %+v", got)
 				}
 				return

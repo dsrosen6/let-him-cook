@@ -60,7 +60,7 @@ func TestTwoPullRequestsThatAddTheSameNumber(t *testing.T) {
 	id, before := r.numbered(startOfTests)
 	r.setClock(startOfTests.Add(hour))
 	contains(t, r.must("run"), notPicked, // which runs no checks
-		"  100: Add users\n     The checks still have to run on it merged with main, so wait, or have that done now with: cook run 100")
+		"  100: Add users\n     The checks still have to run on it merged with main. The next start does that by itself. To have that done now, run: cook run 100. You can also merge it without that.")
 	r.order()
 
 	out := r.shift("merges and renumbers")

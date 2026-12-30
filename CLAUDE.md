@@ -11,3 +11,7 @@ The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### States
+
+`docs/states.md` lists what `cook` makes of each state. A new kind of work or a new state needs a row there and in `states_test.go`.

@@ -67,8 +67,14 @@ func (r Runner) ByHand(ctx context.Context, number int, in io.Reader) error {
 		return err
 	}
 	defer claim.Close()
+	answered := SayIfSlow(r.Out)
+	defer answered()
 	r.correctLabels(ctx, repo.Labels, number)
-	record, err := r.wanted(ctx, number, repo, func(d doubt) error { return confirm(ctx, in, r.Out, d.question()) })
+	record, err := r.wanted(ctx, number, repo, func(d doubt) error {
+		answered()
+		return confirm(ctx, in, r.Out, d.question())
+	})
+	answered()
 	if err != nil {
 		return err
 	}
@@ -440,6 +446,8 @@ func (r Runner) correctLabel(ctx context.Context, run string, number int, labels
 	}
 	if err := record.save(r.Home, r.Repo); err != nil {
 		fmt.Fprintf(r.Out, "The record of the run %s couldn't be written: %v\n", run, err)
+	} else if !record.InProgress {
+		fmt.Fprintf(r.Out, "The labels of %s no longer say that a run has it.\n", record.work())
 	}
 }
 
@@ -490,9 +498,21 @@ func (r Runner) finish(ctx context.Context, labels job.Labels, err error) error 
 	case moved:
 		k.End, k.Next = EndCancelled, fmt.Sprintf("To have %s from there, run: cook run %d", k.wish(), k.Number)
 	case brokenBy(err).Cause == AtLimit:
-		k.End, k.Next = EndLimit, asItWas+"This doesn't count as a try. The schedule takes it again once the limit has reset. "+goOn+" before that, "+again
+		// What a person started may be nothing that the schedule takes.
+		takes := "As long as it is ready, the schedule takes it once the limit has reset. "
+		switch {
+		case k.Scheduled:
+			takes = "The schedule takes it again once the limit has reset. "
+		case k.FollowUp:
+			takes = "Unless it is assigned or a run gave up on it before, the schedule takes it once the limit has reset. "
+		}
+		k.End, k.Next = EndLimit, asItWas+"This doesn't count as a try. "+takes+goOn+" before that, "+again
+	case ctx.Err() != nil && k.Scheduled:
+		k.End, k.Next = EndInterrupted, asItWas+"The next start takes it again. "+goOn+" before that, "+again
 	case ctx.Err() != nil:
 		k.End, k.Next = EndInterrupted, asItWas+goOn+", "+again
+	case k.Scheduled:
+		k.End, k.Next = EndFailed, asItWas+"Once the cause is fixed, the next start takes it again. "+goOn+" before that, "+again
 	default:
 		k.End, k.Next = EndFailed, asItWas+"Once the cause is fixed, "+again
 	}

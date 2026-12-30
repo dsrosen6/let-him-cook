@@ -62,6 +62,7 @@ type fakeGitHub struct {
 	beforeGit func()       // called once, before the next request of git, if it is set
 	person    http.Handler // answers the maintainer's own token, if it is set, see letIn
 	releases  []published
+	slow      <-chan struct{} // nothing is answered before this is closed, if it is set
 }
 
 // fakeIssue is by the maintainer unless it says otherwise.

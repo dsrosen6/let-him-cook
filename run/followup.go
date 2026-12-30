@@ -166,8 +166,11 @@ func (p Pull) started() time.Time {
 // assessment is what the schedule makes of a pull request that the runner opened.
 type assessment struct {
 	work Work // its number is 0 when there is none
-	// why says why the work can't be taken now, and is empty when it can.
-	why string
+	// reason and why say why the work can't be taken now, and are empty when it can. The
+	// wish is that of Skipped.
+	reason    Reason
+	why, wish string
+	itself    string // that of Skipped
 	// waits says that a person has to go on with the pull request, and repairs that the
 	// runner is going to resolve its conflict or repair its merge. While the checks still
 	// have to run on the merge, or when there is only a comment, neither is true.
@@ -202,7 +205,8 @@ func (c *conflicts) assess(ctx context.Context, pull Pull, said said, going bool
 	}
 	work.reason = strings.Join(reasons, ", and ")
 
-	wish, held := "its new comments answered", ""
+	const justMerged = ", where something was merged less than %.0f minutes ago"
+	wish := "its new comments answered"
 	if said.untried {
 		work.Kind, work.about = FollowUp, strings.Join(said.ids(), " ")
 	} else {
@@ -215,11 +219,14 @@ func (c *conflicts) assess(ctx context.Context, pull Pull, said said, going bool
 			if going || assigned {
 				return a, nil
 			}
-			if calm {
+			a.work, a.reason, a.wish = work, Untested, "have that done"
+			a.why = "The checks still have to run on it merged with " + base
+			if a.itself = "The next start does that by itself."; calm {
 				a.untested = &untestedMerge{pull.Number, b}
+			} else {
+				a.why += fmt.Sprintf(justMerged, calmFor.Minutes())
+				a.itself = "A start does that by itself once those have passed."
 			}
-			a.work = work
-			a.why = fmt.Sprintf("The checks still have to run on it merged with %s, so wait, or have that done now with: cook run %d", base, pull.Number)
 			return a, nil
 		}
 		wish = "its conflict resolved"
@@ -228,32 +235,29 @@ func (c *conflicts) assess(ctx context.Context, pull Pull, said said, going bool
 			wish, has = mergeRepaired, "Its checks fail once it is merged with "+base
 		}
 		if !calm {
-			held = fmt.Sprintf("%s, where something was merged less than %.0f minutes ago, so wait, or have it resolved now with: cook run %d",
-				has, calmFor.Minutes(), pull.Number)
+			a.reason, a.why, a.wish = NotCalm, has+fmt.Sprintf(justMerged, calmFor.Minutes()), "have it resolved"
 		}
 	}
 	a.work = work
 	switch {
 	case going:
-		a.why = fmt.Sprintf("A run has it already, so follow that with: cook status %d", pull.Number)
+		a.reason, a.why, a.wish = HasRun, fmt.Sprintf("A run has it already, so follow that with: cook status %d", pull.Number), ""
 	case assigned:
-		a.why = fmt.Sprintf("It is assigned to %s, so unassign it to have %s.", strings.Join(pull.Assignees, ", "), wish)
-	default:
-		a.why = held
+		a.reason, a.why, a.wish = Assigned, fmt.Sprintf("It is assigned to %s, so unassign it to have %s.", strings.Join(pull.Assignees, ", "), wish), ""
 	}
 	return a, nil
 }
 
 // followUps finds the pull requests with a comment, a conflict or a merge that fails the
 // checks that no follow-up was about yet, and adds them to the candidates, also those that
-// can't be continued now. The untested are those that the checks have to run on first, merged
-// with the base branch, and the mislabelled those whose waiting label isn't right.
-func (r Runner) followUps(ctx context.Context, c *candidates, access reader, repo job.Repo) (untested []untestedMerge, mislabelled []int, err error) {
+// can't be continued now. What it returns is the rest of a choice: the untested, the
+// mislabelled and the unlabelled.
+func (r Runner) followUps(ctx context.Context, c *candidates, access reader, repo job.Repo) (found Choice, err error) {
 	keptOff, err := allKeptOff(r.Home, r.Repo)
 	if err != nil {
-		return nil, nil, fmt.Errorf("looking for the pull requests that wait for the runner: %w", err)
+		return Choice{}, fmt.Errorf("looking for the pull requests that wait for the runner: %w", err)
 	}
-	mislabelled = slices.DeleteFunc(slices.Clone(keptOff), func(number int) bool {
+	found.mislabelled = slices.DeleteFunc(slices.Clone(keptOff), func(number int) bool {
 		return slices.ContainsFunc(c.pulls, func(o OwnPull) bool { return o.Number == number })
 	}) // closed, or not the runner's any more
 	conflicts := &conflicts{runner: r, repo: repo}
@@ -261,38 +265,45 @@ func (r Runner) followUps(ctx context.Context, c *candidates, access reader, rep
 		// First, because a run that just ended replied before that.
 		_, going, err := holderOf(r.Home, r.Repo, o.Number)
 		if err != nil {
-			return nil, nil, fmt.Errorf("looking whether pull request %d is being continued: %w", o.Number, err)
+			return Choice{}, fmt.Errorf("looking whether pull request %d is being continued: %w", o.Number, err)
 		}
 		pull, err := r.Tracker.Pull(ctx, o.Number)
 		if err != nil {
-			return nil, nil, fmt.Errorf("reading pull request %d: %w", o.Number, err)
+			return Choice{}, fmt.Errorf("reading pull request %d: %w", o.Number, err)
 		}
 		said, err := access.said(ctx, pull)
 		if err != nil {
-			return nil, nil, err
+			return Choice{}, err
 		}
 		if !pull.Open || pull.Issue == 0 {
 			continue // the next choice doesn't list it any more
 		}
 		a, err := conflicts.assess(ctx, pull, said, going)
 		if err != nil {
-			return nil, nil, err
+			return Choice{}, err
 		}
-		if a.repairs && hasLabel(pull.State, repo.Labels.Waiting) || a.waits && slices.Contains(keptOff, pull.Number) {
-			mislabelled = append(mislabelled, pull.Number)
+		waits := a.waits && slices.Contains(keptOff, pull.Number)
+		if waits || a.repairs && hasLabel(pull.State, repo.Labels.Waiting) {
+			found.mislabelled = append(found.mislabelled, pull.Number)
+		}
+		if waits && !going && !hasLabel(pull.State, repo.Labels.Waiting) {
+			found.unlabelled = append(found.unlabelled, Labelled{pull.Number, pull.Title, pull.Address, true})
 		}
 		if a.untested != nil {
-			untested = append(untested, *a.untested)
+			found.untested = append(found.untested, *a.untested)
 		}
 		switch {
 		case a.work.Number == 0:
 		case a.why != "":
-			c.held = append(c.held, Skipped{Work: a.work, Why: a.why, Later: going || !a.waits})
+			// One without the label failed the checks before, so nobody is asked to merge it.
+			mergeable := a.reason == Untested && !slices.Contains(keptOff, pull.Number)
+			c.held = append(c.held, Skipped{Work: a.work, Reason: a.reason, Why: a.why, Wish: a.wish, Later: going || !a.waits && !mergeable,
+				Itself: a.itself, Mergeable: mergeable})
 		default:
 			c.followUps = append(c.followUps, a.work)
 		}
 	}
-	return untested, mislabelled, nil
+	return found, nil
 }
 
 // pullByHand returns the record of a follow-up that a person wants, or why there can be
@@ -697,6 +708,8 @@ func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) erro
 	switch {
 	case e.question:
 		next = "Answer in a new comment"
+	case r.kept.testing && !r.kept.gaveUp && len(pull.Assignees) > 0:
+		next = "To have it tested again, unassign it"
 	case r.kept.testing && !r.kept.gaveUp:
 		next = "To have it tested again, wait for the next start"
 	case e.raise:

@@ -117,6 +117,21 @@ func (r Record) settledIt() bool {
 	return !slices.Contains([]End{"", EndInterrupted, EndFailed, EndKilled, EndWaits, EndLimit}, r.End)
 }
 
+// IsLeft says whether the run ended without settling anything.
+func (r Record) IsLeft() bool { return r.End != "" && !r.settledIt() }
+
+// pullIsClosed says whether the pull request that the run opened was closed, as far as a
+// start has seen.
+func (r Record) pullIsClosed() bool { return r.Link != "" && r.IssueSettled }
+
+// ToDo is what a person can do about the run now.
+func (r Record) ToDo() string {
+	if r.pullIsClosed() {
+		return "Nothing, because its pull request is closed."
+	}
+	return r.Next
+}
+
 // work is what the run is about.
 func (r Record) work() Work {
 	if r.FollowUp {
@@ -258,6 +273,9 @@ func (r *Record) killed() {
 	r.End = EndKilled
 	r.Said = "The run ended without a word. It was killed, or the server went off. Its last step was: " + r.Step
 	r.Next = fmt.Sprintf("Start it again with: cook run %d", r.Number)
+	if r.Scheduled {
+		r.Next = fmt.Sprintf("The next start takes it again. To have that before, start it again with: cook run %d", r.Number)
+	}
 }
 
 // newRun completes the record of a run that starts now, and makes its empty logs. Its

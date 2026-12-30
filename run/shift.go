@@ -443,7 +443,7 @@ func (r Runner) stillPicked(ctx context.Context, number int, labels job.Labels) 
 	if err := (reader{r.Tracker, c.writers}).know(ctx, issues[i]); err != nil {
 		return err
 	}
-	why, edit := c.objection(issues[i], r.Repo)
+	_, why, edit := c.objection(issues[i], r.Repo)
 	if edit != nil {
 		if err := r.handBack(ctx, number, *edit, labels); err != nil {
 			return fmt.Errorf("handing issue %d back after an edit: %w", number, err)

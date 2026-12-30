@@ -186,7 +186,7 @@ func TestPickTakesConflictsAfterCommentsAndBeforeIssues(t *testing.T) {
 	r.hub.setPulls(pulls...)
 	r.merged(startOfTests.Add(-time.Hour), map[string]string{theirs: "theirs\n"})
 	want := `Next in owner/repo is pull request 105: Commented, because it has new comments, and it conflicts with main
-Nothing was started. To start it now, run: cook run 105
+Nothing was started. The job is paused, so run cook resume. To start it now, run: cook run 105
 
 Passed over:
   12: Export the list
@@ -194,9 +194,9 @@ Passed over:
   100: Assigned
      It is assigned to colleague, so unassign it to have its conflict resolved.
   103: Older
-     It comes after pull request 105, so wait, or start it now with: cook run 103
+     It comes after pull request 105. The job is paused, so run cook resume. To start it now, run: cook run 103
   104: Newer
-     It comes after pull request 105, so wait, or start it now with: cook run 104
+     It comes after pull request 105. The job is paused, so run cook resume. To start it now, run: cook run 104
 `
 	if out := r.must("run"); out != want {
 		t.Errorf("cook run printed:\n%s\nwant:\n%s", out, want)

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/dsrosen6/let-him-cook/job"
 )
@@ -19,6 +20,8 @@ type Apart struct {
 	What string `json:"what"` // goes on after "The shift is"; empty when there is none
 	// Pull is the pull request whose merge with the base branch is tested, or 0.
 	Pull int `json:"pull,omitzero"`
+	// Waits says that it only waits for cook update, and uses no job unit.
+	Waits bool `json:"waits,omitzero"`
 }
 
 // apartPath is locked for as long as there is one, and says what it is.
@@ -70,4 +73,22 @@ func apartOf(home, repo string) (a Apart, err error) {
 	}
 	a.What = job.Printable(a.What)
 	return a, nil
+}
+
+// Testing returns what a shift does now if that is a test of this pull request.
+func Testing(home, repo string, number int) (string, error) {
+	a, err := apartOf(home, repo)
+	if err != nil || a.Pull != number {
+		return "", err
+	}
+	return a.What, nil
+}
+
+// OpenedBy returns the issue whose run opened a pull request, or 0.
+func OpenedBy(home, repo string, pull int) (issue int, err error) {
+	all, err := records(home, repo, everyRun)
+	if i := slices.IndexFunc(all, func(r Record) bool { return r.pull() == pull && !r.FollowUp }); err == nil && i >= 0 {
+		return all[i].Number, nil
+	}
+	return 0, err
 }

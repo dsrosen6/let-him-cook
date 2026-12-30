@@ -162,6 +162,8 @@ func (r Runner) ListByHand(ctx context.Context, numbers []int, in io.Reader) err
 	if err != nil {
 		return err
 	}
+	answered := SayIfSlow(r.Out)
+	defer answered()
 	r.correctLabels(ctx, repo.Labels, 0)
 
 	l := list{}
@@ -182,6 +184,7 @@ func (r Runner) ListByHand(ctx context.Context, numbers []int, in io.Reader) err
 		}
 		l.Items = append(l.Items, item)
 	}
+	answered()
 	if len(refused) > 0 {
 		return fmt.Errorf("nothing was started, because not every number can have a run:\n%w", errors.Join(refused...))
 	}

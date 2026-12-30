@@ -95,6 +95,9 @@ func (r Runner) awaitHold(ctx context.Context) (*Hold, error) {
 		if !said {
 			said = true
 			fmt.Fprintf(r.Out, "Waiting, because %v.\n", err)
+			if r.Scheduled { // it is a shift
+				defer r.noteApart(Apart{What: "waiting until cook update has changed the parts of cook that need root", Waits: true})()
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -271,7 +274,8 @@ func unitUsers(ctx context.Context, home string) ([]unitUser, error) {
 			users = append(users, unitUser{fmt.Sprintf("%s: the run %s of %s", repo, by, job.Printable(r.work().String())),
 				about + fmt.Sprintf("\n    To end it, run in a clone of that repo: cook stop %d", r.Number)})
 		}
-		if g.Apart.What != "" {
+		isRun := slices.ContainsFunc(g.Runs, func(r Record) bool { return r.Scheduled })
+		if g.Apart.What != "" && !g.Apart.Waits && !isRun {
 			users = append(users, unitUser{fmt.Sprintf("%s: the shift of the schedule, which is %s", repo, g.Apart.What),
 				"\n    To end it, run in a clone of that repo: cook pause --now\n    That turns the schedule off too, until: cook resume"})
 		}

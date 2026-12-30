@@ -59,7 +59,7 @@ shows which list that is and what comes before it. That asks GitHub nothing.`,
 			}
 			out := cmd.OutOrStdout()
 			if number > 0 {
-				return writeRuns(out, home, repo, number, outside.Clock.Now())
+				return writeRuns(cmd.Context(), out, home, repo, number, outside.Clock.Now())
 			}
 			// What the parts of a run say on the way isn't for this.
 			r, err := crashReporter(outside, repo, io.Discard)
@@ -90,6 +90,7 @@ func writeOverview(ctx context.Context, out io.Writer, r run.Runner, version str
 
 	o := r.Overview(ctx)
 	problems := missing()
+	o.Lacks = len(problems) > 0
 	if o.Gone {
 		problems = append(problems, halfRemoved(committed, compareErr == nil, len(install.MissingUnits()) > 0))
 	} else if compareErr == nil {
@@ -115,7 +116,9 @@ func writeOverview(ctx context.Context, out io.Writer, r run.Runner, version str
 	// The rest can take a while.
 	asking, cancel := context.WithTimeout(ctx, trackerTime)
 	defer cancel()
+	answered := run.SayIfSlow(out)
 	t := r.LookAtTracker(asking, o)
+	answered()
 	if ctx.Err() != nil {
 		return errors.New("it was interrupted before GitHub had answered")
 	}

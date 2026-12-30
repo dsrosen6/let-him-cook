@@ -83,9 +83,9 @@ Each `[[schedule]]` entry in `job.toml` is a timer in `~/.config/systemd/user`. 
 | `cook pause --now` | Ends that run too. Its issue or pull request stays as it was, without a comment, and a new run takes it once the schedule is on again. |
 | `cook resume` | Turns scheduled runs on and shows the next start. As long as no run in the repo has opened a pull request that was reviewed, it says so and asks first. Missed starts aren't made up for. |
 
-Neither kind of pause touches a run that was started by hand. `cook pause` names those that are going, and `cook stop 12` ends one. `cook run 12` works while the job is paused.
+Neither kind of pause touches a run that was started by hand. `cook pause` names those that are going and the lists, and `cook stop 12` ends one. `cook run 12` works while the job is paused.
 
-A shift can also be busy without a run: it tests a pull request merged with the base branch, runs the checks of a broken job again, or reads the usage. `cook pause` then says which and doesn't wait for it. It ends by itself, and no run starts after it. `cook pause --now` ends it at once and leaves nothing behind. The next start after `cook resume` tests that merge again.
+A shift can also be busy without a run: it tests a pull request merged with the base branch, runs the checks of a broken job again, reads the usage, pushes finished work, or waits for `cook update`. `cook pause` then says which and doesn't wait for it. It ends by itself, and no run starts after it. `cook pause --now` ends it at once and leaves nothing behind. The next start after `cook resume` tests that merge again.
 
 `cook rehearse` has systemd start the job the way a timer does, and the terminal follows it. It works while the job is paused, and while a shift is going it says so and starts nothing. It checks:
 
@@ -267,7 +267,7 @@ Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake 
 - **What needs you:** each problem with the smallest fix, as a command when there is one. Examples are a broken job, job files in the last commit that differ from the approved copy, finished work that waits to be pushed, a list that ended before every number had its turn, a Claude token that ends within 14 days, a message that couldn't be sent, and a removal that stopped partway.
 - **Steps that the job skips:** those that the repo's docs ask for and the newest finished work went without
 - **Usage:** the last figures with their age, and which start times they hold back
-- **From GitHub:** what waits on a person, what is next and for which reason, and why other work isn't picked. What the runner takes by itself, now or later, never counts as waiting on a person, even if it has the label `waiting`. That includes a pull request whose merge still has to be tested. One that is assigned, or that a run gave up on, does wait on a person.
+- **From GitHub:** what waits on a person, what is next and for which reason, and why other work isn't picked. What the runner takes by itself, now or later, doesn't count as waiting on a person, even if it has the label `waiting`. A pull request whose merge still has to be tested does, because you can also merge it without the test. `cook status` then says that the next start tests it. Without the label, because `checks` failed on an earlier merge, it is only passed over. One that is assigned, or that a run gave up on, waits on a person too. While the job is paused, it says that `cook resume` is needed in the place of when a start takes something.
 
 When GitHub can't be reached or the approved copy is damaged, it shows the rest and says what it couldn't read. It exits with 0 whenever it could show the job, also when that is broken.
 
@@ -371,6 +371,8 @@ The stand-ins are the test program itself. Under the race detector they are a se
 A setting in the job unit comes with an attack in `jobunit/attacks.go` that fails without it, and a line in `TestSystemdRunInAWeakenedUnit` that shows so.
 
 The tests of `cook update` publish stand-in releases on the fake GitHub: the test program with a version, other job units or a setting that it doesn't know written after its end (`release_program_test.go`). One version of `cook` has another one take the steps of an update, as [ADR 0007](docs/adr/0007-each-version-says-what-it-needs.md) says, so those steps have to stay. A new optional setting is read with `has` in `job/job.go`, so that `cook update` can name it.
+
+What `cook` makes of each state of an issue, a pull request, a run or the job is in [docs/states.md](docs/states.md). A new kind of work or a new state needs a row there and in `states_test.go`, or a test fails.
 
 The vocabulary is in [GLOSSARY.md](GLOSSARY.md) and the decisions are in [docs/adr](docs/adr).
 
