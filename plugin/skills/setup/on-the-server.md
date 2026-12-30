@@ -1,6 +1,6 @@
 # From the job files to a running schedule
 
-Five stages, in this order. Each one is done when `cook` says so, not when somebody remembers it, so a setup that stopped can be taken up at any of them.
+Five stages, in this order. Each one is done when `cook` says so, not when somebody remembers it, so a setup that stopped can be taken up at any of them. [again.md](again.md) says at which.
 
 - **Call `cook` by its whole path,** COOK here, as `get-cook.py` prints it. In your own commands the bare word can start another program, because Claude Code puts the folders of plugins on your `PATH`.
 - **Run it in BASE_COPY,** a copy of the repo with the newest commit of the base branch, after `git fetch origin BASE`:
@@ -8,26 +8,6 @@ Five stages, in this order. Each one is done when `cook` says so, not when someb
   - **otherwise a worktree of it,** so that their branch and changes stay alone: `git worktree add --detach FOLDER/base FETCH_HEAD`. For a newer commit later: `git -C FOLDER/base checkout --detach FETCH_HEAD`. It is gone after step 11 of the skill, and perhaps after a reboot. So a line that names it is for now. For later, they type `/let-him-cook:setup` again.
 - **The person's own terminal** is for `cook install`, `cook app`, `cook token claude`, `cook apply` and `cook resume`. They ask for a password, a key, a token or a decision. Show the exact command, then wait. When one fails, ask for its last lines, and say that a key, a token or an ntfy topic stays out of the conversation.
 - **When `cook` reports a failure,** it names the cause and the smallest fix. Say both in your own words, with the exact command or edit and who does it. "When something fails" below has the ways back.
-
-## Where it stands
-
-When setup is taken up again, look first, in this order, up to the first line that sends you to a stage. A `git fetch` and BASE_COPY are fine for that without a yes. Then say in a few lines what is done, what is left, that the schedule stays off until they turn it on, and that they can stop anywhere. Go on there. If they want something else in the job files changed, go through steps 2 to 8 of the skill with the files as they are.
-
-| Look | Not done when | Go to |
-|---|---|---|
-| the job files on the base branch, in BASE_COPY | they are missing. An open pull request that adds them has to be merged first, so give its link and end there | step 2 of the skill, when there is no such pull request |
-| the three labels in `repo.toml`, with `gh label list` | one is missing on GitHub | ask for a yes to creating it, together with your next question, and go on looking |
-| `get-cook.py` without anything after it | it finds no `cook`, which it reports as an error | A |
-| `COOK status` in BASE_COPY | `cook` isn't installed, a token is missing, or the job files aren't applied or differ from the approved copy | B |
-| `~/.local/state/let-him-cook/notify.json` exists | it doesn't | B |
-| `COOK status` | it shows no rehearsal, or one that failed | C |
-| `COOK status` | "Trial run" says that none has opened a reviewed pull request | D |
-| `COOK status` | the job is paused | E |
-| all of these | none, so the schedule is on, or the job has no start times | say so, with the next start if there is one, and ask what they want to change |
-
-After stage C, also offer the rule for the base branch of step 9 when there is none, if nobody can say whether it was offered before. Look first how changes land, as in step 3.
-
-A run that is going already is the trial run: follow it with `COOK status NUMBER`, and start no other.
 
 ## A. Get the program
 

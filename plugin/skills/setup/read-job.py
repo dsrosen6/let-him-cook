@@ -8,8 +8,9 @@ FOLDER is what becomes .claude/let-him-cook in the repo. It names every problem 
 refuses a few things more, such as "90m30.5s" as a limit, and never less. A test compares
 the two.
 
-For each schedule it then asks systemd for the start times, and shows in which hours of the
-next week new work can start. It changes nothing.
+It names the settings that the files leave out, with the default that counts then. For each
+schedule it then asks systemd for the start times, and shows in which hours of the next week
+new work can start. It changes nothing.
 """
 
 import datetime
@@ -26,6 +27,7 @@ SHOWN = 4  # start times of each entry
 ASKED = 2000  # which is a week of one every five minutes
 
 problems = []
+absent = []  # settings that the files leave at their default
 
 
 def text(value):
@@ -103,7 +105,7 @@ START = {
     "max_5h": (whole(1, 100), "a whole number from 1 to 100"),
     "max_week": (whole(1, 100), "a whole number from 1 to 100"),
 }
-OPTIONAL = {"locked"}
+OPTIONAL = {"locked": "[]"}  # with what counts when it isn't there
 
 
 def read(where, values, rules):
@@ -112,7 +114,9 @@ def read(where, values, rules):
         problems.append(f"{where}: {name} isn't a setting that cook knows")
     for name, rule in rules.items():
         if name not in values:
-            if name not in OPTIONAL:
+            if name in OPTIONAL:
+                absent.append(f"{where}: {name}, which then is {OPTIONAL[name]}")
+            else:
                 problems.append(f"{where}: {name} is missing")
         elif type(rule) is dict:
             if type(values[name]) is dict:
@@ -266,6 +270,8 @@ def main():
     if problems:
         sys.exit("cook apply would refuse these files:\n  " + "\n  ".join(problems))
     print("cook can read these files.")
+    if absent:
+        print("These settings aren't in them, such as because a newer version added them:\n  " + "\n  ".join(absent))
     for name, job in jobs.items():
         show(name, job["schedule"], starts[name])
 
