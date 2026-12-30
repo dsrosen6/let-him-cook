@@ -111,6 +111,12 @@ func (r Record) Outcome() string {
 	return outcome
 }
 
+// settledIt says whether the run ended in a way that leaves the next step to a person.
+// After any other end, the schedule takes the same work again.
+func (r Record) settledIt() bool {
+	return !slices.Contains([]End{"", EndInterrupted, EndFailed, EndKilled, EndWaits, EndLimit}, r.End)
+}
+
 // work is what the run is about.
 func (r Record) work() Work {
 	if r.FollowUp {

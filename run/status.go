@@ -388,25 +388,37 @@ func (r Runner) LookAtTracker(ctx context.Context, o Overview) (t OnTracker) {
 			return t
 		}
 	}
-	waiting, err := r.Tracker.Labelled(ctx, o.repo.Labels.Waiting)
-	if err != nil {
-		unread("What waits on a person", err)
+	waiting, waitingErr := r.Tracker.Labelled(ctx, o.repo.Labels.Waiting)
+	choice, err := r.Pick(ctx)
+	if err != nil { // what the runner takes itself isn't known either
+		unread(all, err)
+		return t
+	}
+	inRun := func(number int) bool {
+		return slices.ContainsFunc(o.going.Runs, func(g Record) bool { return g.Number == number })
+	}
+	told := map[int]bool{} // what waits on a person for the reason that it isn't picked
+	if waitingErr != nil {
+		unread("What waits on a person", waitingErr)
 	} else {
 		t.Waiting = []Item{}
 		for _, w := range waiting {
-			t.Waiting = append(t.Waiting, Item{w.Number, w.Title, o.whatToDo(w)})
+			// The label can be wrong, such as when GitHub couldn't be told.
+			if choice.takes(w.Number) || inRun(w.Number) || o.going.listed(w.Number) {
+				continue
+			}
+			why := o.whatToDo(w)
+			if i := slices.IndexFunc(choice.Skipped, func(s Skipped) bool { return s.Number == w.Number }); i >= 0 {
+				why, told[w.Number] = choice.Skipped[i].Why, true
+			}
+			t.Waiting = append(t.Waiting, Item{w.Number, w.Title, why})
 		}
-	}
-	choice, err := r.Pick(ctx)
-	if err != nil {
-		unread("What is ready", err)
-		return t
 	}
 	t.Passed = []Item{}
 	for _, s := range choice.Skipped {
 		switch {
-		case slices.ContainsFunc(o.going.Runs, func(g Record) bool { return g.Number == s.Number }):
-			continue // it is picked, and shown as that
+		case inRun(s.Number), told[s.Number]:
+			continue // it is shown already
 		case o.going.Apart.Pull == s.Number:
 			s.Why = fmt.Sprintf("The shift is running the checks on it merged with %s now.", o.repo.Base)
 		case o.going.listed(s.Number):
@@ -415,7 +427,7 @@ func (r Runner) LookAtTracker(ctx context.Context, o Overview) (t OnTracker) {
 		t.Passed = append(t.Passed, Item{s.Number, s.Title, s.Why})
 	}
 	if n := choice.Next; n.Number != 0 {
-		t.Next = fmt.Sprintf("%s is next: %s\n%s", upper(n.String()), n.Title, o.when(n.Number))
+		t.Next = fmt.Sprintf("%s is next: %s\n%s", upper(n.String()), n.titled(), o.when(n.Number))
 	}
 	return t
 }

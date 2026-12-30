@@ -47,14 +47,19 @@ const (
 
 // neverPassed is the ending of work that still fails a check after its repairs.
 func neverPassed(f failure) error {
-	command, rest, _ := strings.Cut(strings.TrimSpace(f.command), "\n")
-	if rest != "" {
-		command += " …"
-	}
 	return ending{
 		err: neverPassedError{f},
-		why: fmt.Sprintf("the check %s never passed. The last time, it %s.", prompt.Code(command), f.how),
+		why: fmt.Sprintf("the check %s never passed. The last time, it %s.", prompt.Code(firstLine(f.command)), f.how),
 	}
+}
+
+// firstLine names a command that can have several lines.
+func firstLine(command string) string {
+	first, rest, _ := strings.Cut(strings.TrimSpace(command), "\n")
+	if rest != "" {
+		first += " …"
+	}
+	return first
 }
 
 // failedTwice is the ending of a run whose one more try is used up.

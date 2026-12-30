@@ -225,7 +225,7 @@ func end(home, repo string, number int, has holder) error {
 }
 
 // Rescue keeps what killed runs made as unfinished work, deletes what else they left, and
-// takes their labels off. Labels that stay are in OnGitHub. It returns the runs whose work
+// puts the labels right. What of them fails is in OnGitHub. It returns the runs whose work
 // can't be fetched. Their workspaces stay until EndInterrupted.
 func (r Runner) Rescue(ctx context.Context) (unfetched []string, err error) {
 	errStays := errors.New("its workspace stays")
@@ -247,6 +247,7 @@ func (r Runner) Rescue(ctx context.Context) (unfetched []string, err error) {
 	}
 	if repo, _, err := r.approved(); err == nil {
 		r.correctLabels(ctx, repo.Labels, 0)
+		r.returnWaiting(ctx, repo.Labels)
 	}
 	return unfetched, nil
 }
@@ -255,12 +256,15 @@ func (r Runner) Rescue(ctx context.Context) (unfetched []string, err error) {
 func (r Runner) EndInterrupted(ctx context.Context) error { return r.endInterrupted(ctx) }
 
 // OnGitHub returns what only the records of a repo still know about: the issues and pull
-// requests that have the in progress label from a run that is over, and the issues that
-// report a broken job.
-func OnGitHub(home, repo string) (inProgress, reports []int, err error) {
+// requests that have the in progress label from a run that is over, the pull requests that
+// the runner keeps the waiting label off, and the issues that report a broken job.
+func OnGitHub(home, repo string) (inProgress, keptOff, reports []int, err error) {
 	all, err := records(home, repo, everyRun)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	if keptOff, err = allKeptOff(home, repo); err != nil {
+		return nil, nil, nil, err
 	}
 	for _, r := range all {
 		if r.InProgress && !slices.Contains(inProgress, r.Number) {
@@ -269,7 +273,7 @@ func OnGitHub(home, repo string) (inProgress, reports []int, err error) {
 	}
 	paths, err := filepath.Glob(troublePath(home, repo, "*"))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	for _, path := range paths {
 		t, found, err := readTrouble(path)
@@ -277,7 +281,7 @@ func OnGitHub(home, repo string) (inProgress, reports []int, err error) {
 			reports = append(reports, t.Issue)
 		}
 	}
-	return inProgress, reports, nil
+	return inProgress, keptOff, reports, nil
 }
 
 // ForgetOthers deletes what is kept for jobs that a repo no longer has, whose units are

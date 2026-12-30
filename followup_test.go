@@ -280,7 +280,7 @@ func TestPickTakesNewCommentsFirst(t *testing.T) {
 		pull("Older", own, nil),
 		pull("Newer", own, nil),
 	)
-	want := `Next in owner/repo is pull request 106: Older
+	want := `Next in owner/repo is pull request 106: Older, because it has new comments
 Nothing was started. To start it now, run: cook run 106
 
 Passed over:

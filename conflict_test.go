@@ -185,7 +185,7 @@ func TestPickTakesConflictsAfterCommentsAndBeforeIssues(t *testing.T) {
 	}
 	r.hub.setPulls(pulls...)
 	r.merged(startOfTests.Add(-time.Hour), map[string]string{theirs: "theirs\n"})
-	want := `Next in owner/repo is pull request 105: Commented
+	want := `Next in owner/repo is pull request 105: Commented, because it has new comments, and it conflicts with main
 Nothing was started. To start it now, run: cook run 105
 
 Passed over:
@@ -464,7 +464,11 @@ func TestAUsageLimitWhileAConflictIsResolvedIsNoTry(t *testing.T) {
 			contains(t, r.at(hour, claude), "Continuing pull request 100", "The run of pull request 100 ended: ")
 			r.wantSessions(sessions, 1)
 			r.wantReadings(readings)
-			r.waits(tip)
+			r.wantWaiting(false) // because the schedule takes it again
+			if got := r.hub.tip(r.hub.pull().Head); got != tip {
+				t.Errorf("its branch ends at %s, want %s", got, tip)
+			}
+			r.noWorkspace()
 			if n := len(r.hub.pull().comments); n > 0 {
 				t.Errorf("there are %d comments, want none", n)
 			}
