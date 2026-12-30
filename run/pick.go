@@ -61,6 +61,16 @@ type Work struct {
 	// about has the ids of the comments that a follow-up would answer, or of the conflict or
 	// the failed merge.
 	about string
+	// reason says why a pull request needs a run. It goes on after "because".
+	reason string
+}
+
+// titled is the title, with the reason if there is one.
+func (w Work) titled() string {
+	if w.reason == "" {
+		return w.Title
+	}
+	return w.Title + ", because " + w.reason
 }
 
 // same is true for the same issue, or for the same comments on a pull request, or the
@@ -83,6 +93,13 @@ type Choice struct {
 	// untested are the pull requests that may be work too, once the checks ran on them
 	// merged with the base branch.
 	untested []untestedMerge
+	// mislabelled are the pull requests whose waiting label isn't right any more.
+	mislabelled []int
+}
+
+// takes says whether the runner takes a number by itself, now or later.
+func (c Choice) takes(number int) bool {
+	return number == c.Next.Number || slices.ContainsFunc(c.Skipped, func(s Skipped) bool { return s.Number == number && s.Later })
 }
 
 // Skipped is work that isn't picked.
@@ -92,6 +109,8 @@ type Skipped struct {
 	// Edit is there when somebody without write access changed the issue after it was
 	// marked ready.
 	Edit *Edit
+	// Later says that the runner takes it by itself later, or has it already.
+	Later bool
 }
 
 // Write says what would be picked next, and why nothing else is.
@@ -100,7 +119,7 @@ func (c Choice) Write(out io.Writer, repo string) {
 	switch {
 	case next.Number > 0:
 		fmt.Fprintf(out, "Next in %s is %s: %s\nNothing was started. To start it now, run: cook run %d\n",
-			repo, next, job.Printable(next.Title), next.Number)
+			repo, next, job.Printable(next.titled()), next.Number)
 	case len(c.Skipped) > 0:
 		fmt.Fprintf(out, "Nothing in %s would be picked now.\n", repo)
 	default:
@@ -154,12 +173,12 @@ func (r Runner) Pick(ctx context.Context) (Choice, error) {
 	if c.pulls, err = r.Tracker.OwnPulls(ctx); err != nil {
 		return Choice{}, fmt.Errorf("reading the open pull requests: %w", err)
 	}
-	var untested []untestedMerge
-	if c.followUps, c.held, untested, err = r.followUps(ctx, c.pulls, access, repo); err != nil {
+	untested, mislabelled, err := r.followUps(ctx, &c, access, repo)
+	if err != nil {
 		return Choice{}, err
 	}
 	choice := c.choose(r.Repo)
-	choice.untested = untested
+	choice.untested, choice.mislabelled = untested, mislabelled
 	return choice, nil
 }
 
@@ -183,7 +202,7 @@ func (c candidates) choose(repo string) Choice {
 	for _, issue := range c.issues {
 		work := Work{Kind: Build, Number: issue.Number, Title: issue.Title}
 		if why, edit := c.objection(issue, repo); why != "" {
-			choice.Skipped = append(choice.Skipped, Skipped{work, why, edit})
+			choice.Skipped = append(choice.Skipped, Skipped{Work: work, Why: why, Edit: edit, Later: c.building[issue.Number]})
 			continue
 		}
 		order = append(order, work)
@@ -203,7 +222,7 @@ func (c candidates) choose(repo string) Choice {
 		default:
 			why = fmt.Sprintf("It comes after %s, so wait, or start it now with: cook run %d", choice.Next, work.Number)
 		}
-		choice.Skipped = append(choice.Skipped, Skipped{Work: work, Why: why})
+		choice.Skipped = append(choice.Skipped, Skipped{Work: work, Why: why, Later: true})
 	}
 	slices.SortFunc(choice.Skipped, func(a, b Skipped) int { return cmp.Compare(a.Number, b.Number) })
 	return choice

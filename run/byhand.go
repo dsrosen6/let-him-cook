@@ -387,10 +387,17 @@ func (r Runner) mark(ctx context.Context, labels job.Labels) error {
 }
 
 // unmark takes off what mark put on. If that fails, the record says so, and the next
-// run or cook stop tries again.
+// run or cook stop tries again. A pull request that waited for the runner still does when
+// the run settled nothing.
 func (r Runner) unmark(ctx context.Context, record *Record, labels job.Labels) {
 	err := r.Tracker.RemoveLabel(ctx, record.Number, labels.InProgress)
-	if err == nil && record.WasWaiting {
+	keptOff := record.FollowUp && r.isKeptOff(record.Number)
+	switch {
+	case err != nil:
+	case keptOff && !record.settledIt():
+	case keptOff:
+		err = r.putWaitingBack(ctx, record.Number, labels)
+	case record.WasWaiting:
 		err = r.Tracker.AddLabel(ctx, record.Number, labels.Waiting)
 	}
 	if err != nil {
@@ -489,7 +496,8 @@ func (r Runner) finish(ctx context.Context, labels job.Labels, err error) error 
 	default:
 		k.End, k.Next = EndFailed, asItWas+"Once the cause is fixed, "+again
 	}
-	if k.InProgress {
+	// Finished work that is pushed later has no in progress label any more.
+	if k.InProgress || k.FollowUp && labels.Waiting != "" && r.isKeptOff(k.Number) {
 		k.WasWaiting = k.WasWaiting && (k.Link == "" || k.FollowUp)
 		r.unmark(open, &k.Record, labels)
 	}

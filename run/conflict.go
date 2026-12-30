@@ -160,17 +160,22 @@ type untestedMerge struct {
 	branches
 }
 
-// testMerge is merge outside of a run. It uses no session and changes nothing on GitHub.
+// testMerge is merge outside of a run. It uses no session, and changes nothing on GitHub
+// but the waiting label.
 func (r Runner) testMerge(ctx context.Context, m untestedMerge) error {
 	repo, theJob, err := r.approved()
 	if err != nil {
 		return err
 	}
 	what := Apart{What: fmt.Sprintf("testing pull request %d merged with the base branch %s", m.number, repo.Base), Pull: m.number}
-	return r.apart(ctx, repo, theJob, what, func(r Runner, space workspace.Workspace, _ string) error {
+	err = r.apart(ctx, repo, theJob, what, func(r Runner, space workspace.Workspace, _ string) error {
 		checks := checks{runner: r, space: space, tip: m.tip, repo: repo, limit: theJob.ChecksLimit}
 		return checks.merge(ctx, m.number, &m.branches)
 	})
+	if err == nil { // at once, because the shift can end before its next choice
+		r.correctWaiting(ctx, m.number)
+	}
+	return err
 }
 
 // conflicts finds those of pull requests, and the merges that fail the checks. It fetches

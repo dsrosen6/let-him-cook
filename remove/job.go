@@ -324,12 +324,15 @@ func askForClone(ctx context.Context, ask *Asker, repo string) (string, error) {
 func sayOnGitHub(out io.Writer, home string, repos []string) {
 	fmt.Fprintln(out, "  - On GitHub: pull requests, branches and labels. No runner answers comments on the pull requests any more.")
 	for _, repo := range repos {
-		inProgress, reports, err := run.OnGitHub(home, repo)
+		inProgress, keptOff, reports, err := run.OnGitHub(home, repo)
 		if err != nil {
 			fmt.Fprintf(out, "  - What the records of %s say about its issues can't be read: %v\n", repo, err)
 		}
 		for _, number := range inProgress {
 			fmt.Fprintf(out, "  - The in progress label on %d in %s, because GitHub couldn't be told. Take it off by hand.\n", number, repo)
+		}
+		for _, number := range keptOff {
+			fmt.Fprintf(out, "  - Pull request %d in %s without the label for what waits on a person, because GitHub couldn't be told. Add it by hand.\n", number, repo)
 		}
 		for _, number := range reports {
 			fmt.Fprintf(out, "  - Issue %d in %s, which reports that the job is broken. Close it by hand.\n", number, repo)
