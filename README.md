@@ -288,13 +288,24 @@ Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake 
 10. **It helps you choose a small first issue,** or drafts one, and starts `cook run` on it after a yes. That trial run has passed once a reviewed pull request is open.
 11. **You turn the schedule on** with `cook resume`. Setup never does.
 
-You can stop anywhere. Typed again, `/let-him-cook:setup` looks at what is done and goes on with the rest. As long as the schedule is off and no run has opened a reviewed pull request, `cook status` says that the trial run is still to come.
+You can stop anywhere. Typed again, `/let-him-cook:setup` looks at what is done and goes on with the rest, or [shows what differs](#running-setup-again) once the job has worked. As long as the schedule is off and no run has opened a reviewed pull request, `cook status` says that the trial run is still to come.
 
 **Another program called `cook`** always stays as it is. When one is at `~/.local/bin/cook`, setup stops and asks you to move it. When another one comes first on your `PATH`, setup says so, with the line that changes the order, and goes on with the whole path. A `cook` of this project that is on the server already is used where it is, also when it is another version, which `cook update` can change.
 
-`plugin/skills/setup/read-job.py` reads the files before that yes, because there is no `cook` on the server yet. It refuses what `cook apply` would refuse, and shows in which hours of the next week new work can start.
+`plugin/skills/setup/read-job.py` reads the files before that yes, because there is no `cook` on the server yet. It refuses what `cook apply` would refuse, names settings that the files leave at their default, and shows in which hours of the next week new work can start.
 
 Setup runs the checks once, in a fresh clone in a temporary folder. `plugin/skills/setup/try-checks.py` does that much as the job unit would: with the usual `PATH`, an empty home folder, the umask 0077 and without Docker. It also lists the internet hosts that the checks ask for. A command that takes over an hour is ended and named. It needs `python3`, and it isn't the job unit: `cook rehearse` shows whether the checks pass there.
+
+### Running setup again
+
+On a repo whose job works, `/let-him-cook:setup` leaves alone what is right:
+
+1. **It starts with what is wrong or was reported:** what `cook status` says needs you, and steps that recent pull requests went without. When one command fixes it, setup names that command and stops there.
+2. **It compares the job files with the repo as it is now,** without running the checks: new checks in the docs or CI, steps and tools that a build can't use, points in `instructions.md` that no longer hold, files to lock, and settings that an update added, with their defaults. The schedule, models and limits are your choice, so it doesn't question them.
+3. **It raises each difference by itself.** One that you leave gets a dated comment in `repo.toml`, and comes up again only when the rule behind it has changed.
+4. **It shows the diff, and one yes writes it.** You run `cook apply` yourself, and then setup runs `cook rehearse`.
+
+When nothing differs, it says that nothing had to change.
 
 ## What the job is doing
 
@@ -412,7 +423,7 @@ The tests of `cook update` publish stand-in releases on the fake GitHub: the tes
 
 `plugin/skills/setup/get-cook.py` repeats how `cook update` checks a download, because it runs before there is a `cook`. Its test gives it stand-in releases and a `cook` built like a released one.
 
-Setup's `read-job.py` repeats the rules of `job/job.go`. A new setting needs a line there, in `plugin/skills/setup/job-files.md` and in `job/testdata/saved`, and the tests in `setup_test.go` compare them.
+Setup's `read-job.py` repeats the rules of `job/job.go`. A new setting needs a line there, an optional one also in `OPTIONAL` with its default, and one in `plugin/skills/setup/job-files.md` and in `job/testdata/saved`, and the tests in `setup_test.go` compare them.
 
 What `cook` makes of each state of an issue, a pull request, a run or the job is in [docs/states.md](docs/states.md). A new kind of work or a new state needs a row there and in `states_test.go`, or a test fails.
 

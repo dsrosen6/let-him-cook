@@ -22,7 +22,7 @@ hosts = ["proxy.golang.org", "storage.googleapis.com"]
 # Go isn't on the usual PATH.
 env = { PATH = "/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" }
 
-# Left as it is on 2026-12-27: the docs ask for a screenshot after each change to a
+# Left as it is on 2026-12-27: CLAUDE.md asks for a screenshot after each change to a
 # page. Builds can't make one, so nobody has seen a page before the pull request.
 
 [labels]

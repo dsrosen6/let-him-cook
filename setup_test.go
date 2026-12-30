@@ -130,8 +130,9 @@ func TestSetupReadsJobFilesLikeCook(t *testing.T) {
 		return string(out), err == nil
 	}
 	// The saved files have every setting, so a new one that the script doesn't know fails here.
-	if said, accepted := read(t, saved); !accepted {
-		t.Fatalf("the saved files are refused: %s", said)
+	const leftOut = "These settings aren't in them"
+	if said, accepted := read(t, saved); !accepted || strings.Contains(said, leftOut) {
+		t.Fatalf("the saved files are refused, or lack a setting: %s", said)
 	}
 
 	// The templates that setup fills in can be used as they are.
@@ -190,11 +191,18 @@ func TestSetupReadsJobFilesLikeCook(t *testing.T) {
 			files := maps.Clone(saved)
 			files[c.file] = c.text
 			_, err := job.Read(files)
-			if err == nil {
+			without, missing := strings.CutSuffix(c.name, " missing")
+			if err == nil && !missing {
 				return // so whatever the script says is right
 			}
 			places <- struct{}{}
 			defer func() { <-places }()
+			if err == nil { // an optional one, which setup offers in a repo that has a job
+				if said, accepted := read(t, files); !accepted || !strings.Contains(said, leftOut) || !strings.Contains(said, c.file+": "+without+", which then is ") {
+					t.Errorf("the script doesn't say that %s is left out: %s", without, said)
+				}
+				return
+			}
 			if said, accepted := read(t, files); accepted {
 				t.Errorf("the script accepts what cook refuses:\n%s\ncook: %v", said, err)
 			}

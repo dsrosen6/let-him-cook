@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Reads this repo and server, settles what would get in the way of building its ready issues on a schedule, writes the job files after a yes, installs cook, and leads through the first run to a schedule that is on.
+description: Reads this repo and server, settles what would get in the way of building its ready issues on a schedule, writes the job files after a yes, installs cook, and leads through the first run to a schedule that is on. In a repo that has a job, shows what is wrong or differs, and nothing else.
 disable-model-invocation: true
 ---
 
@@ -15,7 +15,7 @@ This is a guided conversation. Look up all you can, and ask only what a person h
 
 ## 1. Say what will happen
 
-First look for the job files in `.claude/let-him-cook/`: on the base branch, as GitHub has it, and in an open pull request that adds them. **When they are there, this setup was begun before.** Read [on-the-server.md](on-the-server.md), and go by its "Where it stands" in the place of what follows here. If they aren't:
+First look for the job files in `.claude/let-him-cook/`: on the base branch, as GitHub has it, and in an open pull request that adds them. **When they are there,** setup was begun before or the job works already. Read [again.md](again.md) and go by it in the place of all that follows here. It says which of these steps it uses. If they aren't:
 
 Say in a few sentences: you will read the repo and the server and run the checks in a copy, which can take as long as the checks do. Then you show what you found, go through what gets in the way, one thing at a time, and ask when to work and how to send messages. Then you show every file, and nothing in the repo, on GitHub or on the server changes before the person says yes to that. After it, you install `cook`, the person types one command in their own terminal, and one small issue is built as a trial. The schedule stays off until they turn it on. They can stop anywhere and type `/let-him-cook:setup` again later. Don't ask anything, go on.
 
@@ -40,9 +40,7 @@ When `gh` is missing or not signed in, ask for that first (`gh auth login`), bec
 
 ## 3. Read
 
-Read the job files in `.claude/let-him-cook/` first, if there are any. What they settle stays settled: take their values as the facts, and skip a clash that `instructions.md` works around or a dated comment in `repo.toml` leaves, unless what it is about has changed since.
-
-Then answer these five, and stop looking once each is answered. Sources are the docs for agents and what they link to, the README and contributing guide, task and package files, CI workflows, git hooks and GitHub.
+Answer these five, and stop looking once each is answered. Sources are the docs for agents and what they link to, the README and contributing guide, task and package files, CI workflows, git hooks and GitHub.
 
 **How changes land.** The base branch, and whether changes come by pull request or are pushed straight to it. The docs say, and recent commits and pull requests confirm. Read the branch rules (`repos/OWNER/REPO/rulesets` with each rule set, and `branches/BASE/protection`). An answer that names the plan means the plan has none. Look for what would refuse or undo the bot's work: a rule on all branches that asks for signed commits or certain names, a check that wants a person's sign-off or a signed agreement, and anything that merges, closes or assigns pull requests by itself.
 
@@ -54,7 +52,7 @@ Then answer these five, and stop looking once each is answered. Sources are the 
 
 **The server.** Whether `~/.local/bin` is on `PATH`, and whether another program called `cook` is there or comes first. Whether `cook` has been installed already (`~/.local/state/let-him-cook`) and has a job for another repo. Whether polkit is there (`systemctl cat polkit.service`).
 
-Also list the **files to lock**, which a job then can't change: the scripts and settings in the repo that workflows run or read, above all where a secret is at hand, git hooks, and Claude Code's settings and hooks (`.claude/settings.json`, `.claude/hooks`, and hook scripts elsewhere). A build that changes one of them could start commands on GitHub or in the person's own sessions. Workflow files and the job's own files are locked anyway, and a script that the person runs by hand stays open, because they read a change before they merge it.
+Also list the **files to lock**, which a job then can't change: the scripts and settings in the repo that workflows run or read, above all where a secret is at hand, git hooks, and Claude Code's settings and hooks (`.claude/settings.json` and `.claude/hooks`, also while they don't exist, and hook scripts elsewhere). A build that changes one of them could start commands on GitHub or in the person's own sessions. Workflow files and the job's own files are locked anyway, and a script that the person runs by hand stays open, because they read a change before they merge it.
 
 ### Trying the checks
 
@@ -130,16 +128,16 @@ What to recommend:
 | Something assigns pull requests by itself | Change it. `cook` leaves an assigned pull request alone, so it would never answer on one. |
 | Another tool builds the same ready issues | Leave the tool, and use only one of the two at a time. |
 
-A clash that the person leaves becomes a comment for `repo.toml`, with today's date, what was left, and what follows from it. Running setup again then skips it. Builds don't read that file, so when a check or step that the docs ask for is left out, also add a line to `instructions.md` that says so, or each pull request reports it:
+A clash that the person leaves becomes a comment for `repo.toml`, with today's date, what was left, the file that the rule is in, and what follows from it. Running setup again then skips it until that rule changes. Builds don't read that file, so when a check or step that the docs ask for is left out, also add a line to `instructions.md` that says so, or each pull request reports it:
 
 ```toml
-# Left as it is on 2026-12-27: the docs ask for a screenshot after each change to a
+# Left as it is on 2026-12-27: CLAUDE.md asks for a screenshot after each change to a
 # page. Builds can't make one, so nobody has seen a page before the pull request.
 ```
 
 ## 6. Ask the two questions
 
-One at a time. Skip one that existing job files or this conversation have answered.
+One at a time. Skip one that this conversation has answered.
 
 **When should it work?** The person answers in plain words, and you turn that into start times with "Schedules" in [job-files.md](job-files.md). Recommend every 15 minutes, day and night. Say in a few sentences:
 
