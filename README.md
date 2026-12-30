@@ -272,13 +272,18 @@ Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake 
 
 ## Setting up
 
-`/let-him-cook:setup`, typed in Claude Code in a clone of the repo, finds out what a job needs to know and what would get in its way. It reads the repo, GitHub and the server first, and asks only what it can't look up. So far it ends with a summary: it doesn't write the job files yet. The ones of [todomux](https://github.com/dsrosen6/todomux/tree/main/.claude/let-him-cook) are a working example.
+`/let-him-cook:setup`, typed in Claude Code in a clone of the repo, finds out what a job needs to know and what would get in its way. It reads the repo, GitHub and the server first, and asks only what it can't look up. Then it writes the job files. It doesn't install `cook` or turn the schedule on yet. The job files of [todomux](https://github.com/dsrosen6/todomux/tree/main/.claude/let-him-cook) are a working example.
 
 1. **It stops when the job can't work there,** and says why: no Linux with systemd 257 or newer, Claude Code not installed the native way, or a repo that isn't on github.com, is archived, or that you can't write to.
 2. **It shows the facts in one list,** each with its source, for you to correct in one reply.
 3. **It raises each clash by itself,** with a recommended choice: change the rule, work around it in the job's instructions or settings, or leave it.
+4. **It asks two questions:** when to work, in plain words, and how you want to hear that something needs you.
+5. **It shows the whole job:** every setting in plain words, what the job can never do, what no limit covers, and each file, label and commit exactly as it will be. One yes writes them, in the way that the repo works: a push to the base branch or a pull request. A no changes nothing.
+6. **It suggests changes to GitHub settings one by one,** such as a rule for the base branch. Each needs a yes of its own.
 
-It runs the checks once, in a fresh clone in a temporary folder, and changes nothing in the repo, on GitHub or on the server. `plugin/skills/setup/try-checks.py` does that much as the job unit would: with the usual `PATH`, an empty home folder, the umask 0077 and without Docker. It also lists the internet hosts that the checks ask for. It needs `python3`, and it isn't the job unit: `cook rehearse` shows whether the checks pass there.
+`plugin/skills/setup/read-job.py` reads the files before that yes, because there is no `cook` on the server yet. It refuses what `cook apply` would refuse, and shows in which hours of the next week new work can start.
+
+Setup runs the checks once, in a fresh clone in a temporary folder. `plugin/skills/setup/try-checks.py` does that much as the job unit would: with the usual `PATH`, an empty home folder, the umask 0077 and without Docker. It also lists the internet hosts that the checks ask for. A command that takes over an hour is ended and named. It needs `python3`, and it isn't the job unit: `cook rehearse` shows whether the checks pass there.
 
 ## What the job is doing
 
@@ -393,6 +398,8 @@ The stand-ins are the test program itself. Under the race detector they are a se
 A setting in the job unit comes with an attack in `jobunit/attacks.go` that fails without it, and a line in `TestSystemdRunInAWeakenedUnit` that shows so.
 
 The tests of `cook update` publish stand-in releases on the fake GitHub: the test program with a version, other job units or a setting that it doesn't know written after its end (`release_program_test.go`). One version of `cook` has another one take the steps of an update, as [ADR 0007](docs/adr/0007-each-version-says-what-it-needs.md) says, so those steps have to stay. A new optional setting is read with `has` in `job/job.go`, so that `cook update` can name it.
+
+Setup's `read-job.py` repeats the rules of `job/job.go`. A new setting needs a line there, in `plugin/skills/setup/job-files.md` and in `job/testdata/saved`, and the tests in `setup_test.go` compare them.
 
 What `cook` makes of each state of an issue, a pull request, a run or the job is in [docs/states.md](docs/states.md). A new kind of work or a new state needs a row there and in `states_test.go`, or a test fails.
 
