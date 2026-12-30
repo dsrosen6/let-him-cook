@@ -46,7 +46,8 @@ const (
 	// FollowUp continues a pull request that the runner opened, because of a new
 	// comment.
 	FollowUp Kind = iota
-	// Conflict continues one because it has a conflict with the base branch.
+	// Conflict continues one because it has a conflict with the base branch, or because the
+	// checks fail once the two are merged.
 	Conflict
 	// Build builds a ready issue.
 	Build
@@ -57,7 +58,8 @@ type Work struct {
 	Kind   Kind
 	Number int
 	Title  string
-	// about has the ids of the comments that a follow-up would answer, or of the conflict.
+	// about has the ids of the comments that a follow-up would answer, or of the conflict or
+	// the failed merge.
 	about string
 }
 
@@ -78,6 +80,9 @@ func (w Work) String() string {
 type Choice struct {
 	Next    Work      // its number is 0 when there is nothing to pick
 	Skipped []Skipped // lowest number first
+	// untested are the pull requests that may be work too, once the checks ran on them
+	// merged with the base branch.
+	untested []untestedMerge
 }
 
 // Skipped is work that isn't picked.
@@ -99,7 +104,7 @@ func (c Choice) Write(out io.Writer, repo string) {
 	case len(c.Skipped) > 0:
 		fmt.Fprintf(out, "Nothing in %s would be picked now.\n", repo)
 	default:
-		fmt.Fprintf(out, "Nothing in %s would be picked now, because no open issue has the ready label and no pull request of cook's has a new comment or a conflict.\n", repo)
+		fmt.Fprintf(out, "Nothing in %s would be picked now, because no open issue has the ready label and no pull request of cook's has a new comment, a conflict or checks that fail once it is merged.\n", repo)
 	}
 	if len(c.Skipped) > 0 {
 		fmt.Fprintln(out, "\nPassed over:")
@@ -112,7 +117,7 @@ func (c Choice) Write(out io.Writer, repo string) {
 // candidates is all that a choice depends on.
 type candidates struct {
 	followUps []Work
-	held      []Skipped // pull requests with a new comment or a conflict that can't be continued now
+	held      []Skipped // pull requests that can't be continued now, or still have to be tested
 	issues    []Marked
 	building  map[int]bool    // issues that a run has
 	writers   map[string]bool // whether an account has write access
@@ -149,10 +154,13 @@ func (r Runner) Pick(ctx context.Context) (Choice, error) {
 	if c.pulls, err = r.Tracker.OwnPulls(ctx); err != nil {
 		return Choice{}, fmt.Errorf("reading the open pull requests: %w", err)
 	}
-	if c.followUps, c.held, err = r.followUps(ctx, c.pulls, access, repo.Base); err != nil {
+	var untested []untestedMerge
+	if c.followUps, c.held, untested, err = r.followUps(ctx, c.pulls, access, repo); err != nil {
 		return Choice{}, err
 	}
-	return c.choose(r.Repo), nil
+	choice := c.choose(r.Repo)
+	choice.untested = untested
+	return choice, nil
 }
 
 // know finds out who has write access of those that an objection to an issue asks about.

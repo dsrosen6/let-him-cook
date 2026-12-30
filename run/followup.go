@@ -61,8 +61,8 @@ var errMoved = errors.New("the branch of the pull request changed in the meantim
 const mostRestarts = 2
 
 var (
-	// Both kinds of comment name the comments, the reviews and the conflict that a
-	// follow-up was about.
+	// Both kinds of comment name the comments, the reviews and the conflict or the failed
+	// merge that a follow-up was about.
 	// So nothing about them has to be remembered on the server.
 	repliedTo = regexp.MustCompile(`^` + hiddenTag + ` replied to ([^<>]*) -->`)
 	gaveUpOn  = regexp.MustCompile(`^` + hiddenTag + ` gave up on ([^<>]*) -->`)
@@ -163,41 +163,61 @@ func (p Pull) started() time.Time {
 	return p.Body.At
 }
 
-// followUps finds the pull requests with a comment or a conflict that no follow-up was
-// about yet, and those of them that can't be continued now.
-func (r Runner) followUps(ctx context.Context, own []OwnPull, access reader, base string) (order []Work, skipped []Skipped, err error) {
-	conflicts := &conflicts{runner: r, base: base}
+// followUps finds the pull requests with a comment, a conflict or a merge that fails the
+// checks that no follow-up was about yet, and those of them that can't be continued now.
+// The untested are those that the checks have to run on first, merged with the base branch.
+func (r Runner) followUps(ctx context.Context, own []OwnPull, access reader, repo job.Repo) (order []Work, skipped []Skipped, untested []untestedMerge, err error) {
+	conflicts := &conflicts{runner: r, repo: repo}
 	for _, o := range own {
 		// First, because a run that just ended replied before that.
 		_, going, err := holderOf(r.Home, r.Repo, o.Number)
 		if err != nil {
-			return nil, nil, fmt.Errorf("looking whether pull request %d is being continued: %w", o.Number, err)
+			return nil, nil, nil, fmt.Errorf("looking whether pull request %d is being continued: %w", o.Number, err)
 		}
 		pull, err := r.Tracker.Pull(ctx, o.Number)
 		if err != nil {
-			return nil, nil, fmt.Errorf("reading pull request %d: %w", o.Number, err)
+			return nil, nil, nil, fmt.Errorf("reading pull request %d: %w", o.Number, err)
 		}
 		said, err := access.said(ctx, pull)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if !pull.Open || pull.Issue == 0 {
 			continue
 		}
-		work, held, wish := Work{FollowUp, pull.Number, pull.Title, strings.Join(said.ids(), " ")}, false, "its new comments answered"
+		work, held, wish := Work{FollowUp, pull.Number, pull.Title, strings.Join(said.ids(), " ")}, "", "its new comments answered"
 		if !said.untried {
 			b, err := conflicts.of(ctx, pull)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
-			if len(b.conflicts) == 0 || said.handled[b.id()] {
+			if !b.needsMerge() && !b.untested || said.handled[b.id()] {
 				continue
 			}
 			calm, err := conflicts.isCalm(ctx)
 			if err != nil {
-				return nil, nil, fmt.Errorf("looking when something was last merged into %s: %w", base, err)
+				return nil, nil, nil, fmt.Errorf("looking when something was last merged into %s: %w", repo.Base, err)
 			}
-			work.Kind, work.about, held, wish = Conflict, b.id(), !calm, "its conflict resolved"
+			if b.untested {
+				if going || len(pull.Assignees) > 0 {
+					continue
+				}
+				if calm {
+					untested = append(untested, untestedMerge{pull.Number, b})
+				}
+				skipped = append(skipped, Skipped{Work: Work{Conflict, pull.Number, pull.Title, b.id()},
+					Why: fmt.Sprintf("The checks still have to run on it merged with %s, so wait, or have that done now with: cook run %d", repo.Base, pull.Number)})
+				continue
+			}
+			work.Kind, work.about, wish = Conflict, b.id(), "its conflict resolved"
+			has := "It has a conflict with " + repo.Base
+			if b.failed != nil {
+				wish, has = mergeRepaired, "Its checks fail once it is merged with "+repo.Base
+			}
+			if !calm {
+				held = fmt.Sprintf("%s, where something was merged less than %.0f minutes ago, so wait, or have it resolved now with: cook run %d",
+					has, calmFor.Minutes(), pull.Number)
+			}
 		}
 		switch {
 		case going:
@@ -206,33 +226,31 @@ func (r Runner) followUps(ctx context.Context, own []OwnPull, access reader, bas
 		case len(pull.Assignees) > 0:
 			skipped = append(skipped, Skipped{Work: work,
 				Why: fmt.Sprintf("It is assigned to %s, so unassign it to have %s.", strings.Join(pull.Assignees, ", "), wish)})
-		case held:
-			skipped = append(skipped, Skipped{Work: work,
-				Why: fmt.Sprintf("It has a conflict with %s, where something was merged less than %.0f minutes ago, so wait, or have it resolved now with: cook run %d",
-					base, calm.Minutes(), pull.Number)})
+		case held != "":
+			skipped = append(skipped, Skipped{Work: work, Why: held})
 		default:
 			order = append(order, work)
 		}
 	}
-	return order, skipped, nil
+	return order, skipped, untested, nil
 }
 
 // pullByHand returns the record of a follow-up that a person wants, or why there can be
 // none. The person is asked about a pull request that is assigned.
-func (r Runner) pullByHand(ctx context.Context, pull Pull, base string, confirmed func(doubt) error) (Record, error) {
+func (r Runner) pullByHand(ctx context.Context, pull Pull, repo job.Repo, confirmed func(doubt) error) (Record, error) {
 	switch {
 	case pull.Issue == 0:
 		return Record{}, unfit("the runner didn't open pull request %d, and it continues only its own", pull.Number)
 	case !pull.Open:
 		return Record{}, unfit("pull request %d is closed; reopen it to have it continued", pull.Number)
 	}
-	ids, err := r.openIDs(ctx, pull, base)
+	ids, untested, err := r.openIDs(ctx, pull, repo)
 	if err != nil {
 		return Record{}, err
 	}
-	if len(ids) == 0 {
+	if len(ids) == 0 && !untested {
 		return Record{}, unfit("pull request %d has no comment that waits for an answer, and no conflict with %s; say there what to do, then run this again",
-			pull.Number, base)
+			pull.Number, repo.Base)
 	}
 	if len(pull.Assignees) > 0 {
 		d := doubt{
@@ -276,13 +294,13 @@ func (r Runner) openPull(ctx context.Context) (Pull, error) {
 type followed struct {
 	Pull
 	said
-	branches    // with the conflicts that the run resolves
+	branches    // with the conflicts or the failure that the run is about
 	textLeftOut bool
 }
 
 // readPull copies the pull request as it is now, with the issue that it was built for.
 func (r Runner) readPull(ctx context.Context) (request, error) {
-	r.kept.head, r.kept.ids = "", nil
+	r.kept.head, r.kept.ids, r.kept.testing = "", nil, false
 	pull, err := r.openPull(ctx)
 	if err != nil {
 		return request{}, err
@@ -502,7 +520,7 @@ func (r Runner) update(ctx context.Context, theJob job.Job, f finished) error {
 	tag := repliedTag(f.IDs)
 	said := strings.TrimSpace(r.withoutPaths(f.Summary.Answer.Reply, f.Space))
 	if f.Conflict {
-		said = saidOfConflict(said, f.Base, r.kept.OnlyConflict, f.Commit != "")
+		said = r.kept.saidOfConflict(said, f.Base, f.Commit != "")
 	}
 	said = cmp.Or(said, answered)
 	reply, ok := fitted(func(most int) string { return harmless(contained(shortened(said, most))) }, maxBody-len(tag))
@@ -606,7 +624,10 @@ func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) erro
 		lookErr = nil // it doesn't start again
 	}
 	if lookErr == nil && r.kept.ids == nil { // it was stopped before it settled them
-		r.kept.ids, lookErr = r.openIDs(context.WithoutCancel(ctx), pull, r.kept.base)
+		var repo job.Repo
+		if repo, _, lookErr = r.approved(); lookErr == nil {
+			r.kept.ids, _, lookErr = r.openIDs(context.WithoutCancel(ctx), pull, repo)
+		}
 	}
 	if lookErr != nil {
 		return errors.Join(lookErr, err)
@@ -616,6 +637,8 @@ func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) erro
 	switch {
 	case e.question:
 		next = "Answer in a new comment"
+	case r.kept.testing && !r.kept.gaveUp:
+		next = "To have it tested again, wait for the next start"
 	case e.raise:
 		next = "Ask for less at a time, or " + raiseLimit + ". Then comment on this pull request"
 	}
@@ -629,6 +652,10 @@ func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) erro
 	case r.kept.pushed:
 		why = "The new commits are here, but the comments got no answer, because " + why
 	case e.refused:
+	case r.kept.testing:
+		why = "The checks on this pull request merged with " + prompt.Code(r.kept.base) + " didn't finish, because " + why
+	case r.kept.OnlyConflict && r.kept.FailedMerge:
+		why = "The merge with " + prompt.Code(r.kept.base) + " isn't repaired and nothing was pushed, because " + why
 	case r.kept.OnlyConflict:
 		why = "The conflict with " + prompt.Code(r.kept.base) + " isn't resolved and nothing was pushed, because " + why
 	default:
@@ -637,11 +664,14 @@ func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) erro
 	if kept {
 		why += keptOnServer
 	}
-	tag := gaveUpOnTag(r.kept.ids)
-	commentErr := r.comment(ctx, number, tag+"\n"+why+"\n\n"+next+".")
+	tag := ""
+	if len(r.kept.ids) > 0 {
+		tag = gaveUpOnTag(r.kept.ids) + "\n"
+	}
+	commentErr := r.comment(ctx, number, tag+why+"\n\n"+next+".")
 	if refusal, refused := errors.AsType[limit.Refusal](commentErr); refused {
 		err = errors.Join(err, commentErr)
-		commentErr = r.comment(ctx, number, tag+"\n"+refusal.Comment()+"\n\n"+next+".")
+		commentErr = r.comment(ctx, number, tag+refusal.Comment()+"\n\n"+next+".")
 	}
 	if commentErr != nil {
 		return errors.Join(err, fmt.Errorf("saying on pull request %d why the run ended: %w", number, commentErr))

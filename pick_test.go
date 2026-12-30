@@ -177,7 +177,7 @@ func TestRunWithoutANumberAndNothingToPick(t *testing.T) {
 	t.Parallel()
 	r := newRunnable(t)
 	r.hub.set(map[string]fakeIssue{"owner/repo#12": {title: "Export the list"}})
-	contains(t, r.must("run"), "Nothing in owner/repo would be picked now, because no open issue has the ready label and no pull request of cook's has a new comment or a conflict.")
+	contains(t, r.must("run"), "Nothing in owner/repo would be picked now, because no open issue has the ready label and no pull request of cook's has a new comment, a conflict or checks that fail once it is merged.")
 }
 
 func TestRunWithoutANumberKeepsToTheLimitOnPullRequests(t *testing.T) {

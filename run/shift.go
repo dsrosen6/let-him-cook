@@ -308,7 +308,8 @@ const (
 	nothingLeft = "Nothing is left to do."
 )
 
-// next makes one run and returns what it took. Over says why the shift is over, if it is,
+// next makes one run and returns what it took, or tests one pull request with the base
+// branch. Over says why the shift is over, if it is,
 // and the error the same if that isn't how a shift should end. The last work is what the
 // run before had.
 func (r Runner) next(ctx context.Context, jobName string, start note, last Work) (took Work, over string, why error) {
@@ -342,6 +343,10 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 		fmt.Fprintln(r.Out, err) // those issues aren't picked, so the others go on
 	}
 	work := choice.Next
+	if (work.Number == 0 || work.Kind == Build) && len(choice.untested) > 0 {
+		// One at a time, because each can take long. Then all is looked at again.
+		return last, "", r.testMerge(ctx, choice.untested[0])
+	}
 	if work.Number != 0 && !work.same(last) {
 		if held, err := r.heldBack(ctx, jobName, start); held != "" || err != nil {
 			if err == nil {

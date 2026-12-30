@@ -385,6 +385,7 @@ func (r *reviews) message(folder string, answer Answer, merge string) string {
 			Seen:    r.seen,
 			Branch:  r.checks.repo.Base,
 			Merge:   merge,
+			Clean:   r.request.pull != nil && r.request.pull.failed != nil,
 			Earlier: r.listed(true),
 			Added:   r.additions(),
 			Mark:    mark,

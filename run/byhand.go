@@ -68,7 +68,7 @@ func (r Runner) ByHand(ctx context.Context, number int, in io.Reader) error {
 	}
 	defer claim.Close()
 	r.correctLabels(ctx, repo.Labels, number)
-	record, err := r.wanted(ctx, number, repo.Base, func(d doubt) error { return confirm(ctx, in, r.Out, d.question()) })
+	record, err := r.wanted(ctx, number, repo, func(d doubt) error { return confirm(ctx, in, r.Out, d.question()) })
 	if err != nil {
 		return err
 	}
@@ -145,12 +145,12 @@ type doubt struct {
 func (d doubt) question() string { return d.says + "\n" + d.ask + " [y/N] " }
 
 // wanted returns the record of the run that a person wants, or why there can be none.
-func (r Runner) wanted(ctx context.Context, number int, base string, confirmed func(doubt) error) (Record, error) {
+func (r Runner) wanted(ctx context.Context, number int, repo job.Repo, confirmed func(doubt) error) (Record, error) {
 	standing, err := r.Tracker.Standing(ctx, number)
 	if errors.Is(err, ErrNoAccess) { // which is also so for a pull request
 		pull, pullErr := r.Tracker.Pull(ctx, number)
 		if pullErr == nil {
-			return r.pullByHand(ctx, pull, base, confirmed)
+			return r.pullByHand(ctx, pull, repo, confirmed)
 		}
 		if !errors.Is(pullErr, ErrNoAccess) {
 			err = pullErr

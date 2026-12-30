@@ -192,6 +192,9 @@ func fakeClaude(args []string) int {
 	case "merges and keeps the old workflow":
 		merge("checkout", "HEAD", "--", ".github/workflows/ci.yml")
 		answer(readServer("answer"))
+	case "merges and renumbers":
+		merge("mv", "migrations/12_users.sql", "migrations/13_users.sql")
+		answer(readServer("answer"))
 	case "merges and asks":
 		merge()
 		answer(`{"outcome":"question","title":"","question":"Which of both?",` + rest)

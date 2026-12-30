@@ -75,6 +75,9 @@ type Record struct {
 	Continues string `json:"continues,omitzero"`
 	// OnlyConflict says that such a run resolves a conflict and answers no comment.
 	OnlyConflict bool `json:"only_conflict,omitzero"`
+	// FailedMerge says that git sees no conflict there, and that the run is about the
+	// checks on the merge.
+	FailedMerge bool `json:"failed_merge,omitzero"`
 	// Skipped are the steps that the repo's docs ask for and that the finished work went
 	// without. It is nil when the run finished no commit, or an older version wrote this.
 	Skipped []string `json:"skipped,omitzero"`
@@ -85,6 +88,8 @@ func (r Record) Outcome() string {
 	switch {
 	case r.End == EndHandedOver && r.FollowUp:
 		return "ended without a push, and a comment on the pull request says why"
+	case r.End == EndAnswered && r.OnlyConflict && r.FailedMerge:
+		return "repaired the merge of the pull request with the base branch"
 	case r.End == EndAnswered && r.OnlyConflict:
 		return "resolved the conflict of the pull request"
 	}
@@ -114,8 +119,14 @@ func (r Record) work() Work {
 	return Work{Kind: Build, Number: r.Number, Title: r.Title}
 }
 
+// mergeRepaired is what a follow-up is for when the checks fail on the merge.
+const mergeRepaired = "its merge with the base branch repaired"
+
 // wish is what a follow-up is for.
 func (r Record) wish() string {
+	if r.OnlyConflict && r.FailedMerge {
+		return mergeRepaired
+	}
 	if r.OnlyConflict {
 		return "its conflict resolved"
 	}
@@ -286,6 +297,9 @@ type keeping struct {
 	head string
 	ids  []string
 	base string // the base branch
+	// testing says that the run is only about a merge that the checks still have to run
+	// on, and gaveUp that an earlier run gave up on that merge.
+	testing, gaveUp bool
 	// pushed says that its commits are on the pull request.
 	pushed bool
 	// leftover says that a workspace of the run couldn't be deleted.
