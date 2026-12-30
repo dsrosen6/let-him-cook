@@ -26,6 +26,8 @@ type Going struct {
 	Lists []list
 	// Shift says that a shift is going, which can be between two runs.
 	Shift bool
+	// Apart is what that shift does when it is no run.
+	Apart Apart
 	// Rehearsal says that a rehearsal is going, or about to.
 	Rehearsal bool
 }
@@ -56,7 +58,11 @@ func (g Going) Lines() []string {
 	if g.Rehearsal {
 		lines = append(lines, "a rehearsal, which starts no run")
 	} else if g.Shift && !slices.ContainsFunc(g.Runs, func(r Record) bool { return r.Scheduled }) {
-		lines = append(lines, "the shift of the schedule, which is between two runs")
+		is := "between two runs"
+		if g.Apart.What != "" {
+			is = g.Apart.What
+		}
+		lines = append(lines, "the shift of the schedule, which is "+is)
 	}
 	return lines
 }
@@ -78,6 +84,11 @@ func GoingOn(ctx context.Context, home, repo string) (g Going, err error) {
 	}
 	if g.Rehearsal, err = rehearsalIsGoing(home, repo); err != nil {
 		return Going{}, fmt.Errorf("looking for a rehearsal: %w", err)
+	}
+	if g.Shift {
+		if g.Apart, err = apartOf(home, repo); err != nil {
+			return Going{}, fmt.Errorf("looking what the shift does: %w", err)
+		}
 	}
 	if g.Lists, err = goingLists(ctx, home, repo); err != nil {
 		return Going{}, fmt.Errorf("looking for lists: %w", err)

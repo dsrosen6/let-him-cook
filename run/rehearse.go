@@ -219,7 +219,11 @@ func (r Runner) askForRehearsal(ctx context.Context, jobName, name string) (prog
 	if starting, err := schedule.IsStarting(ctx, r.Repo); err != nil {
 		return nil, err
 	} else if starting {
-		return nil, errors.New("a shift of the schedule is going, so no rehearsal was started; run cook rehearse again once it has ended")
+		is := "going"
+		if a, err := apartOf(r.Home, r.Repo); err == nil && a.What != "" {
+			is = a.What
+		}
+		return nil, fmt.Errorf("a shift of the schedule is %s, so no rehearsal was started; run cook rehearse again once it has ended", is)
 	}
 	says := rehearsalProgressPath(r.Home, r.Repo)
 	if err := os.WriteFile(says, nil, 0o600); err != nil {

@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -192,15 +194,163 @@ func TestMergesAreTestedBeforeIssuesAreBuilt(t *testing.T) {
 	}
 }
 
+// hangsOnce has the first check on a merge hang, and later ones not.
+func (r runnable) hangsOnce() {
+	r.t.Helper()
+	r.link("sleep")
+	r.setChecks([]string{`case "$(git log -1 --format=%s)" in "Try the merge")
+test -e "$STANDIN_SERVER/hanging" || { : > "$STANDIN_SERVER/hanging"; sleep 3600; } ;; esac`, oneTwelve}, nil)
+}
+
+// testsAMerge has a shift go that tests pull request 100 and hangs there.
+func (r runnable) testsAMerge() (id, before string) {
+	r.t.Helper()
+	id, before = r.numbered(startOfTests)
+	r.hangsOnce()
+	r.setClock(startOfTests.Add(hour))
+	r.elapse("crashes", 1)
+	r.waitFor("hanging")
+	return id, before
+}
+
+const testing100 = "testing pull request 100 merged with the base branch main"
+
+func TestPauseWhileTheScheduleTestsAMerge(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t)
+	r.hub.addIssue(13, "Another", "")
+	id, before := r.testsAMerge()
+	contains(t, r.status(hour), "is working.\n", "- the shift of the schedule, which is "+testing100, "The shift is running the checks on it merged with main now.",
+		"The shift that is going looks at it after what it does now.")
+
+	said := make(chan string, 1)
+	go func() {
+		out, _ := r.do("pause")
+		said <- out
+	}()
+	select {
+	case out := <-said:
+		contains(t, out, "The schedule of owner/repo is off", "The shift is "+testing100+". That ends by itself, and no run starts after it.", "cook pause --now")
+		lacks(t, out, "No scheduled run is going", "Waiting")
+	case <-time.After(time.Minute):
+		t.Fatal("cook pause waits for the test")
+	}
+	if !r.shiftIsGoing() {
+		t.Error("cook pause ended the shift")
+	}
+	out := r.status(hour)
+	contains(t, out, "is working and paused.\n", testing100, "The job is paused, so run cook resume.")
+	lacks(t, out, "The shift that is going looks at it")
+
+	out = r.must("pause", "--now")
+	contains(t, out, "Ending the shift, which is "+testing100+".", "The test has ended.", "the next start after cook resume makes it again")
+	lacks(t, out, "No scheduled run is going")
+	if r.shiftIsGoing() {
+		t.Error("the shift is still going")
+	}
+	r.noWorkspace()
+	r.waits(before)
+	if left := namesIn(t, r.state("runs")); len(left) > 0 {
+		t.Errorf("these folders of runs are left: %q", left)
+	}
+	for _, name := range []string{"apart", "merges/100.json"} {
+		if _, err := os.Stat(r.state(name)); !os.IsNotExist(err) {
+			t.Errorf("%s is there (%v)", name, err)
+		}
+	}
+	if len(r.hub.changed()) > 0 {
+		t.Errorf("cook changed GitHub: %q", r.hub.changed())
+	}
+	contains(t, r.must("pause", "--now"), "No scheduled run is going.")
+	contains(t, r.status(hour), "is paused.\n")
+
+	r.mustResume()
+	r.order()
+	r.at(2*hour, "in turn, merges and renumbers, builds")
+	if order := r.order(); order[0] != "check on Try the merge" {
+		t.Errorf("this ran: %q", order)
+	}
+	r.lastComment("replied to", id)
+	if r.hub.tip("users") == before {
+		t.Error("the merge wasn't repaired")
+	}
+}
+
+func TestRehearseWhileAMergeIsTested(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t)
+	r.testsAMerge()
+	out, err := r.do("rehearse")
+	if err == nil {
+		t.Error("cook rehearse succeeded")
+	}
+	contains(t, out, "a shift of the schedule is "+testing100+", so no rehearsal was started")
+	r.must("pause", "--now")
+}
+
+func TestRemovalWhileAMergeIsTested(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{"apply", "uninstall"} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			r := newScheduled(t)
+			r.testsAMerge()
+			r.deleteJob()
+			out, err := r.remove(command, removal{runs: "n"})
+			if err == nil {
+				t.Error("it was removed beneath the test")
+			}
+			contains(t, out, "In owner/repo, the shift of the schedule, which is "+testing100, "nothing was changed")
+			lacks(t, out, "between two runs")
+			contains(t, r.mustRemove(command, removal{runs: "e"}), testing100, "Nothing goes on any more.")
+			r.wantJob(false)
+			r.noWorkspace()
+		})
+	}
+}
+
+func TestUpdateOfRootPartsWaitsForTheTestOfAMerge(t *testing.T) {
+	t.Parallel()
+	u := newUpdatable(t, first)
+	u.testsAMerge()
+	u.publish(otherUnits)
+	over := u.waitsFor("owner/repo: the shift of the schedule, which is "+testing100, nil)
+	u.must("pause", "--now")
+	end := <-over
+	if end.err != nil {
+		t.Fatalf("cook update: %v\n%s", end.err, end.out)
+	}
+	contains(t, end.out, "To end it, run in a clone of that repo: cook pause --now")
+	u.wantVersion("0.2.0")
+}
+
+// The checks also run outside of a run when they failed on the base branch before.
+func TestPauseWhileABrokenJobIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t)
+	r.link("sleep")
+	r.setChecks([]string{`test ! -e "$STANDIN_SERVER/hang" || { : > "$STANDIN_SERVER/hanging"; sleep 3600; }; exit 1`}, nil)
+	contains(t, r.shift("builds"), "the job is broken until the checks pass")
+	if err := os.WriteFile(filepath.Join(r.madeUpServer.dir, "hang"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.elapse("builds", 1)
+	r.waitFor("hanging")
+	const again = "trying again what failed before"
+	contains(t, r.must("pause"), "The shift is "+again)
+	contains(t, r.must("status"), "the shift of the schedule, which is "+again)
+	out := r.must("pause", "--now")
+	contains(t, out, "Ending the shift, which is "+again, "The shift has ended.")
+	lacks(t, out, "No scheduled run is going")
+	r.noWorkspace()
+}
+
 // A test that was stopped has shown nothing, so the next start makes it again.
 func TestStopWhileAMergeIsTested(t *testing.T) {
 	t.Parallel()
 	r := newScheduled(t)
-	r.link("sleep")
 	id, before := r.numbered(startOfTests)
-	// The first check on a merge hangs, and later ones don't.
-	r.setChecks([]string{`case "$(git log -1 --format=%s)" in "Try the merge")
-test -e "$STANDIN_SERVER/hanging" || { : > "$STANDIN_SERVER/hanging"; sleep 3600; } ;; esac`, oneTwelve}, nil)
+	r.hangsOnce()
 	going := r.start("crashes", "100")
 	if err := going.Start(); err != nil {
 		t.Fatal(err)

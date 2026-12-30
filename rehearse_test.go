@@ -474,7 +474,9 @@ func TestPauseDuringARehearsal(t *testing.T) {
 	if !r.shiftIsGoing() {
 		t.Error("cook pause ended the rehearsal")
 	}
-	r.must("pause", "--now")
+	out := r.must("pause", "--now")
+	contains(t, out, "The rehearsal has ended.")
+	lacks(t, out, "No scheduled run is going")
 	if out, err := wait(); err == nil {
 		t.Errorf("cook rehearse succeeded:\n%s", out)
 	}

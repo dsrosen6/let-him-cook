@@ -17,7 +17,8 @@ func newPauseCmd(outside Outside) *cobra.Command {
 
 Run it in a clone of the repo. The scheduled run that is going finishes. With --now
 it ends too: its issue or pull request stays as it was, so a new run takes it once
-the schedule is on again.
+the schedule is on again. The same goes for the test of a pull request merged with
+the base branch, which is no run and starts none.
 
 Runs started by hand go on in both cases, and cook run still starts new ones.`,
 		Example: "  cook pause\n  cook pause --now",
@@ -28,12 +29,12 @@ Runs started by hand go on in both cases, and cook run still starts new ones.`,
 				return err
 			}
 			out := cmd.OutOrStdout()
-			runs, err := run.Pause(cmd.Context(), home, repo, now, out)
+			paused, err := run.Pause(cmd.Context(), home, repo, now, out)
 			if err != nil {
 				return err
 			}
 			scheduled := false
-			for _, r := range runs {
+			for _, r := range paused.Runs {
 				scheduled = scheduled || r.Scheduled
 				switch {
 				case !r.Scheduled:
@@ -45,7 +46,7 @@ Runs started by hand go on in both cases, and cook run still starts new ones.`,
 					writeState(out, r, outside.Clock.Now())
 				}
 			}
-			if !scheduled {
+			if !scheduled && !paused.Other {
 				fmt.Fprintln(out, "No scheduled run is going.")
 			}
 			return nil

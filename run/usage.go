@@ -288,7 +288,7 @@ func (r Runner) heldBack(ctx context.Context, jobName string, start note) (held 
 // takeReading has a session of its own report the usage, before a scheduled run.
 func (r Runner) takeReading(ctx context.Context, repo job.Repo, theJob job.Job) error {
 	fmt.Fprintln(r.Out, "A very short session reads how much of the usage limits is used.")
-	err := r.apart(ctx, repo, theJob, func(r Runner, space workspace.Workspace, _ string) error {
+	err := r.apart(ctx, repo, theJob, Apart{What: "reading how much of the usage limits is used"}, func(r Runner, space workspace.Workspace, _ string) error {
 		if err := space.Make(ctx); err != nil {
 			r.kept.leftover = true
 			return fmt.Errorf("making the workspace: %w", err)

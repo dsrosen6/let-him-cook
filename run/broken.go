@@ -217,7 +217,7 @@ func (r Runner) tryAgain(ctx context.Context, repo job.Repo, theJob job.Job, cau
 	default:
 		return nil // looking at the repo was enough
 	}
-	return r.apart(ctx, repo, theJob, func(r Runner, space workspace.Workspace, tip string) error {
+	return r.apart(ctx, repo, theJob, Apart{What: "trying again what failed before"}, func(r Runner, space workspace.Workspace, tip string) error {
 		checks := checks{runner: r, space: space, tip: tip, repo: repo, limit: theJob.ChecksLimit}
 		switch cause {
 		case ChecksFail:
@@ -237,8 +237,10 @@ func (r Runner) tryAgain(ctx context.Context, repo job.Repo, theJob job.Job, cau
 }
 
 // apart does something in the job unit that is no run: it touches no issue or pull
-// request and has no record. The workspace isn't made yet, and tip is its commit.
-func (r Runner) apart(ctx context.Context, repo job.Repo, theJob job.Job, do func(r Runner, space workspace.Workspace, tip string) error) error {
+// request and has no record. Until it has cleaned up, the other commands can tell what it
+// is. The workspace isn't made yet, and tip is its commit.
+func (r Runner) apart(ctx context.Context, repo job.Repo, theJob job.Job, what Apart, do func(r Runner, space workspace.Workspace, tip string) error) error {
+	defer r.noteApart(what)()
 	r = r.aside()
 	space, tip, _, err := r.workspace(ctx, repo, theJob.Name, nil)
 	if err != nil {

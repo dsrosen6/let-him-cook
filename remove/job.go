@@ -147,6 +147,9 @@ func Quiet(ctx context.Context, home, repo string) error {
 	if g.Rehearsal {
 		return fmt.Errorf("a rehearsal of %s started in the meantime", repo)
 	}
+	if g.Shift && len(g.Runs) == 0 {
+		return fmt.Errorf("a shift of the schedule of %s started in the meantime", repo)
+	}
 	if g.Any() {
 		return fmt.Errorf("a run of %s started in the meantime", repo)
 	}
