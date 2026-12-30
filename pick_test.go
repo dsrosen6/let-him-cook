@@ -39,9 +39,6 @@ func (g *fakeGitHub) queryMarked(w http.ResponseWriter, label string, after *str
 		for _, name := range issue.editedBy {
 			edits = append(edits, edit(name))
 		}
-		labeling := func(at, by, label string) any {
-			return map[string]any{"createdAt": at, "actor": account(by), "label": map[string]string{"name": label}}
-		}
 		text := g.text(issue.fakeText)
 		answer := g.standing(number, issue)
 		maps.Copy(answer, map[string]any{
@@ -177,7 +174,7 @@ func TestRunWithoutANumberAndNothingToPick(t *testing.T) {
 	t.Parallel()
 	r := newRunnable(t)
 	r.hub.set(map[string]fakeIssue{"owner/repo#12": {title: "Export the list"}})
-	contains(t, r.must("run"), "Nothing in owner/repo would be picked now, because no open issue has the ready label and no pull request of cook's has a new comment, a conflict or checks that fail once it is merged.")
+	contains(t, r.must("run"), "Nothing in owner/repo would be picked now, because no open issue and no pull request of cook's has the ready label, and none of those pull requests has a conflict or checks that fail once it is merged.")
 }
 
 func TestRunWithoutANumberKeepsToTheLimitOnPullRequests(t *testing.T) {
@@ -247,4 +244,9 @@ func TestScheduleHandsAnEditedIssueBack(t *testing.T) {
 	r.shift("builds")
 	r.onlyComment(out)
 	r.wantBuilt(11, 13, 12)
+}
+
+// labeling is the event in which somebody added a label.
+func labeling(at, by, label string) any {
+	return map[string]any{"createdAt": at, "actor": account(by), "label": map[string]string{"name": label}}
 }

@@ -91,7 +91,7 @@ func TestStatusOfAnIdleJob(t *testing.T) {
 	out = r.status(30 * time.Minute)
 	inOrder(t, out, "is idle.", "Last start: 2026-12-27 12:00. It ended at 2026-12-27 12:00: Nothing is left to do.",
 		"5-hour window: ", "as reported ", "Waits on a person:\n  100: ", "Read the pull request, then merge or close it.")
-	contains(t, out, "No issue is ready, and no pull request")
+	contains(t, out, "No issue and no pull request of cook's is ready")
 	lacks(t, out, "What needs you")
 }
 
@@ -340,7 +340,7 @@ func TestStatusWorksWithoutGitHub(t *testing.T) {
 		"This couldn't be read:\n  - What waits on a person and what is ready: ")
 	r.hub.fail("labelled", 100)
 	out := r.status(0)
-	contains(t, out, "- What waits on a person: ", "No issue is ready")
+	contains(t, out, "- What waits on a person: ", "No issue and no pull request of cook's is ready")
 	lacks(t, out, "Nothing waits on a person")
 }
 

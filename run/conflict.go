@@ -161,7 +161,7 @@ type untestedMerge struct {
 }
 
 // testMerge is merge outside of a run. It uses no session, and changes nothing on GitHub
-// but the waiting label.
+// but the labels that say whose turn it is.
 func (r Runner) testMerge(ctx context.Context, m untestedMerge) error {
 	repo, theJob, err := r.approved()
 	if err != nil {
@@ -173,7 +173,7 @@ func (r Runner) testMerge(ctx context.Context, m untestedMerge) error {
 		return checks.merge(ctx, m.number, &m.branches)
 	})
 	if err == nil { // at once, because the shift can end before its next choice
-		r.correctWaiting(ctx, m.number)
+		r.correctTurns(ctx, m.number)
 	}
 	return err
 }
@@ -244,24 +244,29 @@ func (c *conflicts) isCalm(ctx context.Context) (bool, error) {
 // error is that there is neither. When the merge is still untested after this, the run has
 // to test it and decide again.
 func (r Runner) decide(pull *followed, base string) error {
-	// With a new comment, everything that is still open counts again.
-	comments := len(pull.unanswered) > 0 && (!r.Scheduled || pull.untried)
-	before := pull.handled[pull.id()]
-	if r.Scheduled && !comments && before {
+	// With comments to answer, everything that is still open counts again. A person who
+	// started the run needs no label to hand them over.
+	comments := len(pull.unanswered) > 0 && (!r.Scheduled || pull.coversComments(pull.said))
+	_, before := pull.handled[pull.id()]
+	if r.Scheduled && !comments && !pull.covers(pull.said, pull.id()) {
 		pull.conflicts, pull.failed, pull.untested = nil, nil, false
 	}
 	if comments && !before {
 		pull.untested = false // the comments don't wait for that, and a later start does it
 	}
 	if !comments && !pull.needsMerge() && !pull.untested {
-		why := fmt.Sprintf("pull request %d has no new comment and no new conflict with %s", pull.Number, base)
+		has := "no new comment"
+		if len(pull.unanswered) > 0 {
+			has = "no new comment that a person handed over with the label " + r.kept.ready
+		}
+		why := fmt.Sprintf("pull request %d has %s and no new conflict with %s", pull.Number, has, base)
 		if pull.passed {
 			why += ", and the checks pass once the two are merged"
 		}
 		return cancelledError{fmt.Errorf("the run was cancelled, because %s", why)}
 	}
 	if !comments {
-		// A run gave up on those, and only their author can say more.
+		// Nobody handed those over, or a run gave up on them and nobody did so since.
 		pull.earlier = slices.SortedStableFunc(slices.Values(slices.Concat(pull.unanswered, pull.earlier)),
 			func(a, b Comment) int { return a.At.Compare(b.At) })
 		pull.unanswered = nil

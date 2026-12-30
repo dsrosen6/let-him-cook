@@ -234,12 +234,12 @@ func TestABrokenBaseBranchIsNoticedBeforeAFollowUp(t *testing.T) {
 	t.Parallel()
 	r := newScheduled(t)
 	r.opened("says", nil)
-	r.hub.commentOnPull(comments("Do it.")...)
+	r.hub.handOver(comments("Do it.")...)
 	tip := r.hub.tip(r.hub.pull().Head)
 	r.setChecks([]string{failingCheck}, nil)
 	contains(t, r.at(time.Hour, "continues"), "the run of pull request 100 ended", "The job is broken, and issue 500 says so.")
 	contains(t, r.report().body, "A command in `checks` fails on the base branch `main`.")
-	r.waits(tip)
+	r.stays(tip)
 	if n := len(r.hub.pull().comments); n != 1 {
 		t.Errorf("the pull request has %d comments", n)
 	}

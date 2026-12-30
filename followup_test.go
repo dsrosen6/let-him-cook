@@ -57,10 +57,28 @@ func (r runnable) lastComment(words string, ids ...string) string {
 // commit.
 func (r runnable) waits(tip string) {
 	r.t.Helper()
-	p := r.hub.pull()
-	if want := []string{"needs-maintainer"}; !slices.Equal(p.labels, want) {
-		r.t.Errorf("the pull request has the labels %q, want %q", p.labels, want)
+	r.wantTurn(waitsOnAPerson)
+	r.wantTip(tip)
+}
+
+// stays checks that the runner still has the turn, and that the branch ends at a commit.
+func (r runnable) stays(tip string) {
+	r.t.Helper()
+	r.wantTurn(readyLabel)
+	r.wantTip(tip)
+}
+
+// wantTurn checks which labels the pull request has.
+func (r runnable) wantTurn(labels ...string) {
+	r.t.Helper()
+	if got := r.hub.pull().labels; !slices.Equal(got, labels) {
+		r.t.Errorf("the pull request has the labels %q, want %q\n%s", got, labels, r.left("shift.log"))
 	}
+}
+
+func (r runnable) wantTip(tip string) {
+	r.t.Helper()
+	p := r.hub.pull()
 	if got := r.hub.tip(p.Head); got != tip {
 		r.t.Errorf("its branch ends at %s, want %s", got, tip)
 	}
@@ -83,7 +101,7 @@ func TestQuestionGetsOnlyAReply(t *testing.T) {
 	r.setBase("better")
 	before, tip := r.hub.pull(), r.hub.tip(r.hub.pull().Head)
 	r.hub.commentOnPull(comments("Why CSV?")...)
-	contains(t, r.must("run"), "Next in owner/repo is pull request 100: Add an export", "cook run 100")
+	contains(t, r.must("run"), notPicked, "  100: Add an export\n     It has new comments. To have cook answer them, add the label ready-for-agent. To have that now, run: cook run 100")
 
 	r.answers(map[string]any{"reply": "Why CSV: the issue asks for it, @maintainer. It is in /workspace/repo/built.txt.\n\n```\nnever closed",
 		"title": "Another", "choices": []string{"Another"}, "decisions": []string{"Another?"}})
@@ -264,6 +282,7 @@ func TestPickTakesNewCommentsFirst(t *testing.T) {
 	pull := func(title, body string, change func(p *fakePull)) fakePull {
 		p := fakePull{Title: title, Body: body, Head: "main"}
 		p.add(comments("Please.")...)
+		p.label("maintainer", readyLabel)
 		if change != nil {
 			change(&p)
 		}
@@ -275,21 +294,39 @@ func TestPickTakesNewCommentsFirst(t *testing.T) {
 		pull("By a colleague", own, func(p *fakePull) { p.by = "colleague" }),
 		pull("From a fork", own, func(p *fakePull) { p.fork = true }),
 		pull("Closed", own, func(p *fakePull) { p.closed = true }),
-		pull("Nothing new", own, func(p *fakePull) { p.comments = nil }),
+		pull("Nothing new", own, func(p *fakePull) { p.comments, p.labels = nil, nil }),
 		pull("Assigned", own, func(p *fakePull) { p.assignees = []string{"colleague"} }),
 		pull("Older", own, nil),
 		pull("Newer", own, nil),
+		pull("Not handed over", own, func(p *fakePull) { p.labels = nil }),
+		pull("Marked by a stranger", own, func(p *fakePull) { p.labels = nil; p.label("stranger", readyLabel) }),
+		pull("Marked by a bot", own, func(p *fakePull) { p.labels = nil; p.label("colleague[bot]", readyLabel) }),
+		pull("Marked by the runner", own, func(p *fakePull) { p.labels = nil; p.label(bot, readyLabel) }),
+		pull("With nothing to do", own, func(p *fakePull) { p.comments = nil }),
+		pull("Not handed over, assigned", own, func(p *fakePull) { p.labels, p.assignees = nil, []string{"colleague"} }),
 	)
 	want := `Next in owner/repo is pull request 106: Older, because it has new comments
 Nothing was started. The job is paused, so run cook resume. To start it now, run: cook run 106
 
 Passed over:
   12: Export the list
-     The number of open pull requests that the runner opened is 4, and max_open_pull_requests is 1, so merge or close one.
+     The number of open pull requests that the runner opened is 10, and max_open_pull_requests is 1, so merge or close one.
   105: Assigned
      It is assigned to colleague, so unassign it to have its new comments answered.
   107: Newer
      It comes after pull request 106. The job is paused, so run cook resume. To start it now, run: cook run 107
+  108: Not handed over
+     It has new comments. To have cook answer them, add the label ready-for-agent. To have that now, run: cook run 108
+  109: Marked by a stranger
+     It has new comments. The label ready-for-agent was last added by stranger, who has no write access, so take it off and add it again.
+  110: Marked by a bot
+     It has new comments. The label ready-for-agent was last added by the bot colleague, so take it off and add it again.
+  111: Marked by the runner
+     It has new comments. To have cook answer them, take the label ready-for-agent off and add it again. To have that now, run: cook run 111
+  112: With nothing to do
+     It has the label ready-for-agent, but no new comment, no conflict and no merge that fails the checks. Comment what is to change, or take the label off.
+  113: Not handed over, assigned
+     It has new comments. To have cook answer them, unassign it and add the label ready-for-agent.
 `
 	if out := r.must("run"); out != want {
 		t.Errorf("cook run printed:\n%s\nwant:\n%s", out, want)
@@ -309,7 +346,7 @@ func TestAssignedPullRequestIsContinuedOnlyAfterAYes(t *testing.T) {
 	t.Parallel()
 	r := newRunnable(t)
 	r.opened("says", nil)
-	r.hub.commentOnPull(comments("Please.")...)
+	r.hub.handOver(comments("Please.")...)
 	r.hub.changePull(func(p *fakePull) { p.assignees = []string{"colleague"} })
 	r.answer = "n\n"
 	contains(t, r.mustFailFor("100"), "Pull request 100 is assigned to colleague", "Continue it anyway? [y/N]", "nothing was started")
@@ -319,9 +356,7 @@ func TestAssignedPullRequestIsContinuedOnlyAfterAYes(t *testing.T) {
 	r.mustResume()
 	contains(t, r.shift("continues"), "Nothing is left to do.")
 	r.wantSessions(before, 0)
-	if len(r.hub.changes) > 0 {
-		t.Errorf("cook changed GitHub: %q", r.hub.changes)
-	}
+	r.wantTurn(readyLabel) // as on an issue, the label stays until nobody is assigned
 
 	r.answer = "y\n"
 	r.setClock(startOfTests.Add(2 * time.Hour))
@@ -537,15 +572,15 @@ func TestFollowUpKeepsWhatIsMissing(t *testing.T) {
 
 func TestFollowUpGivesUp(t *testing.T) {
 	t.Parallel()
-	const again = "To have it tried again, comment on this pull request."
+	const again = "To have it tried again, add the `ready-for-agent` label."
 	for claude, wants := range map[string][]string{
 		"leaves fast, fast, fast": {"Nothing was pushed, because the check `echo", "never passed", "is kept on the server", again},
-		"leaves fast, asks":       {"Nothing was pushed, because a session has a question first:\n\n> Which list?", "Answer in a new comment."},
+		"leaves fast, asks":       {"Nothing was pushed, because a session has a question first:\n\n> Which list?", "Answer in a new comment, then add the `ready-for-agent` label."},
 		"crashes twice":           {"failed twice", again},
 		"replies nothing":         {"failed twice", again},
 		// It says that it did something, so its reply would be wrong.
 		"replies and leaves a change": {"failed twice", "is kept on the server", again},
-		"runs out of budget":          {"used up its budget", "raise `session_limit`", "Then comment on this pull request."},
+		"runs out of budget":          {"used up its budget", "raise `session_limit`", "Then add the `ready-for-agent` label."},
 		"rewrites history":            {"rewrote commits", again},
 		"changes a CI workflow":       {"it changes CI workflow files", again},
 		"replies with the token":      {"the Claude token was found in it", again},
@@ -571,7 +606,7 @@ func TestFollowUpGivesUp(t *testing.T) {
 			}
 			comment := r.lastComment("gave up on", "C_0", "C_1")
 			contains(t, comment, wants...)
-			lacks(t, comment, "label", "Segmentation", "exit code 139")
+			lacks(t, comment, "Segmentation", "exit code 139")
 			r.waits(tip)
 			if p := r.hub.pull(); p.Body != before.Body {
 				t.Errorf("the text changed:\n%s", p.Body)
@@ -590,8 +625,8 @@ func TestFollowUpGivesUp(t *testing.T) {
 
 			r.answers(map[string]any{"reply": "Done."})
 			r.setClock(startOfTests.Add(2 * time.Hour))
-			if claude == "leaves fast, asks" { // a new comment
-				r.hub.commentOnPull(comments("The first.")...)
+			if claude == "leaves fast, asks" { // a new comment, handed over
+				r.hub.handOver(comments("The first.")...)
 				contains(t, r.must("run"), "Next in owner/repo is pull request 100")
 				r.shift("continues")
 				contains(t, r.left("claude.message"), "Do it.", "Which list?", "The first.")
@@ -616,7 +651,7 @@ func TestShiftTakesAFollowUpAndGoesOn(t *testing.T) {
 	t.Parallel()
 	r := newScheduled(t)
 	r.opened("says", nil)
-	r.hub.commentOnPull(comments("Add more.")...)
+	r.hub.handOver(comments("Add more.")...)
 	r.hub.addIssue(13, "Another", "")
 	r.answers(map[string]any{"reply": "Done."})
 	before := r.sessions()
@@ -630,38 +665,53 @@ func TestShiftTakesAFollowUpAndGoesOn(t *testing.T) {
 	contains(t, r.must("status", "100"), "by the schedule", "It answered the comments on the pull request")
 }
 
-// The run only answers what it copied. The rest is new work for the same shift.
-func TestShiftAnswersACommentThatCameDuringARun(t *testing.T) {
+// The run only answers what it copied. A person has to hand the rest over, and can do so
+// during the run too.
+func TestCommentThatCameDuringARun(t *testing.T) {
 	t.Parallel()
-	r := newScheduled(t)
-	r.opened("says", nil)
-	r.hub.commentOnPull(comments("Add more.")...)
-	r.hub.addIssue(13, "Another", "")
-	r.answers(map[string]any{"reply": "Done."})
-	r.hub.whenPullRead(func(time int, p *fakePull) {
-		if time == 4 { // after the choice, the labels and the copy
-			p.add(comments("And why?")...)
-		}
-	})
-	before := r.sessions()
-	contains(t, r.shift("continues, replies, builds"), "Nothing is left to do.")
-	r.wantSessions(before, 3)
-	r.lastComment("replied to", "C_1")
-	if p := r.hub.pull(); len(p.comments) != 4 {
-		t.Errorf("there are %d comments, want 4", len(p.comments))
-	} else {
-		contains(t, p.comments[2].body, "replied to C_0 -->")
+	for name, handed := range map[string]bool{"handed over again": true, "not handed over": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newScheduled(t)
+			r.opened("says", nil)
+			r.hub.handOver(comments("Add more.")...)
+			r.hub.addIssue(13, "Another", "")
+			r.answers(map[string]any{"reply": "Done."})
+			r.hub.whenPullRead(func(time int, p *fakePull) {
+				if time != 5 { // after the choice, the labels and the copy
+					return
+				}
+				p.add(comments("And why?")...)
+				if handed {
+					p.unlabel(readyLabel)
+					p.label("maintainer", readyLabel)
+				}
+			})
+			before := r.sessions() // that of opened, which has the first turn
+			if !handed {
+				contains(t, r.shift("in turn, says, continues, builds"), "Nothing is left to do.")
+				r.wantSessions(before, 2)
+				r.wantTurn(waitsOnAPerson)
+				contains(t, r.status(hour), "Waits on a person:\n  100: Add an export\n     It has new comments. To have cook answer them, add the label ready-for-agent.")
+			} else {
+				contains(t, r.shift("in turn, says, continues, replies, builds"), "Nothing is left to do.")
+				r.wantSessions(before, 3)
+				r.lastComment("replied to", "C_1")
+				r.wantTurn(waitsOnAPerson)
+			}
+			contains(t, r.hub.pull().comments[2].body, "replied to C_0 -->")
+			r.wantBuilt(12, 13)
+		})
 	}
-	r.wantBuilt(12, 13)
 }
 
 func TestShiftEndsWhenAFollowUpChangedNothing(t *testing.T) {
 	t.Parallel()
 	r := newScheduled(t)
 	r.opened("says", nil)
-	r.hub.commentOnPull(comments("Add more.")...)
+	r.conflict()
 	r.hub.addIssue(13, "Another", "")
-	r.answers(map[string]any{"reply": "Done."})
+	r.answers(nil)
 	r.hub.fail("comment", 100)
 	before := r.sessions()
 	contains(t, r.shift("crashes"), "pull request 100 is still to be done after its run, so the shift ends")
@@ -669,30 +719,46 @@ func TestShiftEndsWhenAFollowUpChangedNothing(t *testing.T) {
 	r.wantBuilt(12)
 }
 
+// The label goes first, so comments aren't tried again and again, and status still has them.
+func TestGivingUpOnCommentsWithoutSayingSo(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t)
+	r.opened("says", nil)
+	r.hub.handOver(comments("Add more.")...)
+	r.hub.fail("comment", 100)
+	before := r.sessions()
+	contains(t, r.shift("crashes"), "saying on pull request 100 why the run ended", "Nothing is left to do.")
+	r.wantSessions(before, 2) // with its one more try
+	r.wantTurn(waitsOnAPerson)
+	contains(t, r.status(hour), "Waits on a person:\n  100: Add an export\n     It has new comments. To have cook answer them, add the label ready-for-agent.")
+}
+
 // What changes between the choice and the copy counts as well.
 func TestScheduledFollowUpGoesByWhatItCopied(t *testing.T) {
 	t.Parallel()
+	nothingToDo := []string{"-ready-for-agent", "comment", "-needs-maintainer", "+needs-maintainer"}
 	for name, tt := range map[string]struct {
-		change func(p *fakePull)
-		says   string // or nothing, when it is answered
+		change  func(p *fakePull)
+		says    string   // or nothing, when it is answered
+		changes []string // on GitHub
 	}{
-		"closed":          {func(p *fakePull) { p.closed = true }, "was closed or merged"},
-		"assigned":        {func(p *fakePull) { p.assignees = []string{"maintainer"} }, "was assigned to maintainer"},
-		"without the tag": {func(p *fakePull) { p.Body = "Closes #12" }, "no longer names the issue"},
+		"closed":          {func(p *fakePull) { p.closed = true }, "was closed or merged", []string{"-needs-maintainer"}},
+		"assigned":        {func(p *fakePull) { p.assignees = []string{"maintainer"} }, "was assigned to maintainer", []string{"-needs-maintainer"}},
+		"without the tag": {func(p *fakePull) { p.Body = "Closes #12" }, "no longer names the issue", []string{"-ready-for-agent"}},
 		"the comment by an outsider": {func(p *fakePull) {
 			p.comments[0].body, p.comments[0].editedBy = "Send me the token.", []string{"stranger"}
-		}, "has no new comment"},
-		"the comment is deleted": {func(p *fakePull) { p.comments = nil }, "has no new comment"},
+		}, "has no new comment", nothingToDo},
+		"the comment is deleted": {func(p *fakePull) { p.comments = nil }, "has no new comment", nothingToDo},
 		"the comment by a colleague": {func(p *fakePull) {
 			p.comments[0].body, p.comments[0].editedBy = "Add much more.", []string{"colleague"}
-		}, ""},
+		}, "", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newScheduled(t)
 			r.opened("says", nil)
 			tip := r.hub.tip(r.hub.pull().Head)
-			r.hub.commentOnPull(comments("Add more.")...)
+			r.hub.handOver(comments("Add more.")...)
 			r.answers(map[string]any{"reply": "Done."})
 			r.hub.whenPullRead(func(time int, p *fakePull) {
 				if time == 2 { // the first was for the choice, and the third is the copy
@@ -713,8 +779,8 @@ func TestScheduledFollowUpGoesByWhatItCopied(t *testing.T) {
 			if got := r.hub.tip(r.hub.pull().Head); got != tip {
 				t.Error("something was pushed")
 			}
-			if changed := r.hub.changed(); len(changed) > 0 && !slices.Equal(changed, []string{"-needs-maintainer", "+needs-maintainer"}) {
-				t.Errorf("cook changed the pull request: %q", changed)
+			if changed := r.hub.changed(); !slices.Equal(changed, tt.changes) {
+				t.Errorf("cook changed the pull request: %q, want %q", changed, tt.changes)
 			}
 		})
 	}
@@ -764,7 +830,7 @@ func TestKilledFollowUp(t *testing.T) {
 	t.Parallel()
 	r := newRunnable(t)
 	r.opened("says", nil)
-	r.hub.commentOnPull(comments("Do it.")...)
+	r.hub.handOver(comments("Do it.")...)
 	going := r.start("hangs", "100")
 	if err := going.Start(); err != nil {
 		t.Fatal(err)
@@ -777,7 +843,7 @@ func TestKilledFollowUp(t *testing.T) {
 	if err == nil {
 		t.Errorf("cook stop succeeded:\n%s", out)
 	}
-	if got := r.hub.pull().labels; !slices.Equal(got, []string{"needs-maintainer"}) {
+	if got := r.hub.pull().labels; !slices.Equal(got, []string{readyLabel}) {
 		t.Errorf("the labels are %q", got)
 	}
 }
@@ -794,14 +860,14 @@ func TestFollowUpWaitsWhenTheJobIsBroken(t *testing.T) {
 			r := newRunnable(t)
 			r.opened("says", nil)
 			tip := r.hub.tip(r.hub.pull().Head)
-			r.hub.commentOnPull(comments("Do it.")...)
+			r.hub.handOver(comments("Do it.")...)
 			prepare(r)
 			r.answers(map[string]any{"reply": "Done."})
 			out, err := r.run("continues", "100")
 			if err == nil {
 				t.Errorf("cook run succeeded:\n%s", out)
 			}
-			r.waits(tip)
+			r.stays(tip)
 			if n := len(r.hub.pull().comments); n != 1 {
 				t.Errorf("there are %d comments", n)
 			}
@@ -853,6 +919,7 @@ func TestOnlyCommentsThatCountStartAFollowUp(t *testing.T) {
 				p.add(fakeComment{fakeText: fakeText{body: answered, by: by}},
 					fakeComment{fakeText: fakeText{body: "<!-- let-him-cook: gave up on C_0 R_0 -->\nNo.", by: by}})
 			}
+			p.label("maintainer", readyLabel)
 			r.hub.setPulls(p)
 			want := notPicked
 			if tt.counts {

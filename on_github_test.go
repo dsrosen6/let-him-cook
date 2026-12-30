@@ -239,6 +239,19 @@ func TestOnGitHubCommentsOnAPullRequest(t *testing.T) {
 		t.Errorf("the branch adds the commits %q", got)
 	}
 	contains(t, o.mustFailFor(strconv.Itoa(p.Number)), "has no comment that waits for an answer")
+
+	// What a person hands over with the label is picked, and nothing without it.
+	number := strconv.Itoa(p.Number)
+	o.comment(p.Number, "Why?")
+	contains(t, o.must("run"), number+": Add more\n     It has new comments. To have cook answer them, add the label ready-for-agent.")
+	o.need(o.person.call(http.MethodPost, "/issues/"+number+"/labels", map[string]any{"labels": []string{"ready-for-agent"}}, nil))
+	contains(t, o.must("run"), "Next in "+o.person.repo+" is pull request "+number+": Add more, because it has new comments")
+	o.later(hour)
+	o.answers(map[string]any{"reply": "Because."})
+	o.mustRun("replies", number)
+	if got := o.onlyPull().labels(); !slices.Equal(got, []string{"needs-maintainer"}) {
+		t.Errorf("the pull request has the labels %q", got)
+	}
 }
 
 // The base branch's own changes to workflow files come in with the merge.

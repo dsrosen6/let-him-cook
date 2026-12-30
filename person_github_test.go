@@ -173,6 +173,13 @@ func (g *fakeGitHub) letIn() *scratchState {
 		g.issues[name(number)] = issue
 		return http.StatusOK, labels(send.Labels)
 	})
+	on("POST /issues/{number}/labels", func(number int, send sent) (int, any) { // only of pull requests
+		p := pull(number)
+		for _, label := range send.Labels {
+			p.label("maintainer", label)
+		}
+		return http.StatusOK, labels(p.labels)
+	})
 	on("POST /issues/{number}/sub_issues", func(number int, send sent) (int, any) {
 		child := name(send.SubID - idOf(0))
 		issue := g.issues[child]

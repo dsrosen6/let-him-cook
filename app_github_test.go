@@ -169,6 +169,7 @@ func (g *fakeGitHub) signedIn(next http.Handler) http.Handler {
 			case <-time.After(20 * time.Second):
 			}
 		}
+		r.URL.Path = strings.Replace(r.URL.Path, "/Owner/Repo", "/owner/repo", 1) // GitHub ignores case
 		login := r.Header.Get("Authorization")
 		if _, password, _ := r.BasicAuth(); g.person != nil && (password == personsToken || login == "Bearer "+personsToken) {
 			g.person.ServeHTTP(w, r)
@@ -282,7 +283,7 @@ func (g *fakeGitHub) handleApp(mux *http.ServeMux) {
 				needed[name] = "write"
 			}
 		}
-		if err != nil || !slices.Equal(asked.Repositories, []string{"repo"}) || !maps.Equal(asked.Permissions, needed) {
+		if err != nil || !slices.EqualFunc(asked.Repositories, []string{"repo"}, strings.EqualFold) || !maps.Equal(asked.Permissions, needed) {
 			g.forbidden = append(g.forbidden, fmt.Sprintf("a request for a token for %q with %v (%v)", asked.Repositories, asked.Permissions, err))
 		}
 		for name, level := range asked.Permissions {

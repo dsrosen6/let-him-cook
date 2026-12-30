@@ -42,9 +42,10 @@ The usage limits of the schedule don't count. The last figures are shown first, 
 their age.
 
 With the number of a pull request that cook opened, a new session answers the comments
-there that have no answer yet, resolves a conflict with the base branch, and pushes the
-result on top. Without a comment or a conflict, the run merges the base branch on this
-server and runs the checks on that, and a session starts only when they fail.
+there that have no answer yet, also without the ready label, resolves a conflict with
+the base branch, and pushes the result on top. Without a comment or a conflict, the run
+merges the base branch on this server and runs the checks on that, and a session starts
+only when they fail.
 
 With several numbers, it works through them as a list, one run after another in the
 order given. Each run is like that of cook run with this number alone. All questions and
@@ -56,9 +57,9 @@ too. cook stop 12 ends one run of it or takes a number off, and cook stop --list
 the whole list that 12 is in.
 
 Without a number, it shows what would be picked next, and why every other ready issue
-and every other pull request with a new comment, a conflict or checks that fail once it
-is merged is passed over. It also names those whose merge still has to be tested. That
-starts nothing and changes nothing on GitHub.`,
+and every other pull request with the ready label, a new comment, a conflict or checks
+that fail once it is merged is passed over. It also names those whose merge still has to
+be tested. That starts nothing and changes nothing on GitHub.`,
 		Example: "  cook run 12\n  cook run 64 71 62\n  cook run",
 		Args:    cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {

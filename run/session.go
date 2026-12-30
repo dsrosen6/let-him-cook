@@ -105,7 +105,7 @@ func (b *builder) try(ctx context.Context) (made built, crashed bool, err error)
 		return made, true, errors.New("the session named no title for the pull request")
 	}
 	if b.replies && !b.session.Continue && (!built || work.Commit == "" && !merges) {
-		made.answer = answer.asReply()
+		made.answer = answer.asReply(b.runner.kept.ready)
 		if made.answer.Reply == "" {
 			return made, true, errors.New("the session made no commit and answered no comment")
 		}

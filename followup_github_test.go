@@ -11,7 +11,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// readyLabel is what repo.toml in the tests calls that label.
+const readyLabel = "ready-for-agent"
 
 // firstPull is the number of the first pull request on the fake GitHub.
 const firstPull = 100
@@ -38,6 +42,21 @@ func (p *fakePull) add(comments ...fakeComment) {
 	}
 }
 
+// fakeLabeling is an event in which somebody added a label to a pull request.
+type fakeLabeling struct{ label, by, at string }
+
+// label has somebody add a label, some seconds after the last comment.
+func (p *fakePull) label(by, name string) {
+	at := time.Date(2026, 12, 27, 12, 59+len(p.comments), 10+len(p.labelings), 0, time.UTC).Format(time.RFC3339)
+	p.labels = append(slices.Clone(p.labels), name)
+	p.labelings = append(slices.Clone(p.labelings), fakeLabeling{name, by, at})
+}
+
+// unlabel has somebody take a label off.
+func (p *fakePull) unlabel(name string) {
+	p.labels = slices.DeleteFunc(slices.Clone(p.labels), func(l string) bool { return strings.EqualFold(l, name) })
+}
+
 // changePull changes the first pull request.
 func (g *fakeGitHub) changePull(f func(p *fakePull)) {
 	g.mu.Lock()
@@ -48,6 +67,16 @@ func (g *fakeGitHub) changePull(f func(p *fakePull)) {
 // commentOnPull adds comments to the first pull request.
 func (g *fakeGitHub) commentOnPull(comments ...fakeComment) {
 	g.changePull(func(p *fakePull) { p.add(comments...) })
+}
+
+// handOver has the maintainer add comments to the first pull request, and then the ready
+// label.
+func (g *fakeGitHub) handOver(comments ...fakeComment) {
+	g.changePull(func(p *fakePull) {
+		p.add(comments...)
+		p.unlabel(readyLabel)
+		p.label("maintainer", readyLabel)
+	})
 }
 
 // whenPullRead has f called each time that cook reads the first pull request, with the
@@ -160,6 +189,10 @@ func (g *fakeGitHub) queryPull(w http.ResponseWriter, number int, commentsAfter,
 	for _, name := range p.labels {
 		labels = append(labels, map[string]string{"name": name})
 	}
+	labelings := []any{}
+	for _, event := range p.labelings {
+		labelings = append(labelings, labeling(event.at, event.by, event.label))
+	}
 	for _, name := range p.assignees {
 		assignees = append(assignees, account(name))
 	}
@@ -184,6 +217,7 @@ func (g *fakeGitHub) queryPull(w http.ResponseWriter, number int, commentsAfter,
 		"url": p.Address, "title": p.Title, "state": state, "headRefName": p.Head, "headRefOid": g.tip(p.Head), "baseRefName": cmp.Or(p.Base, "main"), "headRepository": p.headRepo(),
 		"renames":        map[string]any{"totalCount": len(renames), "nodes": renames},
 		"labels":         map[string]any{"nodes": labels},
+		"labelings":      map[string]any{"nodes": labelings},
 		"assignedActors": map[string]any{"nodes": assignees},
 		"comments":       page(comments, commentsAfter),
 		"reviews":        page(reviews, reviewsAfter),

@@ -52,6 +52,7 @@ type state struct {
 const (
 	pausedNow = "The job is paused, so run cook resume."
 	takesIt   = "The start at 2026-12-27 "
+	noneReady = "No issue and no pull request of cook's is ready"
 	both      = "12: bug, Ready-for-agent | 13: bug, Ready-for-agent"
 )
 
@@ -129,7 +130,7 @@ var states = map[string]state{
 	"handed over": {
 		covers: []any{run.EndHandedOver}, bring: func(r runnable) { r.at(0, "asks") },
 		labels: "12: bug, needs-maintainer", number: "12",
-		status:  []string{"Waits on a person:\n  12: Export the list\n     Answer in a new comment, then add the ready-for-agent label, or run: cook run 12", "No issue is ready"},
+		status:  []string{"Waits on a person:\n  12: Export the list\n     Answer in a new comment, then add the ready-for-agent label, or run: cook run 12", noneReady},
 		one:     []string{"It ended without a pull request, and the issue says why", "What to do: Answer in a new comment"},
 		start:   []string{"Nothing is left to do."},
 		after:   "12: bug, needs-maintainer",
@@ -144,7 +145,7 @@ var states = map[string]state{
 			_ = going.Wait()
 		},
 		number: "12",
-		status: []string{"is idle.", "Nothing waits on a person.", "No issue is ready"},
+		status: []string{"is idle.", "Nothing waits on a person.", noneReady},
 		one:    []string{"It was cancelled", "What to do: To have it built after all, reopen the issue"},
 		start:  []string{"Nothing is left to do."},
 	},
@@ -214,7 +215,7 @@ var states = map[string]state{
 			_, _ = r.run("reaches the limit", "12")
 		},
 		labels: "12: ", number: "12",
-		status: []string{"Nothing waits on a person.", "No issue is ready"},
+		status: []string{"Nothing waits on a person.", noneReady},
 		one:    []string{"As long as it is ready, the schedule takes it once the limit has reset."},
 	},
 	"finished work waits": {
@@ -253,17 +254,59 @@ var states = map[string]state{
 		one:    []string{"It opened a pull request", "What to do: Nothing, because its pull request is closed."},
 		start:  []string{"Nothing is left to do."}, after: "12: bug, needs-maintainer",
 	},
-	"with a new comment": {
-		covers: []any{run.FollowUp},
+	"with a comment that nobody handed over": {
+		covers: []any{run.NotHanded},
 		bring: func(r runnable) {
 			r.opened("says", nil)
 			r.hub.commentOnPull(comments("Why?")...)
+		},
+		labels: "12: bug | 100: needs-maintainer", number: "100",
+		status: []string{"Waits on a person:\n  100: Add an export\n     It has new comments. To have cook answer them, add the label ready-for-agent. To have that now, run: cook run 100\n", noneReady},
+		start:  []string{"Nothing is left to do."}, after: "12: bug | 100: needs-maintainer",
+	},
+	"with a comment that was handed over": {
+		covers: []any{run.FollowUp},
+		bring: func(r runnable) {
+			r.opened("says", nil)
+			r.hub.handOver(comments("Why?")...)
 			r.answers(map[string]any{"reply": "Because."})
 		},
-		labels: "12: bug | 100: needs-maintainer", early: []int{100}, number: "100",
+		labels: "12: bug | 100: needs-maintainer, ready-for-agent", early: []int{100}, number: "100",
 		status: []string{"Nothing waits on a person.", "Pull request 100 is next: Add an export, because it has new comments\n" + takesIt},
 		paused: []string{"Pull request 100 is next: Add an export, because it has new comments\n" + pausedNow},
 		claude: "replies", start: []string{"Continuing pull request 100", "Replied on "}, after: "12: bug | 100: needs-maintainer",
+	},
+	"with a comment that was handed over, and it is assigned": {
+		bring: func(r runnable) {
+			r.opened("says", nil)
+			r.hub.handOver(comments("Why?")...)
+			r.assign()
+			r.at(time.Minute, "crashes")
+		},
+		labels: "12: bug | 100: ready-for-agent", number: "100",
+		status: []string{"Nothing waits on a person.", "Passed over:\n  100: Add an export\n     It is assigned to maintainer, so unassign it to have its new comments answered."},
+		start:  []string{"Nothing is left to do."}, after: "12: bug | 100: ready-for-agent",
+	},
+	"with a comment, and marked ready by an outsider": {
+		covers: []any{run.MarkedBy},
+		bring: func(r runnable) {
+			r.opened("says", nil)
+			r.hub.commentOnPull(comments("Why?")...)
+			r.hub.changePull(func(p *fakePull) { p.label("stranger", readyLabel) })
+		},
+		labels: "12: bug | 100: needs-maintainer, ready-for-agent", number: "100",
+		status: []string{"Waits on a person:\n  100: Add an export\n     It has new comments. The label ready-for-agent was last added by stranger, who has no write access, so take it off and add it again."},
+		start:  []string{"Nothing is left to do."}, after: "12: bug | 100: needs-maintainer, ready-for-agent",
+	},
+	"ready, with nothing to do": {
+		covers: []any{run.NothingToDo},
+		bring: func(r runnable) {
+			r.opened("says", nil)
+			r.hub.handOver()
+		},
+		labels: "12: bug | 100: needs-maintainer, ready-for-agent", number: "100",
+		status: []string{"Waits on a person:\n  100: Add an export\n     It has the label ready-for-agent, but no new comment, no conflict and no merge that fails the checks. Comment what is to change, or take the label off.\n"},
+		start:  []string{"Nothing is left to do."}, after: "12: bug | 100: needs-maintainer", comment: "there is nothing to do",
 	},
 	"answered": {
 		covers: []any{run.EndAnswered},
@@ -271,12 +314,12 @@ var states = map[string]state{
 			r.hub.change(func(i *fakeIssue) { i.labels = nil })
 			r.setClock(startOfTests)
 			r.opened("says", nil)
-			r.hub.commentOnPull(comments("Why?")...)
+			r.hub.handOver(comments("Why?")...)
 			r.answers(map[string]any{"reply": "Because."})
 			r.at(time.Minute, "replies")
 		},
 		labels: "12:  | 100: needs-maintainer", number: "100",
-		status: []string{"Waits on a person:\n  100: Add an export\n     Read what it says now, then merge or close the pull request, or comment again."},
+		status: []string{"Waits on a person:\n  100: Add an export\n     Read what it says now, then merge or close the pull request, or comment again and add the ready-for-agent label."},
 		one:    []string{"It answered the comments on the pull request"},
 		start:  []string{"Nothing is left to do."}, after: "12:  | 100: needs-maintainer",
 	},
@@ -284,7 +327,7 @@ var states = map[string]state{
 		covers: []any{run.Untested}, bring: func(r runnable) { r.behind(startOfTests) },
 		labels: "12:  | 100: needs-maintainer", number: "100",
 		status: []string{"Waits on a person:\n  100: Add users\n     The checks still have to run on it merged with main. The next start does that by itself. To have that done now, run: cook run 100. You can also merge it without that.\n",
-			"No issue is ready"},
+			noneReady},
 		paused: []string{"Waits on a person:\n  100: Add users\n     The checks still have to run on it merged with main. " + pausedNow + " To have that done now, run: cook run 100. You can also merge it without that.\n"},
 		start:  []string{"The checks pass on pull request 100 merged with main."}, after: "12:  | 100: needs-maintainer",
 		more: func(r runnable) {
@@ -317,34 +360,44 @@ var states = map[string]state{
 			r.merged(startOfTests.Add(hour), map[string]string{theirs: "theirs\n"})
 			r.at(hour, "crashes")
 		},
-		labels: "12:  | 100: ", number: "100",
+		labels: "12:  | 100: ready-for-agent", number: "100",
 		status: []string{"Nothing waits on a person.", "  100: Add an export\n     It has a conflict with main, where something was merged less than 30 minutes ago, so wait, or have it resolved now with: cook run 100"},
 		paused: []string{"Nothing waits on a person.", "less than 30 minutes ago. " + pausedNow + " To have it resolved now, run: cook run 100"},
 		claude: "asks", start: []string{"Continuing pull request 100"}, after: "12:  | 100: needs-maintainer",
 	},
+	"with a conflict, and a comment that nobody handed over": {
+		bring: func(r runnable) {
+			r.failsAndIsHeld()
+			r.hub.commentOnPull(comments("Why?")...)
+		},
+		labels: "12: bug, Ready-for-agent | 100: ready-for-agent", number: "100",
+		status: []string{"Nothing waits on a person.", "Pull request 100 is next: Add users, " + checkFails +
+			", and that run doesn't answer its new comments unless you take the label ready-for-agent off and add it again\nThe usage limits above hold it back."},
+		start: []string{"60% of the 5-hour window is used"}, after: "12: bug, Ready-for-agent | 100: ready-for-agent",
+	},
 	"its merge fails the checks": {
 		covers: []any{run.Conflict}, bring: func(r runnable) { r.failsAndIsHeld() },
-		labels: "12: bug, Ready-for-agent | 100: ", number: "100",
+		labels: "12: bug, Ready-for-agent | 100: ready-for-agent", number: "100",
 		status: []string{"Nothing waits on a person.", "Pull request 100 is next: Add users, " + checkFails + "\nThe usage limits above hold it back."},
 		paused: []string{"Nothing waits on a person.", "Pull request 100 is next: Add users, " + checkFails + "\n" + pausedNow},
-		start:  []string{"60% of the 5-hour window is used"}, after: "12: bug, Ready-for-agent | 100: ",
+		start:  []string{"60% of the 5-hour window is used"}, after: "12: bug, Ready-for-agent | 100: ready-for-agent",
 	},
 	"its merge failed the checks, and the base branch moved since": { // so it may still break that
 		bring: func(r runnable) {
 			r.failsAndIsHeld()
 			r.merged(startOfTests, map[string]string{"other.txt": "other\n"})
 		},
-		labels: "12: bug, Ready-for-agent | 100: ", number: "100",
+		labels: "12: bug, Ready-for-agent | 100: ready-for-agent", number: "100",
 		status: []string{"Nothing waits on a person.", "  100: Add users\n     The checks still have to run on it merged with main. The next start does that by itself. To have that done now, run: cook run 100\n"},
 		paused: []string{"Nothing waits on a person.", "  100: Add users\n     The checks still have to run on it merged with main. " + pausedNow + " To have that done now, run: cook run 100\n"},
-		start:  []string{"two migrations 12"}, after: "12: bug, Ready-for-agent | 100: ",
+		start:  []string{"two migrations 12"}, after: "12: bug, Ready-for-agent | 100: ready-for-agent",
 	},
 	"its merge fails the checks, and it is assigned": {
 		bring: func(r runnable) {
 			r.failsAndIsHeld()
 			r.assign()
 		},
-		labels: "12: bug, Ready-for-agent | 100: ", late: []int{100}, number: "100",
+		labels: "12: bug, Ready-for-agent | 100: ready-for-agent", late: []int{100}, number: "100",
 		status: []string{"Waits on a person:\n  100: Add users\n     It is assigned to maintainer, so unassign it to have its merge with the base branch repaired."},
 		start:  []string{"Nothing is left to do."}, after: "12: bug, Ready-for-agent | 100: needs-maintainer",
 	},
@@ -354,7 +407,7 @@ var states = map[string]state{
 			r.hub.git(r.hub.repo, "branch", "-f", "users", "main")
 			r.hub.pushAs("maintainer", "users", "fixed", "yes\n")
 		},
-		labels: "12: bug, Ready-for-agent | 100: ", late: []int{100}, number: "100",
+		labels: "12: bug, Ready-for-agent | 100: ready-for-agent", late: []int{100}, number: "100",
 		status: []string{"Waits on a person:\n  100: Add users\n     Read the pull request, then merge or close it"},
 		start:  []string{"Nothing is left to do."}, after: "12: bug, Ready-for-agent | 100: needs-maintainer",
 	},
@@ -393,6 +446,23 @@ var states = map[string]state{
 		paused: []string{"is working and paused.", "Issue 13 is next: Another\n" + pausedNow},
 		ended:  []string{"Ending the run of 12.", "The scheduled run of 12 has ended.", "It was interrupted"},
 		after:  both,
+	},
+	"a scheduled run of a pull request": {
+		goes: true,
+		bring: func(r runnable) {
+			r.hub.change(func(i *fakeIssue) { i.labels = nil })
+			r.setClock(startOfTests)
+			r.opened("says", nil)
+			r.hub.handOver(comments("Why?")...)
+			r.elapse("hangs", 1)
+			r.waitFor("hanging")
+		},
+		labels: "12:  | 100: ready-for-agent, in-progress", number: "100",
+		status: []string{"is working.", "- the scheduled run of pull request 100, now at: ", "Nothing waits on a person."},
+		one:    []string{"Going for ", "To end it, run: cook stop 100"},
+		pause:  []string{"The scheduled run of 100 finishes. To end it at once, run: cook pause --now"},
+		paused: []string{"is working and paused.", "Nothing waits on a person."},
+		ended:  []string{"Ending the run of 100.", "It was interrupted"}, after: "12:  | 100: ready-for-agent",
 	},
 	"a run by hand": {
 		goes: true, bring: func(r runnable) { r.inBackground(r.start("hangs", "12")) },

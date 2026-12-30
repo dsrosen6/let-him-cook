@@ -63,21 +63,32 @@ func (e edits) read(bot string) []run.Edit {
 	return all
 }
 
+// labelings are the events of labels that were added, oldest first.
+type labelings struct {
+	Nodes []struct {
+		At    time.Time `json:"createdAt"`
+		By    *account  `json:"actor"`
+		Label struct {
+			Name string `json:"name"`
+		} `json:"label"`
+	} `json:"nodes"`
+}
+
+func (l labelings) read(bot string) []run.Labeling {
+	var all []run.Labeling
+	for _, node := range l.Nodes {
+		all = append(all, run.Labeling{Label: node.Label.Name, By: person(node.By, bot), At: node.At})
+	}
+	return all
+}
+
 type marked struct {
 	Number    int `json:"number"`
 	standing  `json:",inline"`
 	Assignees struct {
 		Nodes []account `json:"nodes"`
 	} `json:"assignedActors"`
-	Labelings struct {
-		Nodes []struct {
-			At    time.Time `json:"createdAt"`
-			By    *account  `json:"actor"`
-			Label struct {
-				Name string `json:"name"`
-			} `json:"label"`
-		} `json:"nodes"`
-	} `json:"labelings"`
+	Labelings    labelings  `json:"labelings"`
 	Renames      edits      `json:"renames"`
 	Edits        edits      `json:"userContentEdits"`
 	Editor       *account   `json:"editor"` // the last one
@@ -116,18 +127,13 @@ func (r Repo) Marked(ctx context.Context, label string) ([]run.Marked, error) {
 	}
 }
 
-// read returns the issue. Without an event for the label, such as after more than a
-// hundred others, nothing is known of who added it.
+// read returns the issue.
 func (m *marked) read(label, bot string) run.Marked {
 	got := run.Marked{Number: m.Number, Standing: m.standing.read()}
 	for _, assignee := range m.Assignees.Nodes {
 		got.Assignees = append(got.Assignees, assignee.Login)
 	}
-	for _, event := range m.Labelings.Nodes {
-		if strings.EqualFold(event.Label.Name, label) {
-			got.ReadyBy, got.ReadyAt = person(event.By, bot), event.At
-		}
-	}
+	got.ReadyBy, got.ReadyAt = run.LastLabeling(m.Labelings.read(bot), label)
 	got.Edits = slices.Concat(m.Renames.read(bot), m.Edits.read(bot))
 	if m.LastEditedAt != nil {
 		got.Edits = append(got.Edits, run.Edit{By: person(m.Editor, bot), At: *m.LastEditedAt})

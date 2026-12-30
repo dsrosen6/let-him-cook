@@ -181,7 +181,7 @@ func TestPickTakesConflictsAfterCommentsAndBeforeIssues(t *testing.T) {
 		pull("By a colleague", func(p *fakePull) { p.by = "colleague" }),
 		pull("Older", nil),
 		pull("Newer", nil),
-		pull("Commented", func(p *fakePull) { p.add(comments("Please.")...) }),
+		pull("Commented", func(p *fakePull) { p.add(comments("Please.")...); p.label("maintainer", readyLabel) }),
 	}
 	r.hub.setPulls(pulls...)
 	r.merged(startOfTests.Add(-time.Hour), map[string]string{theirs: "theirs\n"})
@@ -201,7 +201,7 @@ Passed over:
 	if out := r.must("run"); out != want {
 		t.Errorf("cook run printed:\n%s\nwant:\n%s", out, want)
 	}
-	pulls[5].comments = nil
+	pulls[5].comments, pulls[5].labels = nil, nil
 	pulls[5].closed = true
 	r.hub.setPulls(pulls...)
 	contains(t, r.must("run"), "Next in owner/repo is pull request 103: Older", "  12: Export the list\n     It comes after pull request 103")
@@ -222,7 +222,7 @@ func TestOneRunTakesACommentAndAConflict(t *testing.T) {
 	left := r.hub.git(r.hub.repo, "merge-base", "main", r.hub.pull().Head)
 	// The 30 minutes are only for a conflict alone.
 	r.merged(startOfTests.Add(time.Hour), map[string]string{theirs: "theirs\n"})
-	r.hub.commentOnPull(comments("Add more.")...)
+	r.hub.handOver(comments("Add more.")...)
 	r.answers(map[string]any{"reply": "Added."})
 	sessions := r.sessions()
 	r.shift("merges and does more")
@@ -242,11 +242,11 @@ func TestConflictThatIsNotResolved(t *testing.T) {
 	t.Parallel()
 	const (
 		start = "The conflict with `main` isn't resolved and nothing was pushed, because "
-		again = "To have it tried again, comment on this pull request."
+		again = "To have it tried again, add the `ready-for-agent` label."
 	)
 	for claude, wants := range map[string][]string{
-		"asks":              {start + "a session has a question first:\n\n> Which list?", "Answer in a new comment."},
-		"merges and asks":   {start, "> Which of both?", "Answer in a new comment."},
+		"asks":              {start + "a session has a question first:\n\n> Which list?", "Answer in a new comment, then add the `ready-for-agent` label."},
+		"merges and asks":   {start, "> Which of both?", "Answer in a new comment, then add the `ready-for-agent` label."},
 		"waits for 5":       {start + "a session says that #5 has to be done first.", again},
 		"commits nothing":   {start + "it failed twice.", "is kept on the server", again},
 		"drops the merge":   {start + "it failed twice.", "is kept on the server", again},
@@ -275,8 +275,8 @@ func TestConflictThatIsNotResolved(t *testing.T) {
 			r.wantSessions(sessions, 0)
 
 			r.answers(map[string]any{"reply": "Both."})
-			if claude == "asks" { // a new comment
-				r.hub.commentOnPull(comments("Both lists.")...)
+			if claude == "asks" { // a new comment, handed over
+				r.hub.handOver(comments("Both lists.")...)
 				r.shift("merges")
 				contains(t, r.left("claude.message"), "Which list?", "Both lists.", "It also conflicts with `main`")
 				r.lastComment("replied to", "C_1", id)
@@ -392,7 +392,7 @@ func TestConflictWithWorkflowChanges(t *testing.T) {
 				r.lastComment("replied to", id)
 				return
 			}
-			contains(t, r.lastComment("gave up on", id), "The work wasn't published, because ", tt.says, "To have it tried again, comment on this pull request.")
+			contains(t, r.lastComment("gave up on", id), "The work wasn't published, because ", tt.says, "To have it tried again, add the `ready-for-agent` label.")
 			r.waits(tip)
 			contains(t, r.must("run"), notPicked)
 			contains(t, r.unfinished(), "Pull request 100, from the run of ")
@@ -464,7 +464,7 @@ func TestAUsageLimitWhileAConflictIsResolvedIsNoTry(t *testing.T) {
 			contains(t, r.at(hour, claude), "Continuing pull request 100", "The run of pull request 100 ended: ")
 			r.wantSessions(sessions, 1)
 			r.wantReadings(readings)
-			r.wantWaiting(false) // because the schedule takes it again
+			r.wantTurn(readyLabel) // because the schedule takes it again
 			if got := r.hub.tip(r.hub.pull().Head); got != tip {
 				t.Errorf("its branch ends at %s, want %s", got, tip)
 			}
@@ -500,7 +500,7 @@ func TestTwoUsageLimitsInARowGiveUpOnAConflict(t *testing.T) {
 	r.at(hour, "reaches the limit")
 	r.at(3*hour, "reaches the limit")
 	contains(t, r.lastComment("gave up on", id), "The conflict with `main` isn't resolved and nothing was pushed, because a usage limit of Claude was reached during this run, "+
-		"and during the one before it", "To have it tried again, comment on this pull request.")
+		"and during the one before it", "To have it tried again, add the `ready-for-agent` label.")
 	r.waits(tip)
 	contains(t, r.must("run"), notPicked)
 	r.noReport("after two usage limits")

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,7 +32,8 @@ type Pull struct {
 	Commit    string // where the branch ends
 	Base      string // the branch that it is to be merged into
 	Assignees []string
-	Comments  []Comment // and submitted reviews, in any order
+	Labelings []Labeling // oldest first
+	Comments  []Comment  // and submitted reviews, in any order
 }
 
 // Comment is a comment on a pull request, or a submitted review.
@@ -80,9 +80,9 @@ func gaveUpOnTag(ids []string) string {
 // said is what counts of the comments on a pull request, each list oldest first.
 type said struct {
 	unanswered []Comment
-	earlier    []Comment       // answered ones, and what the runner said
-	untried    bool            // no follow-up gave up on one of the unanswered yet
-	handled    map[string]bool // the ids that a follow-up answered or gave up on
+	earlier    []Comment            // answered ones, and what the runner said
+	untried    bool                 // no follow-up gave up on one of the unanswered yet
+	handled    map[string]time.Time // when a follow-up answered or gave up on each id, last
 	leftOut    int
 }
 
@@ -98,6 +98,7 @@ func (s said) ids() []string {
 // the runner's own.
 func (r reader) said(ctx context.Context, p Pull) (said, error) {
 	answered, tried := map[string]bool{}, map[string]bool{}
+	s := said{handled: map[string]time.Time{}}
 	for _, c := range p.Comments {
 		if !c.byRunner() {
 			continue
@@ -106,12 +107,13 @@ func (r reader) said(ctx context.Context, p Pull) (said, error) {
 			if found := tag.FindStringSubmatch(c.Body); found != nil {
 				for _, id := range strings.Fields(found[1]) {
 					ids[id] = true
+					if c.At.After(s.handled[id]) {
+						s.handled[id] = c.At
+					}
 				}
 			}
 		}
 	}
-	s := said{handled: maps.Clone(answered)}
-	maps.Copy(s.handled, tried)
 	for _, c := range slices.SortedStableFunc(slices.Values(p.Comments), func(a, b Comment) int { return a.At.Compare(b.At) }) {
 		counts, err := r.counts(ctx, c.Text)
 		if err != nil {
@@ -163,6 +165,19 @@ func (p Pull) started() time.Time {
 	return p.Body.At
 }
 
+// turn says who has to go on with a pull request.
+type turn int
+
+const (
+	// persons is the turn of a person, and has the waiting label.
+	persons turn = iota
+	// runners is the turn of the runner, and has the ready label.
+	runners
+	// eithers is there while the checks still have to run on the merge. The next start does
+	// that by itself, and a person can merge without it, so the label stays as it is.
+	eithers
+)
+
 // assessment is what the schedule makes of a pull request that the runner opened.
 type assessment struct {
 	work Work // its number is 0 when there is none
@@ -171,95 +186,114 @@ type assessment struct {
 	reason    Reason
 	why, wish string
 	itself    string // that of Skipped
-	// waits says that a person has to go on with the pull request, and repairs that the
-	// runner is going to resolve its conflict or repair its merge. While the checks still
-	// have to run on the merge, or when there is only a comment, neither is true.
-	waits, repairs bool
+	turn      turn
 	// untested is there when the checks have to run on the merge now.
 	untested *untestedMerge
 }
 
 // assess finds out whether the runner goes on with a pull request, or a person has to.
 // Going says that a run has it.
-func (c *conflicts) assess(ctx context.Context, pull Pull, said said, going bool) (assessment, error) {
+func (c *conflicts) assess(ctx context.Context, pull Pull, said said, h handover, going bool) (assessment, error) {
 	b, err := c.of(ctx, pull)
 	if err != nil {
 		return assessment{}, err
 	}
-	base := c.repo.Base
-	handled, assigned := said.handled[b.id()], len(pull.Assignees) > 0
-	repairs := b.needsMerge() && !handled
-	a := assessment{waits: assigned, repairs: repairs && !assigned}
-	if !said.untried && !repairs && (!b.untested || handled) {
-		return assessment{waits: true}, nil
+	base, ready := c.repo.Base, c.repo.Labels.Ready
+	comments, open := h.coversComments(said), h.covers(said, b.id())
+	repairs, untested := b.needsMerge() && open, b.untested && open
+	assigned, unhanded := len(pull.Assignees) > 0, said.untried && !comments
+
+	var a assessment
+	switch {
+	case assigned && !h.counts:
+	case comments || repairs:
+		a.turn = runners
+	case untested && !unhanded:
+		a.turn = eithers
 	}
 	work := Work{Number: pull.Number, Title: pull.Title}
 	var reasons []string
-	if said.untried {
+	if comments {
 		reasons = append(reasons, "it has new comments")
 	}
+	has := "It has a conflict with " + base
 	if repairs && b.failed != nil {
+		has = "Its checks fail once it is merged with " + base
 		reasons = append(reasons, fmt.Sprintf("the check %q fails once it is merged with %s", firstLine(b.failed.Command), base))
 	} else if repairs {
 		reasons = append(reasons, "it conflicts with "+base)
 	}
+	if repairs && unhanded {
+		reasons = append(reasons, "that run doesn't answer its new comments unless you "+h.handOver(ready))
+	}
 	work.reason = strings.Join(reasons, ", and ")
 
-	const justMerged = ", where something was merged less than %.0f minutes ago"
-	wish := "its new comments answered"
-	if said.untried {
-		work.Kind, work.about = FollowUp, strings.Join(said.ids(), " ")
-	} else {
-		work.Kind, work.about = Conflict, b.id()
-		calm, err := c.isCalm(ctx)
-		if err != nil {
+	calm := true
+	if !comments && (repairs || untested) {
+		if calm, err = c.isCalm(ctx); err != nil {
 			return assessment{}, fmt.Errorf("looking when something was last merged into %s: %w", base, err)
 		}
-		if b.untested {
-			if going || assigned {
-				return a, nil
-			}
-			a.work, a.reason, a.wish = work, Untested, "have that done"
-			a.why = "The checks still have to run on it merged with " + base
-			if a.itself = "The next start does that by itself."; calm {
-				a.untested = &untestedMerge{pull.Number, b}
-			} else {
-				a.why += fmt.Sprintf(justMerged, calmFor.Minutes())
-				a.itself = "A start does that by itself once those have passed."
-			}
-			return a, nil
-		}
-		wish = "its conflict resolved"
-		has := "It has a conflict with " + base
-		if b.failed != nil {
-			wish, has = mergeRepaired, "Its checks fail once it is merged with "+base
+	}
+	if untested && !comments && calm && !going && !assigned {
+		a.untested = &untestedMerge{pull.Number, b}
+	}
+	const justMerged = ", where something was merged less than %.0f minutes ago"
+	wish := "" // what an assignee keeps the runner from
+	switch {
+	case comments:
+		work.Kind, work.about = FollowUp, strings.Join(said.ids(), " ")
+		wish = "its new comments answered"
+	case repairs:
+		work.Kind, work.about = Conflict, b.id()
+		if wish = "its conflict resolved"; b.failed != nil {
+			wish = mergeRepaired
 		}
 		if !calm {
 			a.reason, a.why, a.wish = NotCalm, has+fmt.Sprintf(justMerged, calmFor.Minutes()), "have it resolved"
 		}
+	case unhanded && h.on && !h.own:
+		work.Kind, a.reason = FollowUp, MarkedBy
+		a.why = "It has new comments. " + markedBy(ready, h.by)
+	case unhanded:
+		work.Kind, a.reason = FollowUp, NotHanded
+		a.why = fmt.Sprintf("It has new comments. To have cook answer them, %s. To have that now, run: cook run %d", h.handOver(ready), pull.Number)
+		if assigned {
+			a.why = fmt.Sprintf("It has new comments. To have cook answer them, unassign it and %s.", h.handOver(ready))
+		}
+	case untested && assigned && h.counts:
+		work.Kind, wish = Conflict, "the checks run on it merged with "+base
+	case untested && !assigned:
+		work.Kind, a.reason, a.wish = Conflict, Untested, "have that done"
+		a.why = "The checks still have to run on it merged with " + base
+		if a.itself = "The next start does that by itself."; !calm {
+			a.why += fmt.Sprintf(justMerged, calmFor.Minutes())
+			a.itself = "A start does that by itself once those have passed."
+		}
+	case h.on && !h.own && !going:
+		work.Kind, a.reason = FollowUp, NothingToDo
+		a.why = fmt.Sprintf("It has the label %s, but no new comment, no conflict and no merge that fails the checks. "+
+			"Comment what is to change, or take the label off.", ready)
+	default:
+		return a, nil
 	}
 	a.work = work
 	switch {
+	case going && a.reason == Untested:
+		return assessment{turn: a.turn}, nil
 	case going:
 		a.reason, a.why, a.wish = HasRun, fmt.Sprintf("A run has it already, so follow that with: cook status %d", pull.Number), ""
-	case assigned:
+	case assigned && wish != "":
 		a.reason, a.why, a.wish = Assigned, fmt.Sprintf("It is assigned to %s, so unassign it to have %s.", strings.Join(pull.Assignees, ", "), wish), ""
 	}
 	return a, nil
 }
 
-// followUps finds the pull requests with a comment, a conflict or a merge that fails the
-// checks that no follow-up was about yet, and adds them to the candidates, also those that
-// can't be continued now. What it returns is the rest of a choice: the untested, the
-// mislabelled and the unlabelled.
+// followUps finds the pull requests with comments that were handed over, a conflict or a
+// merge that fails the checks, which no follow-up was about yet, and adds them to the
+// candidates. So it does with those that can't be continued now, or that a person has to
+// hand over first. What it returns is the rest of a choice: the untested, the mislabelled
+// and the unlabelled.
 func (r Runner) followUps(ctx context.Context, c *candidates, access reader, repo job.Repo) (found Choice, err error) {
-	keptOff, err := allKeptOff(r.Home, r.Repo)
-	if err != nil {
-		return Choice{}, fmt.Errorf("looking for the pull requests that wait for the runner: %w", err)
-	}
-	found.mislabelled = slices.DeleteFunc(slices.Clone(keptOff), func(number int) bool {
-		return slices.ContainsFunc(c.pulls, func(o OwnPull) bool { return o.Number == number })
-	}) // closed, or not the runner's any more
 	conflicts := &conflicts{runner: r, repo: repo}
 	for _, o := range c.pulls {
 		// First, because a run that just ended replied before that.
@@ -271,23 +305,30 @@ func (r Runner) followUps(ctx context.Context, c *candidates, access reader, rep
 		if err != nil {
 			return Choice{}, fmt.Errorf("reading pull request %d: %w", o.Number, err)
 		}
+		if !pull.Open || pull.Issue == 0 {
+			continue // the next choice doesn't list it any more
+		}
 		said, err := access.said(ctx, pull)
 		if err != nil {
 			return Choice{}, err
 		}
-		if !pull.Open || pull.Issue == 0 {
-			continue // the next choice doesn't list it any more
-		}
-		a, err := conflicts.assess(ctx, pull, said, going)
+		h, err := access.handover(ctx, pull, repo.Labels.Ready)
 		if err != nil {
 			return Choice{}, err
 		}
-		waits := a.waits && slices.Contains(keptOff, pull.Number)
-		if waits || a.repairs && hasLabel(pull.State, repo.Labels.Waiting) {
-			found.mislabelled = append(found.mislabelled, pull.Number)
+		a, err := conflicts.assess(ctx, pull, said, h, going)
+		if err != nil {
+			return Choice{}, err
 		}
-		if waits && !going && !hasLabel(pull.State, repo.Labels.Waiting) {
-			found.unlabelled = append(found.unlabelled, Labelled{pull.Number, pull.Title, pull.Address, true})
+		if !going { // whose run sets them at its end
+			ready, waiting := a.labels(h)
+			labelled := hasLabel(pull.State, repo.Labels.Waiting)
+			if ready != h.on || waiting != labelled {
+				found.mislabelled = append(found.mislabelled, pull.Number)
+			}
+			if waiting && !labelled {
+				found.unlabelled = append(found.unlabelled, Labelled{pull.Number, pull.Title, pull.Address, true})
+			}
 		}
 		if a.untested != nil {
 			found.untested = append(found.untested, *a.untested)
@@ -295,9 +336,11 @@ func (r Runner) followUps(ctx context.Context, c *candidates, access reader, rep
 		switch {
 		case a.work.Number == 0:
 		case a.why != "":
-			// One without the label failed the checks before, so nobody is asked to merge it.
-			mergeable := a.reason == Untested && !slices.Contains(keptOff, pull.Number)
-			c.held = append(c.held, Skipped{Work: a.work, Reason: a.reason, Why: a.why, Wish: a.wish, Later: going || !a.waits && !mergeable,
+			// One with the ready label was handed over, or failed the checks before, so nobody
+			// is asked to merge it.
+			mergeable := a.reason == Untested && !h.on
+			later := going || len(pull.Assignees) == 0 && a.turn != persons && !mergeable
+			c.held = append(c.held, Skipped{Work: a.work, Reason: a.reason, Why: a.why, Wish: a.wish, Later: later,
 				Itself: a.itself, Mergeable: mergeable})
 		default:
 			c.followUps = append(c.followUps, a.work)
@@ -339,7 +382,8 @@ func (r Runner) pullByHand(ctx context.Context, pull Pull, repo job.Repo, confir
 }
 
 // openPull returns the pull request of a follow-up as it is now, or an error when a
-// person cancelled the run or pushed since it started.
+// person cancelled the run or pushed since it started. Taking the ready label off cancels
+// only a scheduled run for what a person handed over, and nothing that is half published.
 func (r Runner) openPull(ctx context.Context) (Pull, error) {
 	number := r.kept.Number
 	pull, err := r.Tracker.Pull(ctx, number)
@@ -354,6 +398,8 @@ func (r Runner) openPull(ctx context.Context) (Pull, error) {
 		return pull, cancelledError{fmt.Errorf("the run was cancelled, because pull request %d no longer names the issue that the runner built it for", number)}
 	case len(newly) > 0:
 		return pull, cancelledError{fmt.Errorf("the run was cancelled, because pull request %d was assigned to %s", number, strings.Join(newly, ", "))}
+	case r.Scheduled && !r.kept.ReadyAt.IsZero() && !r.kept.OnlyConflict && !r.kept.pushed && !hasLabel(pull.State, r.kept.ready):
+		return pull, cancelledError{fmt.Errorf("the run was cancelled, because the label %s was taken off pull request %d", r.kept.ready, number)}
 	case r.kept.head != "" && pull.Commit != r.kept.head:
 		return pull, errMoved
 	}
@@ -365,6 +411,7 @@ func (r Runner) openPull(ctx context.Context) (Pull, error) {
 type followed struct {
 	Pull
 	said
+	handover
 	branches    // with the conflicts or the failure that the run is about
 	textLeftOut bool
 }
@@ -381,7 +428,12 @@ func (r Runner) readPull(ctx context.Context) (request, error) {
 	if err != nil {
 		return request{}, err
 	}
-	f := followed{Pull: pull, said: said}
+	h, err := tracker.handover(ctx, pull, r.kept.ready)
+	if err != nil {
+		return request{}, err
+	}
+	r.kept.handedOver(h)
+	f := followed{Pull: pull, said: said, handover: h}
 	counts, err := tracker.counts(ctx, pull.Body)
 	if err != nil {
 		return request{}, err
@@ -511,14 +563,15 @@ func (c Comment) by() string {
 	return c.Author.Name
 }
 
-// asReply has what a session says without building anything stand in its reply.
-func (a Answer) asReply() Answer {
+// asReply has what a session says without building anything stand in its reply. Ready is
+// the name of that label.
+func (a Answer) asReply(ready string) Answer {
 	more := ""
 	switch a.Outcome {
 	case Question:
 		more = a.Question
 	case Blocked:
-		more = fmt.Sprintf("#%d has to be done first, so nothing was changed here. Comment again once it is.", a.BlockedBy)
+		more = fmt.Sprintf("#%d has to be done first, so nothing was changed here. Once it is, comment again and add the %s label.", a.BlockedBy, prompt.Code(ready))
 	}
 	a.Reply = strings.TrimSpace(strings.TrimSpace(a.Reply) + "\n\n" + more)
 	return a
@@ -687,7 +740,8 @@ func (r Runner) say(ctx context.Context, pull Pull, title, body, tag, reply stri
 const answered = "The new commits answer the comments."
 
 // giveUp tells the pull request why its follow-up ended. Its tag keeps the schedule
-// from trying the same comments and the same conflict again.
+// from trying the same comments and the same conflict again, until a person adds the ready
+// label once more.
 func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) error {
 	number := r.kept.Number
 	pull, lookErr := r.openPull(ctx)
@@ -704,17 +758,19 @@ func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) erro
 		return errors.Join(lookErr, err)
 	}
 	ctx = context.WithoutCancel(ctx)
-	next := "To have it tried again, comment on this pull request"
+	next := "To have it tried again, add the %s label"
 	switch {
 	case e.question:
-		next = "Answer in a new comment"
+		next = "Answer in a new comment, then add the %s label"
 	case r.kept.testing && !r.kept.gaveUp && len(pull.Assignees) > 0:
 		next = "To have it tested again, unassign it"
 	case r.kept.testing && !r.kept.gaveUp:
 		next = "To have it tested again, wait for the next start"
 	case e.raise:
-		next = "Ask for less at a time, or " + raiseLimit + ". Then comment on this pull request"
+		next = "Ask for less at a time, or " + raiseLimit + ". Then add the %s label"
 	}
+	asked := strings.ReplaceAll(next, "%s", prompt.Code(r.kept.ready))
+	next = strings.ReplaceAll(next, "%s", r.kept.ready)
 	if e.blockedBy != 0 {
 		e.why = fmt.Sprintf("a session says that #%d has to be done first.", e.blockedBy)
 	}
@@ -741,10 +797,15 @@ func (r Runner) giveUp(ctx context.Context, e ending, kept bool, err error) erro
 	if len(r.kept.ids) > 0 {
 		tag = gaveUpOnTag(r.kept.ids) + "\n"
 	}
-	commentErr := r.comment(ctx, number, tag+why+"\n\n"+next+".")
+	// While ready is on, a later start takes it again, and would comment again.
+	if labelErr := insist(func(bool) error { return r.Tracker.RemoveLabel(ctx, number, r.kept.ready) }); labelErr != nil {
+		return errors.Join(err, fmt.Errorf("handing pull request %d to a person: %w", number, labelErr))
+	}
+	r.kept.ReadyAt = time.Time{} // so that this doesn't look as if a person cancelled the run
+	commentErr := r.comment(ctx, number, tag+why+"\n\n"+asked+".")
 	if refusal, refused := errors.AsType[limit.Refusal](commentErr); refused {
 		err = errors.Join(err, commentErr)
-		commentErr = r.comment(ctx, number, tag+refusal.Comment()+"\n\n"+next+".")
+		commentErr = r.comment(ctx, number, tag+refusal.Comment()+"\n\n"+asked+".")
 	}
 	if commentErr != nil {
 		return errors.Join(err, fmt.Errorf("saying on pull request %d why the run ended: %w", number, commentErr))

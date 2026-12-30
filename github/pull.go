@@ -27,6 +27,9 @@ query($owner: String!, $name: String!, $number: Int!, $comments: String, $review
 				nodes { ... on RenamedTitleEvent { at: createdAt by: actor { ...account } } }
 			}
 			labels(first: 100) { nodes { name } }
+			labelings: timelineItems(itemTypes: [LABELED_EVENT], last: 100) {
+				nodes { ... on LabeledEvent { createdAt actor { ...account } label { name } } }
+			}
 			assignedActors(first: 10) { nodes { ...account } }
 			comments(first: 50, after: $comments) {
 				pageInfo { hasNextPage endCursor }
@@ -63,6 +66,7 @@ type pull struct {
 			Name string `json:"name"`
 		} `json:"nodes"`
 	} `json:"labels"`
+	Labelings labelings `json:"labelings"`
 	Assignees struct {
 		Nodes []account `json:"nodes"`
 	} `json:"assignedActors"`
@@ -120,7 +124,7 @@ func (r Repo) Pull(ctx context.Context, number int) (run.Pull, error) {
 		}
 		if first {
 			got = run.Pull{Number: number, Address: found.Address, Title: found.Title, Branch: found.Branch, Commit: found.Commit, Base: found.Base,
-				Body: r.text(found.text, r.name, bot)}
+				Body: r.text(found.text, r.name, bot), Labelings: found.Labelings.read(bot)}
 			got.Body.Edits = append(got.Body.Edits, found.Renames.read(bot)...)
 			got.Open, got.Merged = found.State == "OPEN", found.State == "MERGED"
 			for _, label := range found.Labels.Nodes {

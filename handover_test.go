@@ -34,9 +34,13 @@ func (g *fakeGitHub) handleHandover(mux *http.ServeMux) {
 			name := fmt.Sprintf("owner/repo#%d", number)
 			issue, ok := g.issues[name]
 			if i := number - firstPull; !ok && i >= 0 && i < len(g.pulls) {
-				pull := fakeIssue{title: "PR ", labels: g.pulls[i].labels}
+				p := &g.pulls[i]
+				pull := fakeIssue{title: "PR ", labels: p.labels}
 				f(w, r, number, &pull)
-				g.pulls[i].labels = pull.labels
+				if len(pull.labels) > len(p.labels) { // one at a time, by cook
+					p.label(bot, pull.labels[len(p.labels)])
+				}
+				p.labels = pull.labels
 				return
 			}
 			if !ok {

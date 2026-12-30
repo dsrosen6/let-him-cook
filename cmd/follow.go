@@ -202,8 +202,8 @@ func newStopCmd(outside Outside) *cobra.Command {
 		Long: `End the run of an issue or pull request and hand it to a person.
 
 Run it in a clone of the repo. The issue loses the ready label, gets the waiting
-label and a comment, and isn't built again until somebody asks for it. A pull request
-gets a comment too, and goes on with the next one of yours. The work so far is kept on
+label and a comment, and isn't built again until somebody asks for it. The same goes for
+a pull request, which goes on once you add the ready label. The work so far is kept on
 this server, and cook unfinished lists it.
 
 It does the same with finished work that waits to be pushed, which is then never pushed.

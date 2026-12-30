@@ -353,12 +353,13 @@ func (r Runner) carried(ctx context.Context, run string, claim *Claim, do func(c
 	if err != nil {
 		return r.finish(context.WithoutCancel(ctx), repo.Labels, err) // without labels it can't be handed over
 	}
-	kept.base = repo.Base
+	kept.base, kept.ready = repo.Base, repo.Labels.Ready
 	return r.finish(ctx, repo.Labels, do(ctx, r, repo, theJob))
 }
 
 // mark shows on the issue or pull request that a run has it. It no longer waits for a
-// person then. The labels only show that, so a run goes on without them.
+// person then. The ready label stays, so that a run which settles nothing leaves it as a
+// person put it on. The labels only show all that, so a run goes on without them.
 func (r Runner) mark(ctx context.Context, labels job.Labels) error {
 	k := r.kept
 	var state State
@@ -367,6 +368,11 @@ func (r Runner) mark(ctx context.Context, labels job.Labels) error {
 		if err != nil {
 			return err
 		}
+		h, err := reader{r.Tracker, map[string]bool{}}.handover(ctx, pull, labels.Ready)
+		if err != nil {
+			return err
+		}
+		k.handedOver(h)
 		k.Title, k.Continues, state = pull.Title, pull.Address, pull.State
 	} else {
 		standing, err := r.Tracker.Standing(ctx, k.Number)
@@ -376,8 +382,8 @@ func (r Runner) mark(ctx context.Context, labels job.Labels) error {
 		k.Title, state = standing.Title, standing.State
 	}
 	waits := hasLabel(state, labels.Waiting)
-	k.WasWaiting = waits || k.FollowUp // an open pull request always waits for a person
-	k.InProgress = true                // before it is, in case the run is killed
+	k.WasWaiting = waits
+	k.InProgress = true // before it is, in case the run is killed
 	r.save()
 	var err error
 	if waits {
@@ -393,16 +399,13 @@ func (r Runner) mark(ctx context.Context, labels job.Labels) error {
 }
 
 // unmark takes off what mark put on. If that fails, the record says so, and the next
-// run or cook stop tries again. A pull request that waited for the runner still does when
-// the run settled nothing.
+// run or cook stop tries again.
 func (r Runner) unmark(ctx context.Context, record *Record, labels job.Labels) {
 	err := r.Tracker.RemoveLabel(ctx, record.Number, labels.InProgress)
-	keptOff := record.FollowUp && r.isKeptOff(record.Number)
 	switch {
 	case err != nil:
-	case keptOff && !record.settledIt():
-	case keptOff:
-		err = r.putWaitingBack(ctx, record.Number, labels)
+	case record.FollowUp:
+		err = r.endTurn(ctx, *record, labels)
 	case record.WasWaiting:
 		err = r.Tracker.AddLabel(ctx, record.Number, labels.Waiting)
 	}
@@ -475,14 +478,14 @@ func (r Runner) finish(ctx context.Context, labels job.Labels, err error) error 
 	}
 	switch {
 	case k.Link != "" && k.FollowUp:
-		k.End, k.Next = EndAnswered, "Read what it says now, then merge or close the pull request, or comment again."
+		k.End, k.Next = EndAnswered, fmt.Sprintf("Read what it says now, then merge or close the pull request, or comment again and add the %s label.", labels.Ready)
 	case k.Link != "":
 		k.End, k.Next = EndOpened, "Read the pull request, then merge or close it."
 	case waits:
 		k.End, k.Next = EndWaits, fmt.Sprintf("Each start tries that again, and no new session begins until it works. "+
 			"To drop the work, run: cook stop %d\nTo try now, run: cook run %d", k.Number, k.Number)
 	case cancelled && k.FollowUp:
-		k.End, k.Next = EndCancelled, fmt.Sprintf("To have %s after all, reopen or unassign it, then run: cook run %d", k.wish(), k.Number)
+		k.End, k.Next = EndCancelled, fmt.Sprintf("To have %s after all, reopen or unassign it if that ended the run, then run: cook run %d", k.wish(), k.Number)
 	case cancelled:
 		k.End, k.Next = EndCancelled, fmt.Sprintf("To have it built after all, reopen the issue if it is closed, then run: cook run %d", k.Number)
 	case stopped:
@@ -500,11 +503,8 @@ func (r Runner) finish(ctx context.Context, labels job.Labels, err error) error 
 	case brokenBy(err).Cause == AtLimit:
 		// What a person started may be nothing that the schedule takes.
 		takes := "As long as it is ready, the schedule takes it once the limit has reset. "
-		switch {
-		case k.Scheduled:
+		if k.Scheduled {
 			takes = "The schedule takes it again once the limit has reset. "
-		case k.FollowUp:
-			takes = "Unless it is assigned or a run gave up on it before, the schedule takes it once the limit has reset. "
 		}
 		k.End, k.Next = EndLimit, asItWas+"This doesn't count as a try. "+takes+goOn+" before that, "+again
 	case ctx.Err() != nil && k.Scheduled:
@@ -517,8 +517,8 @@ func (r Runner) finish(ctx context.Context, labels job.Labels, err error) error 
 		k.End, k.Next = EndFailed, asItWas+"Once the cause is fixed, "+again
 	}
 	// Finished work that is pushed later has no in progress label any more.
-	if k.InProgress || k.FollowUp && labels.Waiting != "" && r.isKeptOff(k.Number) {
-		k.WasWaiting = k.WasWaiting && (k.Link == "" || k.FollowUp)
+	if k.InProgress || k.FollowUp && labels.Waiting != "" {
+		k.WasWaiting = k.WasWaiting && k.Link == ""
 		r.unmark(open, &k.Record, labels)
 	}
 	k.Ended, k.Cause = r.Clock.Now().UTC(), ""

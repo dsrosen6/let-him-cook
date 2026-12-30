@@ -342,7 +342,7 @@ func (r Runner) next(ctx context.Context, jobName string, start note, last Work)
 	if err := r.HandBack(ctx, choice); err != nil {
 		fmt.Fprintln(r.Out, err) // those issues aren't picked, so the others go on
 	}
-	r.correctWaiting(ctx, choice.mislabelled...)
+	r.correctTurns(ctx, choice.mislabelled...)
 	work := choice.Next
 	if (work.Number == 0 || work.Kind == Build) && len(choice.untested) > 0 {
 		// One at a time, because each can take long. Then all is looked at again.
