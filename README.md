@@ -270,6 +270,16 @@ The copy of the issue holds only text that somebody with write access stands beh
 
 Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake GitHub and an imitation of the Claude API.
 
+## Setting up
+
+`/let-him-cook:setup`, typed in Claude Code in a clone of the repo, finds out what a job needs to know and what would get in its way. It reads the repo, GitHub and the server first, and asks only what it can't look up. So far it ends with a summary: it doesn't write the job files yet. The ones of [todomux](https://github.com/dsrosen6/todomux/tree/main/.claude/let-him-cook) are a working example.
+
+1. **It stops when the job can't work there,** and says why: no Linux with systemd 257 or newer, Claude Code not installed the native way, or a repo that isn't on github.com, is archived, or that you can't write to.
+2. **It shows the facts in one list,** each with its source, for you to correct in one reply.
+3. **It raises each clash by itself,** with a recommended choice: change the rule, work around it in the job's instructions or settings, or leave it.
+
+It runs the checks once, in a fresh clone in a temporary folder, and changes nothing in the repo, on GitHub or on the server. `plugin/skills/setup/try-checks.py` does that much as the job unit would: with the usual `PATH`, an empty home folder, the umask 0077 and without Docker. It also lists the internet hosts that the checks ask for. It needs `python3`, and it isn't the job unit: `cook rehearse` shows whether the checks pass there.
+
 ## What the job is doing
 
 `cook status`, run in a clone, says what the job is doing, when it starts next, and why it isn't doing more. It starts no session and changes nothing about the job or on GitHub.
