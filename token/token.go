@@ -84,7 +84,8 @@ for all your repos on this server, so skip the first step if you have one.
 3. In the same menu, choose "Install App", and install it for
    "Only select repositories", and choose %s.
    If %s is an organization, make the App public first, under "Advanced". Then one of
-   the organization's owners has to install it, or accept that you ask for it.`,
+   its owners or an admin of the repo has to install it. The owners can turn that off for
+   admins. Whoever can't install it can ask for it there.`,
 			server.NewAppLink(repo, workflows), github.Needs(workflows), repo, owner) + replaced,
 		ask: func(ctx context.Context, terminal *os.File, out io.Writer) (string, error) {
 			var app github.App

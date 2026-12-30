@@ -291,7 +291,7 @@ func TestInstallSaysWhatTheAppLacks(t *testing.T) {
 		"nothing with the lift":                 {workflowsToo, true, "", nil, "never uses"},
 		"nothing, but the lift of another repo": {workflowsToo, false, "", nil, "never uses"},
 		"not installed": {func(app *fakeApp) { app.missing = true }, false, "",
-			[]string{"isn't installed on owner/repo", "/apps/cook-of-maintainer/installations/new", "The App belongs to maintainer and the repo to owner", "one of its owners has to install the App"}, ""},
+			[]string{"isn't installed on owner/repo", "/apps/cook-of-maintainer/installations/new", "The App belongs to maintainer and the repo to owner", "one of its owners or an admin of the repo has to install the App"}, ""},
 		"not installed, and it is the owner's": {func(app *fakeApp) { app.missing, app.owner = true, map[string]string{"login": "Owner", "type": "User"} }, false, "",
 			[]string{"isn't installed on owner/repo"}, "make the App public, in"},
 		"another repo": {nil, false, "owner/other", []string{"isn't installed on owner/other"}, ""},

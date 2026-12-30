@@ -299,7 +299,8 @@ func (s Server) notInstalled(ctx context.Context, app App, repo string, now time
 		about.Slug, repo, s.Git, about.Slug)
 	if !strings.EqualFold(about.Owner.Login, name) {
 		text += fmt.Sprintf("\nThe App belongs to %s and the repo to %s. So first make the App public, in its settings under \"Advanced\". "+
-			"If %s is an organization, one of its owners has to install the App, or accept that you ask for it on that page.",
+			"If %s is an organization, one of its owners or an admin of the repo has to install the App. "+
+			"The owners can turn that off for admins. Whoever can't install it can ask for it on that page.",
 			cmp.Or(about.Owner.Login, "an enterprise"), name, name)
 	}
 	return refused(NotReady{text})

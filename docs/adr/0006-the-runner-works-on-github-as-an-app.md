@@ -17,7 +17,7 @@ The App's private key never leaves the runner's process and one file of the main
 
 - Creating the App takes some minutes in the browser. `cook install` prints a link that fills in the form, and checks the key, the installation and the permissions.
 - The key doesn't end by itself and works for every repo that the App is installed on. A key that leaked has to be deleted in the App's settings on GitHub.
-- A new App can only be installed on the account that it belongs to. For a repo of an organization, it either belongs to the organization or is made public, and an owner of the organization has to install it.
+- A new App can only be installed on the account that it belongs to. For a repo of an organization, it either belongs to the organization or is made public. The organization's owners can install it, and so can admins of the repo, because the App asks for no permission of the organization and none to administer the repo. The owners can turn that off for admins.
 - A server has one App. When its repos belong to several owners, the App has to be public.
 - When the runner comes to need another permission, whoever installed the App has to accept it.
 - Commits are by the bot. The person that the App belongs to is their co-author, and so is Claude. An App of an organization names no person. A `Signed-off-by` line is the bot's too, so a repo that wants a person's sign-off needs that from whoever merges.
