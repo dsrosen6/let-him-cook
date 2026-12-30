@@ -1,11 +1,17 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -236,6 +242,182 @@ func TestSetupSaysWhenAScheduleWorks(t *testing.T) {
 			said, _ := exec.CommandContext(t.Context(), "plugin/skills/setup/read-job.py", folder).CombinedOutput()
 			if !regexp.MustCompile(tt.want).Match(said) || strings.Contains(string(said), "CAREFUL") != tt.careful || tt.careful && !strings.Contains(string(said), never) {
 				t.Errorf("%s", said)
+			}
+		})
+	}
+}
+
+// Setup downloads cook with a script, which has to get what was released and nothing else.
+func TestSetupInstallsCook(t *testing.T) {
+	t.Parallel()
+	// As scripts/release.sh builds it. The script knows cook by what Go writes into it.
+	built := filepath.Join(t.TempDir(), "cook")
+	build := exec.CommandContext(t.Context(), "go", "build", "-race=false", "-trimpath", "-ldflags=-s -w", "-o", built, ".")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	cook, err := os.ReadFile(built)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := os.ReadFile("plugin/skills/setup/get-cook.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(cook)
+	released := hex.EncodeToString(sum[:])
+	olderCook := string(cook) + "of another version"
+	const other = "#!/bin/sh\necho the other cook\n"
+
+	type server struct {
+		home, script, target string
+	}
+	const there, elsewhere = ".local/bin/cook", "elsewhere/cook"
+	for name, tt := range map[string]struct {
+		has      map[string]string // programs in the home folder
+		links    map[string]string
+		timers   string // the cook that they start, in the home folder
+		path     string // folders in the home folder that come first in a terminal
+		sum      string // in the plugin
+		answer   func(w http.ResponseWriter, target string)
+		look     bool // without --install
+		fails    bool
+		says     []string
+		silent   []string
+		installs bool
+	}{
+		"nothing there": {sum: released, path: ".local/bin", installs: true,
+			says: []string{"Installed version 1.2.3", "In a new terminal, cook starts this one."}},
+		"only a look": {sum: released, look: true, fails: true,
+			says: []string{"There is no cook on this server yet", "stay as they are: none"}},
+		"a folder that isn't on PATH": {sum: released, installs: true,
+			says: []string{"cook isn't found, because", "at the end of ~/.profile", `/.local/bin:$PATH"`, "Until then, write the whole path: "}},
+		"another program in its place": {sum: released, has: map[string]string{there: other}, fails: true,
+			says: []string{"Another program is at", "nothing was installed", "Move it to another folder"}, silent: []string{"Downloading"}},
+		"a link that leads nowhere in its place": {sum: released, links: map[string]string{there: "gone"}, fails: true,
+			says: []string{"Another program is at"}, silent: []string{"Downloading"}},
+		"another program that comes first": {sum: released, has: map[string]string{elsewhere: other}, path: "elsewhere:.local/bin", installs: true,
+			says: []string{"cook starts another program, which comes first on PATH: ", "elsewhere/cook", "To change that", "Until then"}},
+		"another program that comes later": {sum: released, has: map[string]string{elsewhere: other}, path: ".local/bin:elsewhere", installs: true,
+			says: []string{"cook starts this one"}},
+		"the same version there": {sum: released, has: map[string]string{there: string(cook)}, path: ".local/bin",
+			says: []string{"already", "It is version 1.2.3, as released", "cook starts this one"}, silent: []string{"Downloading"}},
+		"another version there": {sum: released, has: map[string]string{there: olderCook},
+			says: []string{"already", "It isn't version 1.2.3 as released", "cook update"}, silent: []string{"Downloading"}},
+		"a cook that the timers start": {sum: released, has: map[string]string{`a "b" 50%/cook`: olderCook}, timers: `a "b" 50%/cook`,
+			says: []string{"already", `a "b" 50%/cook`}, silent: []string{"Downloading"}},
+		"a cook that the timers start, and another program in its place": {sum: released, timers: elsewhere,
+			has:  map[string]string{elsewhere: string(cook), there: other},
+			says: []string{"already", "elsewhere/cook"}, silent: []string{"Downloading"}},
+		"a cook elsewhere on PATH": {sum: released, has: map[string]string{elsewhere: string(cook)}, path: "elsewhere",
+			says: []string{"already", "elsewhere/cook", "cook starts this one"}, silent: []string{"Downloading"}},
+		"another checksum": {sum: strings.Repeat("a", 64), fails: true,
+			says: []string{"has the checksum " + released, "it isn't what was released", "nothing was installed"}},
+		"no checksum": {fails: true, says: []string{"has no checksums.txt", "claude plugin install let-him-cook@dsrosen6"}, silent: []string{"Downloading"}},
+		"a cook there and no checksum": {has: map[string]string{there: string(cook)},
+			says: []string{"already", "can't be told"}},
+		"no release": {sum: released, fails: true, answer: func(w http.ResponseWriter, _ string) { http.Error(w, "no", http.StatusNotFound) },
+			says: []string{"404", "nothing was installed"}},
+		"a download that breaks off": {sum: released, fails: true, answer: func(w http.ResponseWriter, _ string) {
+			w.Header().Set("Content-Length", fmt.Sprint(len(cook)))
+			_, _ = w.Write(cook[:len(cook)/2])
+		}, says: []string{"nothing was installed"}},
+		"another program that comes meanwhile": {sum: released, fails: true, has: map[string]string{elsewhere: other},
+			answer: func(w http.ResponseWriter, target string) {
+				if err := os.WriteFile(target, []byte(other), 0o755); err != nil {
+					t.Error(err)
+				}
+				_, _ = w.Write(cook)
+			}, says: []string{"Something else was put at", "nothing was installed"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			top := t.TempDir()
+			s := server{home: filepath.Join(top, "home"), script: filepath.Join(top, "plugin/skills/setup/get-cook.py")}
+			s.target = filepath.Join(s.home, there)
+			write := func(path, text string, mode os.FileMode) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(text), mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path != "/a/b/releases/download/v1.2.3/cook-linux-"+runtime.GOARCH:
+					t.Errorf("it asked for %s", r.URL)
+				case tt.answer != nil:
+					tt.answer(w, s.target)
+				default:
+					_, _ = w.Write(cook)
+				}
+			}))
+			defer hub.Close()
+
+			write(s.script, string(script), 0o755)
+			write(filepath.Join(top, "plugin/.claude-plugin/plugin.json"), fmt.Sprintf(`{"version":"1.2.3","repository":"%s/a/b"}`, hub.URL), 0o644)
+			if tt.sum != "" {
+				write(filepath.Join(top, "plugin/checksums.txt"),
+					fmt.Sprintf("%s  cook-linux-other\n%s  cook-linux-%s\n", strings.Repeat("0", 64), tt.sum, runtime.GOARCH), 0o644)
+			}
+			path := "/usr/bin:/bin"
+			if tt.path != "" {
+				path = s.home + "/" + strings.ReplaceAll(tt.path, ":", ":"+s.home+"/") + ":" + path
+			}
+			write(filepath.Join(s.home, ".profile"), "PATH='"+path+"'\n", 0o644)
+			for at, text := range tt.has {
+				write(filepath.Join(s.home, at), text, 0o755)
+			}
+			for at, to := range tt.links {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(s.home, at)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(to, filepath.Join(s.home, at)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.timers != "" {
+				quoted := strings.NewReplacer(`"`, `\"`, "%", "%%").Replace(filepath.Join(s.home, tt.timers))
+				write(filepath.Join(s.home, ".config/systemd/user/let-him-cook-shift-a.service"),
+					"[Service]\nExecStart=\"@"+quoted+"\" cook shift a/b build-issues\n", 0o644)
+			}
+
+			var args []string
+			if !tt.look {
+				args = append(args, "--install")
+			}
+			cmd := exec.CommandContext(t.Context(), s.script, args...)
+			// Claude Code's own PATH doesn't count.
+			cmd.Env = []string{"HOME=" + s.home, "SHELL=/bin/sh", "PATH=" + s.home + "/of-claude:" + os.Getenv("PATH")}
+			out, err := cmd.CombinedOutput()
+			said := string(out)
+			if (err != nil) != tt.fails {
+				t.Errorf("it ended with %v", err)
+			}
+			contains(t, said, tt.says...)
+			lacks(t, said, append(tt.silent, "Traceback")...)
+
+			for at, text := range tt.has {
+				if now, err := os.ReadFile(filepath.Join(s.home, at)); err != nil || string(now) != text {
+					t.Errorf("%s was changed (%v)", at, err)
+				}
+			}
+			if tt.installs {
+				now, err := os.ReadFile(s.target)
+				if err != nil || string(now) != string(cook) {
+					t.Errorf("cook isn't what was released (%v)", err)
+				}
+				if info, err := os.Stat(s.target); err == nil && info.Mode().Perm() != 0o755 {
+					t.Errorf("cook has the mode %v", info.Mode())
+				}
+			}
+			for _, name := range namesIn(t, filepath.Dir(s.target)) {
+				if name != "cook" {
+					t.Errorf("%s was left", name)
+				}
 			}
 		})
 	}

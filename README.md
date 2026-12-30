@@ -2,7 +2,9 @@
 
 A Claude Code plugin that builds ready issues on a schedule, on your own Linux server. It isn't usable yet: the first version is being built, from [this spec](https://github.com/dsrosen6/skills/issues/25).
 
-What works so far is `cook install`. It creates the job account and the job unit, which is the restricted place where sessions and checks will run, and then attacks the unit from inside to show that the rest of the server is out of reach. It also installs one polkit rule, which lets your account start and stop job units without a password. It needs polkit and systemd 257 or newer, shows every root command first, and can be run again.
+No release has been published yet, so there is no plugin to install and nothing for [setup](#setting-up) to download. Until then, `make build` builds `cook` from this repo.
+
+`cook install` is the first command on a server. It creates the job account and the job unit, which is the restricted place where sessions and checks will run, and then attacks the unit from inside to show that the rest of the server is out of reach. It also installs one polkit rule, which lets your account start and stop job units without a password. It needs polkit and systemd 257 or newer, shows every root command first, and can be run again.
 
 Along with a start, the rule can't keep your account from cancelling whatever else systemd has queued at that moment (`systemctl --job-mode=flush`), because polkit isn't told. [ADR 0004](docs/adr/0004-root-makes-the-folder-a-run-is-handed-in.md) has the details.
 
@@ -272,7 +274,7 @@ Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake 
 
 ## Setting up
 
-`/let-him-cook:setup`, typed in Claude Code in a clone of the repo, finds out what a job needs to know and what would get in its way. It reads the repo, GitHub and the server first, and asks only what it can't look up. Then it writes the job files. It doesn't install `cook` or turn the schedule on yet. The job files of [todomux](https://github.com/dsrosen6/todomux/tree/main/.claude/let-him-cook) are a working example.
+`/let-him-cook:setup`, typed in Claude Code in a clone of the repo, finds out what a job needs to know and what would get in its way. It reads the repo, GitHub and the server first, and asks only what it can't look up. Then it writes the job files, installs `cook`, and goes with you through your own terminal, a rehearsal and a first pull request to turning the schedule on. The job files of [todomux](https://github.com/dsrosen6/todomux/tree/main/.claude/let-him-cook) are a working example.
 
 1. **It stops when the job can't work there,** and says why: no Linux with systemd 257 or newer, Claude Code not installed the native way, or a repo that isn't on github.com, is archived, or that you can't write to.
 2. **It shows the facts in one list,** each with its source, for you to correct in one reply.
@@ -280,6 +282,15 @@ Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake 
 4. **It asks two questions:** when to work, in plain words, and how you want to hear that something needs you.
 5. **It shows the whole job:** every setting in plain words, what the job can never do, what no limit covers, and each file, label and commit exactly as it will be. One yes writes them, in the way that the repo works: a push to the base branch or a pull request. A no changes nothing.
 6. **It suggests changes to GitHub settings one by one,** such as a rule for the base branch. Each needs a yes of its own.
+7. **It downloads `cook`** to `~/.local/bin/cook`, in the version of the plugin, and checks it against the checksum in the plugin.
+8. **You type one line in your own terminal:** `cook install`, `cook apply` and `cook notify`, one after another. So no password, key or token goes through the conversation. When something stops that line, such as an App that an owner still has to install, the same line goes on from there. Setup then shows when the Claude token ends and asks whether the test message arrived.
+9. **It runs `cook rehearse`,** and explains what fails with the exact fix.
+10. **It helps you choose a small first issue,** or drafts one, and starts `cook run` on it after a yes. That trial run has passed once a reviewed pull request is open.
+11. **You turn the schedule on** with `cook resume`. Setup never does.
+
+You can stop anywhere. Typed again, `/let-him-cook:setup` looks at what is done and goes on with the rest. As long as the schedule is off and no run has opened a reviewed pull request, `cook status` says that the trial run is still to come.
+
+**Another program called `cook`** always stays as it is. When one is at `~/.local/bin/cook`, setup stops and asks you to move it. When another one comes first on your `PATH`, setup says so, with the line that changes the order, and goes on with the whole path. A `cook` of this project that is on the server already is used where it is, also when it is another version, which `cook update` can change.
 
 `plugin/skills/setup/read-job.py` reads the files before that yes, because there is no `cook` on the server yet. It refuses what `cook apply` would refuse, and shows in which hours of the next week new work can start.
 
@@ -398,6 +409,8 @@ The stand-ins are the test program itself. Under the race detector they are a se
 A setting in the job unit comes with an attack in `jobunit/attacks.go` that fails without it, and a line in `TestSystemdRunInAWeakenedUnit` that shows so.
 
 The tests of `cook update` publish stand-in releases on the fake GitHub: the test program with a version, other job units or a setting that it doesn't know written after its end (`release_program_test.go`). One version of `cook` has another one take the steps of an update, as [ADR 0007](docs/adr/0007-each-version-says-what-it-needs.md) says, so those steps have to stay. A new optional setting is read with `has` in `job/job.go`, so that `cook update` can name it.
+
+`plugin/skills/setup/get-cook.py` repeats how `cook update` checks a download, because it runs before there is a `cook`. Its test gives it stand-in releases and a `cook` built like a released one.
 
 Setup's `read-job.py` repeats the rules of `job/job.go`. A new setting needs a line there, in `plugin/skills/setup/job-files.md` and in `job/testdata/saved`, and the tests in `setup_test.go` compare them.
 
