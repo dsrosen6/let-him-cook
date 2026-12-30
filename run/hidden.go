@@ -61,8 +61,13 @@ func (k kinds) String() string {
 			names = append(names, name)
 		}
 	}
+	return inWords(names)
+}
+
+// inWords joins names as a sentence does.
+func inWords(names []string) string {
 	if n := len(names); n > 1 {
-		names = []string{strings.Join(names[:n-1], ", ") + " and " + names[n-1]}
+		return strings.Join(names[:n-1], ", ") + " and " + names[n-1]
 	}
 	return strings.Join(names, "")
 }

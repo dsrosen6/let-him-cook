@@ -15,6 +15,25 @@ What `cook` makes of each state that an issue, a pull request, a run, a shift or
 - Whatever is next or passed over has a reason, and `cook run` without a number gives the same one as `cook status`.
 - Only what a start is going to take by itself is to be waited for. While the job is paused, nothing says "wait" or that a start tries again, but that `cook resume` is needed.
 - No command waits for more than a few seconds without saying what for.
+- Why the last start ended names all that `cook status` then has as next or passed over, and every test of a merge that a later start makes. "Nothing is left to do." means that there is none of that.
+
+## Why a start ended
+
+`cook status` shows the reason until the next start, so it says how things were at the end of that start: work "was left". It stays true when the job is paused after that, or once the time has come. What only waits on a person, such as a pull request to merge, isn't named.
+
+| Why the work was not taken | It was left |
+|---|---|
+| a usage limit, the stop time or an end from outside came first | for a later start |
+| something was just merged, for a conflict, a failed merge or a test of a merge | for a start at a time or later, 30 minutes after that merge |
+| a run by hand has it | to a run that was going already |
+| `max_open_pull_requests` is reached | until fewer pull requests are open |
+| an open issue blocks it, it is split, it is assigned, or it has a pull request | because of that |
+| an outsider added `ready` or edited it | until a person adds `ready` or accepts the edit |
+
+- When a start ends because it found nothing to take, "Nothing else is left to do." follows what it left.
+- A usage limit, the stop time or an end from outside comes first in the reason, and what was left follows. An end from outside goes by the last look at GitHub, so before the first one it names nothing.
+- When a run changed nothing, the start fails, and names that work and the rest.
+- Any other failure says only what failed, because that holds up all work. So does a pause, which waits for `cook resume`.
 
 ## The table
 
@@ -27,6 +46,7 @@ The labels have their names from `[labels]` in `repo.toml`. "Both" is a comment 
 | ready | `ready` | next, or passed over because it comes after other work | builds it | no effect on it | none |
 | ready, but not for the schedule | `ready` | passed over, with the reason: added by an outsider, edited, blocked, split, assigned | passes it over, and hands an edited one to a person | no effect on it | both, for an edited one |
 | ready, with too many pull requests | `ready` | passed over, because of `max_open_pull_requests` or its own pull request | passes it over | no effect on it | none |
+| ready, and the stop time came | `ready` | next, and the last start left it for a later one | builds it | no effect on it | none |
 | handed over | `waiting` | waits on a person | nothing | no effect on it | both |
 | cancelled | as a person left them | nothing | nothing | no effect on it | none |
 | stopped | `waiting` | waits on a person | nothing | no effect on it | comment |
@@ -57,6 +77,7 @@ The labels have their names from `[labels]` in `repo.toml`. "Both" is a comment 
 | its merge isn't tested | `waiting`, because it can be merged without the test | waits on a person | tests the merge | no effect on it | none |
 | its merge isn't tested, and an issue is ready | the same | it waits on a person, and the issue is next, after the test | tests the merge, then builds the issue | no effect on it | none |
 | its merge isn't tested, and something was just merged | the same | waits on a person | tests it once those have passed | no effect on it | none |
+| its merge isn't tested, something was just merged, and a comment that nobody handed over | the same | waits on a person, because of the comment | tests it once those have passed | no effect on it | none |
 | with a conflict, and something was just merged | `ready` once a start saw it | passed over, for up to 30 minutes | resolves it once those have passed | no effect on it | none |
 | with a conflict, and a comment that nobody handed over | `ready`, from the runner | next, and the run doesn't answer the comment | resolves the conflict only | no effect on it | none |
 | its merge fails the checks | `ready` | next | repairs it | no effect on it | none |
@@ -78,6 +99,7 @@ The labels have their names from `[labels]` in `repo.toml`. "Both" is a comment 
 | a scheduled run | `in progress`, beside `ready` | going on now | waits for the end of the shift | it finishes; ends, and the next start takes it; ends, and it waits on a person | at its end |
 | a scheduled run of a pull request | `in progress`, beside `ready` | going on now | waits for the end of the shift | it finishes; ends, and the next start takes it; ends, and it waits on a person | at its end |
 | a run by hand | `in progress` | going on now | can go beside it | it goes on; it goes on; ends, and it waits on a person | at its end |
+| a run by hand, and a start finds nothing else | `in progress` | going on now, and the start left it to that run | can go beside it | it goes on; it goes on; ends, and it waits on a person | at its end |
 | a list | `in progress` on the current one | going on now, and the rest waits in the list | can go beside it | it goes on; it goes on; takes a number off, or ends it all with `--list` | at the end of each run |
 | a test of a merge | `waiting` | going on now, and the pull request waits on a person | waits for the end of the shift | it finishes, and no run follows; ends; says that it is no run | none |
 | a new try of what failed | as they are | going on now, and the job is broken | waits for the end of the shift | the same | a message once the job works |

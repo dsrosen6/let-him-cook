@@ -65,7 +65,7 @@ func TestTwoPullRequestsThatAddTheSameNumber(t *testing.T) {
 
 	out := r.shift("merges and renumbers")
 	contains(t, out, "On pull request 100 merged with main, the check ", "two migrations 12: migrations/12_orders.sql migrations/12_users.sql",
-		"Continuing pull request 100", "Nothing is left to do.")
+		"Continuing pull request 100", "Nothing else is left to do.")
 	contains(t, r.must("logs", "100"), "Having a session repair the merge with main.")
 	r.wantOrder("check on Try the merge", "check on Try the merge", "check on their change", "check on Merge branch 'main'",
 		"review of Merge branch 'main'")
@@ -99,11 +99,11 @@ func TestMergeThatPassesUsesNoSession(t *testing.T) {
 	r.hub.setPulls(r.adds("users", 12, nil),
 		r.adds("orders", 9, func(p *fakePull) { p.assignees = []string{"maintainer"} }),
 		r.adds("bills", 9, func(p *fakePull) { p.Base = "release" }))
-	contains(t, r.at(hour, "crashes"), "Nothing is left to do.")
+	contains(t, r.at(hour, "crashes"), "Nothing else is left to do.")
 	r.wantOrder("") // no branch is behind
 
 	r.merged(startOfTests, map[string]string{"other.txt": "other\n"})
-	contains(t, r.at(2*hour, "crashes"), "The checks pass on pull request 100 merged with main.", "Nothing is left to do.")
+	contains(t, r.at(2*hour, "crashes"), "The checks pass on pull request 100 merged with main.", "Nothing else is left to do.")
 	r.wantOrder("check on Try the merge")
 	r.at(3*hour, "crashes")
 	r.wantOrder("")
@@ -127,7 +127,7 @@ func TestAssignedPullRequestIsNotTested(t *testing.T) {
 	}
 	assigned("maintainer")
 	r.order()
-	contains(t, r.at(hour, "crashes"), "Nothing is left to do.")
+	contains(t, r.at(hour, "crashes"), "Nothing else is left to do.")
 	r.wantOrder("")
 
 	// It can also be assigned while it is tested.
@@ -137,7 +137,7 @@ func TestAssignedPullRequestIsNotTested(t *testing.T) {
 			p.assignees = []string{"maintainer"}
 		}
 	})
-	contains(t, r.at(2*hour, "crashes"), "two migrations 12", "Nothing is left to do.")
+	contains(t, r.at(2*hour, "crashes"), "two migrations 12", "Nothing else is left to do.")
 	contains(t, r.must("run"), "It is assigned to maintainer, so unassign it to have its merge with the base branch repaired.")
 	r.wantSessions(0, 0)
 	r.waits(before)
@@ -148,7 +148,7 @@ func TestTestOfAMergeWaitsUntilNothingIsMerged(t *testing.T) {
 	r := newScheduled(t)
 	_, before := r.numbered(startOfTests.Add(hour))
 	r.order()
-	contains(t, r.at(hour+29*time.Minute, "merges and renumbers"), "Nothing is left to do.")
+	contains(t, r.at(hour+29*time.Minute, "merges and renumbers"), "Nothing else is left to do.")
 	r.wantOrder("")
 	r.at(hour+30*time.Minute, "merges and renumbers")
 	r.resolved(before)
@@ -158,7 +158,7 @@ func TestMergeThatIsNotRepaired(t *testing.T) {
 	t.Parallel()
 	r := newScheduled(t)
 	id, before := r.numbered(startOfTests)
-	contains(t, r.at(hour, "asks"), "Nothing is left to do.")
+	contains(t, r.at(hour, "asks"), "Nothing else is left to do.")
 	contains(t, r.lastComment("gave up on", id), "The merge with `main` isn't repaired and nothing was pushed, because a session has a question first:\n\n> Which list?",
 		"Answer in a new comment, then add the `ready-for-agent` label.")
 	r.waits(before)
@@ -166,7 +166,7 @@ func TestMergeThatIsNotRepaired(t *testing.T) {
 	// What is merged later has it neither tested nor tried again.
 	r.order()
 	r.merged(startOfTests.Add(hour), map[string]string{"other.txt": "other\n"})
-	contains(t, r.at(2*hour, "crashes"), "Nothing is left to do.")
+	contains(t, r.at(2*hour, "crashes"), "Nothing else is left to do.")
 	r.wantOrder("")
 	r.wantSessions(0, 1)
 

@@ -354,7 +354,7 @@ func TestAssignedPullRequestIsContinuedOnlyAfterAYes(t *testing.T) {
 
 	before := r.sessions()
 	r.mustResume()
-	contains(t, r.shift("continues"), "Nothing is left to do.")
+	contains(t, r.shift("continues"), "Nothing else is left to do.")
 	r.wantSessions(before, 0)
 	r.wantTurn(readyLabel) // as on an issue, the label stays until nobody is assigned
 
@@ -774,7 +774,11 @@ func TestScheduledFollowUpGoesByWhatItCopied(t *testing.T) {
 				r.lastComment("replied to", "C_0")
 				return
 			}
-			contains(t, out, tt.says, "Nothing is left to do.")
+			left := "Nothing is left to do."
+			if name == "assigned" { // but still handed over
+				left = "Pull request 100 was left because of an assignee. Nothing else is left to do."
+			}
+			contains(t, out, tt.says, left)
 			r.wantSessions(before, 0)
 			if got := r.hub.tip(r.hub.pull().Head); got != tip {
 				t.Error("something was pushed")

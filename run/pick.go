@@ -111,6 +111,10 @@ type Choice struct {
 	// untested are the pull requests that may be work too, once the checks ran on them
 	// merged with the base branch.
 	untested []untestedMerge
+	// testLater are those for which something was merged too recently, and calmAt is when
+	// that no longer keeps them or a conflict from their turn.
+	testLater []untestedMerge
+	calmAt    time.Time
 	// mislabelled are the pull requests whose labels don't say whose turn it is, and
 	// unlabelled are those of them that wait for a person without the waiting label.
 	mislabelled []int
@@ -160,6 +164,9 @@ type Skipped struct {
 	// merge it without the test, so that it does wait on one.
 	Itself    string
 	Mergeable bool
+	// persons says that it is the turn of a person with a pull request, as with one that only
+	// has to be merged.
+	persons bool
 }
 
 // Write says what would be picked next, and why nothing else is, as cook status does.
@@ -230,7 +237,8 @@ func (r Runner) Pick(ctx context.Context) (Choice, error) {
 		return Choice{}, err
 	}
 	choice := c.choose(r.Repo)
-	choice.untested, choice.mislabelled, choice.unlabelled = found.untested, found.mislabelled, found.unlabelled
+	choice.untested, choice.testLater, choice.calmAt = found.untested, found.testLater, found.calmAt
+	choice.mislabelled, choice.unlabelled = found.mislabelled, found.unlabelled
 	return choice, nil
 }
 

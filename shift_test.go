@@ -469,6 +469,7 @@ func TestShiftStartsNoRunAfterItsStopTime(t *testing.T) {
 	r.hub.whenAsked(func() { r.setClock(startOfTests.Add(2 * time.Hour)) })
 	contains(t, r.shift("builds"), "The stop time has passed.")
 	r.wantBuilt(12) // the run that was going has finished
+	r.wantEnd("The stop time has passed. Issue 13 was left for a later start.")
 }
 
 // While a run is going, later starts come. What the last one says holds from the next
@@ -622,7 +623,7 @@ func TestShiftEndsWhenARunChangedNothing(t *testing.T) {
 	r := newScheduled(t)
 	r.hub.addIssue(13, "Another", "")
 	r.hub.fail("label", 100)
-	contains(t, r.shift("asks"), "issue 12 is still to be done after its run, so the shift ends and the next start tries again")
+	contains(t, r.shift("asks"), "issue 12 is still to be done after its run, so the shift ends. Issue 12 and issue 13 were left for a later start.")
 	if got := r.sessions(); got != 1 {
 		t.Errorf("%d sessions built something, want 1", got)
 	}
@@ -638,16 +639,33 @@ func TestShiftEndsWhenARunChangedNothing(t *testing.T) {
 func TestEndingAShiftLeavesTheIssueReady(t *testing.T) {
 	t.Parallel()
 	r := newScheduled(t)
+	r.hub.addIssue(13, "Another", "")
 	before := r.hub.issue().labels
 	r.elapse("hangs", 1)
 	r.waitFor("hanging")
 	r.signal(12, syscall.SIGTERM) // as systemd does, to the shift alone
 	contains(t, r.shiftEnds(), "The shift was ended from outside.")
+	r.wantEnd("It was ended from outside, such as by cook pause --now or a shutdown. Issue 12 and issue 13 were left for a later start.")
 	contains(t, r.must("status", "12"), "It was interrupted")
 	if after := r.hub.issue().labels; !slices.Equal(after, before) {
 		t.Errorf("the issue has the labels %q, want %q", after, before)
 	}
 	r.nothingPublished()
+}
+
+// wantEnd checks how cook status says that the last start ended.
+func (r runnable) wantEnd(why string) {
+	r.t.Helper()
+	contains(r.t, r.must("status"), "It ended at ", ": "+why+"\n")
+}
+
+func TestARunAtTheUsageLimitLeavesTheRest(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t)
+	r.hub.addIssue(13, "Another", "")
+	r.shift("reaches the limit")
+	out := r.must("status")
+	contains(t, out, "It ended at 2026-12-27 12:00: The run of issue 12 ended: ", " Issue 12 and issue 13 were left for a later start.\n")
 }
 
 func TestAStartThatWasNotApprovedSaysSo(t *testing.T) {
