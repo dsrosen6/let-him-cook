@@ -475,7 +475,7 @@ func (r Runner) LookAtTracker(ctx context.Context, o Overview) (t OnTracker) {
 			}
 			why := o.whatToDo(w)
 			if i := slices.IndexFunc(choice.Skipped, func(s Skipped) bool { return s.Number == w.Number }); i >= 0 {
-				why, told[w.Number] = choice.Skipped[i].Why, true
+				why, told[w.Number] = o.why(choice.Skipped[i]), true
 			}
 			t.Waiting = append(t.Waiting, Item{w.Number, w.Title, why})
 		}
@@ -485,11 +485,7 @@ func (r Runner) LookAtTracker(ctx context.Context, o Overview) (t OnTracker) {
 		if inRun(s.Number) || told[s.Number] {
 			continue // it is shown already
 		}
-		why := o.why(s)
-		if s.Reason == Untested && slices.ContainsFunc(waiting, func(w Labelled) bool { return w.Number == s.Number }) {
-			why += fmt.Sprintf("\n     It keeps the label %s until then, because you can also merge it without that.", o.repo.Labels.Waiting)
-		}
-		t.Passed = append(t.Passed, Item{s.Number, s.Title, why})
+		t.Passed = append(t.Passed, Item{s.Number, s.Title, o.why(s)})
 	}
 	if n := choice.Next; n.Number != 0 {
 		t.Next = fmt.Sprintf("%s is next: %s\n%s", upper(n.String()), n.titled(), o.when(choice))
@@ -557,22 +553,32 @@ func (o Overview) holdFor(number int) string {
 // why says why work isn't picked, and what a person can do. Only what a start is going to
 // take by itself is to be waited for.
 func (o Overview) why(s Skipped) string {
+	merge := ""
+	if s.Mergeable {
+		merge = " You can also merge it without that."
+	}
 	switch {
 	case o.going.Apart.Pull == s.Number:
-		return fmt.Sprintf("The shift is running the checks on it merged with %s now.", o.repo.Base)
+		return fmt.Sprintf("The shift is running the checks on it merged with %s now.", o.repo.Base) + merge
 	case o.going.listed(s.Number):
 		return inList(s.Number)
 	case s.Wish == "":
 		return s.Why
 	}
 	why, byHand := o.hold()
+	if why == "" {
+		why = s.Itself
+	}
 	switch {
 	case why == "":
 		return fmt.Sprintf("%s, so wait, or %s now with: cook run %d", s.Why, s.Wish, s.Number)
 	case byHand:
-		return fmt.Sprintf("%s. %s To %s now, run: cook run %d", s.Why, why, s.Wish, s.Number)
+		if merge != "" {
+			merge = "." + merge
+		}
+		return fmt.Sprintf("%s. %s To %s now, run: cook run %d", s.Why, why, s.Wish, s.Number) + merge
 	}
-	return s.Why + ". " + why
+	return s.Why + ". " + why + merge
 }
 
 // when says when the work that is next would start, and why not sooner.

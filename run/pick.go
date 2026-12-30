@@ -133,8 +133,13 @@ type Skipped struct {
 	// Edit is there when somebody without write access changed the issue after it was
 	// marked ready.
 	Edit *Edit
-	// Later says that the runner takes it by itself later, or has it already.
+	// Later says that the runner takes it by itself later, or has it already, so that it
+	// doesn't wait on a person.
 	Later bool
+	// Itself says which start tests an untested merge, and Mergeable that a person can also
+	// merge it without the test, so that it does wait on one.
+	Itself    string
+	Mergeable bool
 }
 
 // Write says what would be picked next, and why nothing else is, as cook status does.

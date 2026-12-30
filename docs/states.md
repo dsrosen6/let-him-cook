@@ -6,8 +6,9 @@ What `cook` makes of each state that an issue, a pull request, a run, a shift or
 
 ## Rules
 
-- Nothing is both waiting on a person and next or passed over. What the runner takes by itself, now or later, doesn't wait on a person.
-- Whatever has the label `waiting` is under "Waits on a person". The rows name the exceptions.
+- Nothing is both waiting on a person and next or passed over.
+- What the runner takes by itself, now or later, doesn't wait on a person. The exception is a pull request whose merge isn't tested yet: a person can merge it without the test, so it does, and its reason says who tests it when.
+- Whatever has the label `waiting` is under "Waits on a person". The only exception is a pull request with a new comment, which keeps the label until its run starts.
 - Whatever is next or passed over has a reason, and `cook run` without a number gives the same one as `cook status`.
 - Only what a start is going to take by itself is to be waited for. While the job is paused, nothing says "wait" or that a start tries again, but that `cook resume` is needed.
 - No command waits for more than a few seconds without saying what for.
@@ -46,11 +47,12 @@ The labels have their names from `[labels]` in `repo.toml`. "Both" is a comment 
 | closed, and its issue is open | `waiting` on the issue | the issue waits on a person | nothing | no effect on it | none |
 | with a new comment | `waiting` until its run starts | next | continues it | no effect on it | none |
 | answered | `waiting` | waits on a person | nothing | no effect on it | both |
-| its merge isn't tested | `waiting`, because it can be merged without the test | passed over, and why it keeps the label | tests the merge | no effect on it | none |
-| its merge isn't tested, and an issue is ready | the same | the issue is next, after the test | tests the merge, then builds the issue | no effect on it | none |
-| its merge isn't tested, and something was just merged | the same | passed over, for up to 30 minutes | tests it once those have passed | no effect on it | none |
+| its merge isn't tested | `waiting`, because it can be merged without the test | waits on a person | tests the merge | no effect on it | none |
+| its merge isn't tested, and an issue is ready | the same | it waits on a person, and the issue is next, after the test | tests the merge, then builds the issue | no effect on it | none |
+| its merge isn't tested, and something was just merged | the same | waits on a person | tests it once those have passed | no effect on it | none |
 | with a conflict, and something was just merged | none once a start saw it | passed over, for up to 30 minutes | resolves it once those have passed | no effect on it | none |
 | its merge fails the checks | none | next | repairs it | no effect on it | none |
+| its merge failed the checks, and the base branch moved since | none | passed over | tests the merge again | no effect on it | none |
 | its merge fails the checks, and it is assigned | `waiting` after the next start | waits on a person | puts the label back | no effect on it | none |
 | its merge failed the checks, and a push fixed that | `waiting` after the next start | waits on a person | puts the label back | no effect on it | none |
 
@@ -68,7 +70,7 @@ The labels have their names from `[labels]` in `repo.toml`. "Both" is a comment 
 | a scheduled run | `in progress` | going on now | waits for the end of the shift | it finishes; ends, and the next start takes it; ends, and it waits on a person | at its end |
 | a run by hand | `in progress` | going on now | can go beside it | it goes on; it goes on; ends, and it waits on a person | at its end |
 | a list | `in progress` on the current one | going on now, and the rest waits in the list | can go beside it | it goes on; it goes on; takes a number off, or ends it all with `--list` | at the end of each run |
-| a test of a merge | `waiting` | going on now | waits for the end of the shift | it finishes, and no run follows; ends; says that it is no run | none |
+| a test of a merge | `waiting` | going on now, and the pull request waits on a person | waits for the end of the shift | it finishes, and no run follows; ends; says that it is no run | none |
 | a new try of what failed | as they are | going on now, and the job is broken | waits for the end of the shift | the same | a message once the job works |
 | a reading of the usage | as they are | going on now | waits for the end of the shift | the same | none |
 | a push of finished work | as they are | going on now, as a run | waits for the end of the shift | it finishes, and no run follows; ends as soon as the push does; ends, and it waits on a person | message |

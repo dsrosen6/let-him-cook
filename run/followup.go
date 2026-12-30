@@ -170,6 +170,7 @@ type assessment struct {
 	// wish is that of Skipped.
 	reason    Reason
 	why, wish string
+	itself    string // that of Skipped
 	// waits says that a person has to go on with the pull request, and repairs that the
 	// runner is going to resolve its conflict or repair its merge. While the checks still
 	// have to run on the merge, or when there is only a comment, neither is true.
@@ -220,10 +221,11 @@ func (c *conflicts) assess(ctx context.Context, pull Pull, said said, going bool
 			}
 			a.work, a.reason, a.wish = work, Untested, "have that done"
 			a.why = "The checks still have to run on it merged with " + base
-			if calm {
+			if a.itself = "The next start does that by itself."; calm {
 				a.untested = &untestedMerge{pull.Number, b}
 			} else {
 				a.why += fmt.Sprintf(justMerged, calmFor.Minutes())
+				a.itself = "A start does that by itself once those have passed."
 			}
 			return a, nil
 		}
@@ -293,7 +295,10 @@ func (r Runner) followUps(ctx context.Context, c *candidates, access reader, rep
 		switch {
 		case a.work.Number == 0:
 		case a.why != "":
-			c.held = append(c.held, Skipped{Work: a.work, Reason: a.reason, Why: a.why, Wish: a.wish, Later: going || !a.waits})
+			// One without the label failed the checks before, so nobody is asked to merge it.
+			mergeable := a.reason == Untested && !slices.Contains(keptOff, pull.Number)
+			c.held = append(c.held, Skipped{Work: a.work, Reason: a.reason, Why: a.why, Wish: a.wish, Later: going || !a.waits && !mergeable,
+				Itself: a.itself, Mergeable: mergeable})
 		default:
 			c.followUps = append(c.followUps, a.work)
 		}

@@ -282,10 +282,10 @@ var states = map[string]state{
 	},
 	"its merge isn't tested": {
 		covers: []any{run.Untested}, bring: func(r runnable) { r.behind(startOfTests) },
-		labels: "12:  | 100: needs-maintainer", early: []int{100}, number: "100",
-		status: []string{"Nothing waits on a person.", "Passed over:\n  100: Add users\n     The checks still have to run on it merged with main, so wait, or have that done now with: cook run 100\n" +
-			"     It keeps the label needs-maintainer until then, because you can also merge it without that."},
-		paused: []string{"  100: Add users\n     The checks still have to run on it merged with main. " + pausedNow + " To have that done now, run: cook run 100\n     It keeps the label"},
+		labels: "12:  | 100: needs-maintainer", number: "100",
+		status: []string{"Waits on a person:\n  100: Add users\n     The checks still have to run on it merged with main. The next start does that by itself. To have that done now, run: cook run 100. You can also merge it without that.\n",
+			"No issue is ready"},
+		paused: []string{"Waits on a person:\n  100: Add users\n     The checks still have to run on it merged with main. " + pausedNow + " To have that done now, run: cook run 100. You can also merge it without that.\n"},
 		start:  []string{"The checks pass on pull request 100 merged with main."}, after: "12:  | 100: needs-maintainer",
 		more: func(r runnable) {
 			contains(r.t, r.must("status"), "Waits on a person:\n  100: Add users\n     Read the pull request, then merge or close it")
@@ -296,16 +296,17 @@ var states = map[string]state{
 			r.behind(startOfTests)
 			r.hub.addIssue(13, "Another", "")
 		},
-		labels: "12:  | 13: bug, Ready-for-agent | 100: needs-maintainer", early: []int{100}, number: "13",
-		status: []string{"Issue 13 is next: Another\n" + takesIt, "takes it once the checks ran on pull request 100 merged with main."},
+		labels: "12:  | 13: bug, Ready-for-agent | 100: needs-maintainer", number: "13",
+		status: []string{"Waits on a person:\n  100: Add users\n", "Issue 13 is next: Another\n" + takesIt, "takes it once the checks ran on pull request 100 merged with main."},
 		paused: []string{"Issue 13 is next: Another\n" + pausedNow},
 		claude: "builds", start: []string{"The checks pass on pull request 100 merged with main.", "Opened "}, after: "12:  | 13: bug | 100: needs-maintainer | 101: needs-maintainer",
 	},
 	"its merge isn't tested, and something was just merged": {
 		bring:  func(r runnable) { r.behind(startOfTests.Add(hour)) },
-		labels: "12:  | 100: needs-maintainer", early: []int{100}, number: "100",
-		status: []string{"The checks still have to run on it merged with main, where something was merged less than 30 minutes ago, so wait, or have that done now with: cook run 100"},
-		paused: []string{"less than 30 minutes ago. " + pausedNow},
+		labels: "12:  | 100: needs-maintainer", number: "100",
+		status: []string{"Waits on a person:\n  100: Add users\n     The checks still have to run on it merged with main, where something was merged less than 30 minutes ago. " +
+			"A start does that by itself once those have passed. To have that done now, run: cook run 100. You can also merge it without that.\n"},
+		paused: []string{"Waits on a person:", "less than 30 minutes ago. " + pausedNow},
 		start:  []string{"The checks pass on pull request 100 merged with main."}, after: "12:  | 100: needs-maintainer",
 	},
 	"with a conflict, and something was just merged": {
@@ -327,6 +328,16 @@ var states = map[string]state{
 		status: []string{"Nothing waits on a person.", "Pull request 100 is next: Add users, " + checkFails + "\nThe usage limits above hold it back."},
 		paused: []string{"Nothing waits on a person.", "Pull request 100 is next: Add users, " + checkFails + "\n" + pausedNow},
 		start:  []string{"60% of the 5-hour window is used"}, after: "12: bug, Ready-for-agent | 100: ",
+	},
+	"its merge failed the checks, and the base branch moved since": { // so it may still break that
+		bring: func(r runnable) {
+			r.failsAndIsHeld()
+			r.merged(startOfTests, map[string]string{"other.txt": "other\n"})
+		},
+		labels: "12: bug, Ready-for-agent | 100: ", number: "100",
+		status: []string{"Nothing waits on a person.", "  100: Add users\n     The checks still have to run on it merged with main. The next start does that by itself. To have that done now, run: cook run 100\n"},
+		paused: []string{"Nothing waits on a person.", "  100: Add users\n     The checks still have to run on it merged with main. " + pausedNow + " To have that done now, run: cook run 100\n"},
+		start:  []string{"two migrations 12"}, after: "12: bug, Ready-for-agent | 100: ",
 	},
 	"its merge fails the checks, and it is assigned": {
 		bring: func(r runnable) {
@@ -411,8 +422,9 @@ var states = map[string]state{
 			r.hub.change(func(i *fakeIssue) { i.labels = nil })
 			r.testsAMerge()
 		},
-		labels: "12:  | 100: needs-maintainer", early: []int{100}, number: "100",
-		status: []string{"is working.", "- the shift of the schedule, which is " + testing100, "  100: Add users\n     The shift is running the checks on it merged with main now."},
+		labels: "12:  | 100: needs-maintainer", number: "100",
+		status: []string{"is working.", "- the shift of the schedule, which is " + testing100,
+			"Waits on a person:\n  100: Add users\n     The shift is running the checks on it merged with main now. You can also merge it without that.\n"},
 		one:    []string{"There is no run of 100", "The shift is " + testing100 + " now. To end that, run: cook pause --now"},
 		pause:  []string{"The shift is " + testing100 + ". That ends by itself, and no run starts after it. To end it at once, run: cook pause --now"},
 		paused: []string{"is working and paused.", "The shift is running the checks on it merged with main now."},
@@ -648,7 +660,8 @@ func (r runnable) agrees(s state, paused bool) string {
 		}
 	}
 
-	// The waiting label and "Waits on a person" mean the same, but for what the row names.
+	// The waiting label and "Waits on a person" mean the same, but for what the row names. A new
+	// exception goes into the rules in docs/states.md too.
 	for number, labels := range r.onGitHub() {
 		_, waits := waiting[number]
 		labelled := slices.Contains(labels, waitsOnAPerson)
@@ -673,7 +686,6 @@ func (r runnable) agrees(s state, paused bool) string {
 		}
 		others := items(picks, "Passed over:")
 		for number, why := range passed {
-			why, _, _ = strings.Cut(why, "\n     It keeps the label")
 			if others[number] != why {
 				t.Errorf("of %d, cook run says %q, and cook status %q", number, others[number], why)
 			}
