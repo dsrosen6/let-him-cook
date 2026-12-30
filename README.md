@@ -335,7 +335,7 @@ Both ask before they change anything:
 2. They list unfinished work, finished work that waits to be pushed, and what runs left out of their pull requests, such as changes that were never committed. They offer to save it as the branches that `cook unfinished` names. That needs no network, and changes no branch that is there. `cook uninstall` asks for the path of a clone when it isn't run in one of that repo. Answers to comments that wait to be sent have no commits, so no branch can hold them.
 3. They say what goes and what stays, and name the work that would be lost. `cook uninstall` also shows each command that needs root. Then `cook apply` wants a code typed back, and `cook uninstall` a yes.
 
-Pull requests, branches, labels and the job files in the repo stay. Pull requests that waited for the runner get the label `waiting` back. So does lingering, because other things may rely on it, and what the server's log says about `cook`. After a job was removed, the server also keeps empty folders with the names of its runs, which only root can delete, and the cache that all jobs share. `cook uninstall` deletes both.
+Pull requests, branches, labels and the job files in the repo stay. So does lingering, because other things may rely on it, and what the server's log says about `cook`. Only the label `waiting` goes back on pull requests that waited for the runner. After a job was removed, the server also keeps empty folders with the names of its runs, which only root can delete, and the cache that all jobs share. `cook uninstall` deletes both.
 
 Deleting a key or token on the server doesn't revoke it. `cook uninstall` ends with links to the pages where you delete the App or its key, uninstall it from your repos, and revoke the Claude token.
 
