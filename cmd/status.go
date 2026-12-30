@@ -34,9 +34,9 @@ more.
 
 Run it in a clone of the repo. It says whether the job is working, rehearsing, idle,
 paused or broken, how the last start and the last rehearsal ended, and what is wrong,
-each with the smallest fix. It shows the last usage figures with their age. Then it asks
-GitHub what waits on a person, and why each ready issue isn't picked. Without GitHub, it
-shows the rest.
+each with the smallest fix. It names what is going on now, also when that is no run, and
+shows the last usage figures with their age. Then it asks GitHub what waits on a person,
+and why each ready issue isn't picked. Without GitHub, it shows the rest.
 
 It starts no session and changes nothing about the job or on GitHub.
 

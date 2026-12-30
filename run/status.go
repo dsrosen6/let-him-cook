@@ -407,6 +407,8 @@ func (r Runner) LookAtTracker(ctx context.Context, o Overview) (t OnTracker) {
 		switch {
 		case slices.ContainsFunc(o.going.Runs, func(g Record) bool { return g.Number == s.Number }):
 			continue // it is picked, and shown as that
+		case o.going.Apart.Pull == s.Number:
+			s.Why = fmt.Sprintf("The shift is running the checks on it merged with %s now.", o.repo.Base)
 		case o.going.listed(s.Number):
 			s.Why = fmt.Sprintf("It waits in a list, so see what comes before it with: cook status %d", s.Number)
 		}
@@ -429,8 +431,12 @@ func (o Overview) when(number int) string {
 		return "It waits until the job isn't broken any more."
 	case len(o.finished) > 0:
 		return "It waits until the finished work is pushed or dropped."
-	case o.going.Shift && !o.going.Rehearsal:
-		return "The shift that is going looks at it after its current run. " + byHand
+	case o.going.Shift && !o.going.Rehearsal && (s.On || s.Starts == 0): // otherwise it starts nothing more
+		after := "its current run"
+		if o.going.Apart.What != "" {
+			after = "what it does now"
+		}
+		return fmt.Sprintf("The shift that is going looks at it after %s. %s", after, byHand)
 	case s.Starts == 0:
 		return "The schedule has no start times. " + byHand
 	case !s.On:

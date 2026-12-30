@@ -166,7 +166,8 @@ func (r Runner) testMerge(ctx context.Context, m untestedMerge) error {
 	if err != nil {
 		return err
 	}
-	return r.apart(ctx, repo, theJob, func(r Runner, space workspace.Workspace, _ string) error {
+	what := Apart{What: fmt.Sprintf("testing pull request %d merged with the base branch %s", m.number, repo.Base), Pull: m.number}
+	return r.apart(ctx, repo, theJob, what, func(r Runner, space workspace.Workspace, _ string) error {
 		checks := checks{runner: r, space: space, tip: m.tip, repo: repo, limit: theJob.ChecksLimit}
 		return checks.merge(ctx, m.number, &m.branches)
 	})

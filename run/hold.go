@@ -244,7 +244,7 @@ type unitUser struct {
 	about string // goes on after the name
 }
 
-// unitUsers returns the runs and rehearsals that are going in all repos.
+// unitUsers returns the runs, the rehearsals and what else shifts do in all repos.
 func unitUsers(ctx context.Context, home string) ([]unitUser, error) {
 	repos, err := Repos(home)
 	if err != nil {
@@ -270,6 +270,10 @@ func unitUsers(ctx context.Context, home string) ([]unitUser, error) {
 			}
 			users = append(users, unitUser{fmt.Sprintf("%s: the run %s of %s", repo, by, job.Printable(r.work().String())),
 				about + fmt.Sprintf("\n    To end it, run in a clone of that repo: cook stop %d", r.Number)})
+		}
+		if g.Apart.What != "" {
+			users = append(users, unitUser{fmt.Sprintf("%s: the shift of the schedule, which is %s", repo, g.Apart.What),
+				"\n    To end it, run in a clone of that repo: cook pause --now\n    That turns the schedule off too, until: cook resume"})
 		}
 		if g.Rehearsal {
 			users = append(users, unitUser{name: repo + ": a rehearsal"})

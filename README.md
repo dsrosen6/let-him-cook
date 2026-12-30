@@ -85,6 +85,8 @@ Each `[[schedule]]` entry in `job.toml` is a timer in `~/.config/systemd/user`. 
 
 Neither kind of pause touches a run that was started by hand. `cook pause` names those that are going, and `cook stop 12` ends one. `cook run 12` works while the job is paused.
 
+A shift can also be busy without a run: it tests a pull request merged with the base branch, runs the checks of a broken job again, or reads the usage. `cook pause` then says which and doesn't wait for it. It ends by itself, and no run starts after it. `cook pause --now` ends it at once and leaves nothing behind. The next start after `cook resume` tests that merge again.
+
 `cook rehearse` has systemd start the job the way a timer does, and the terminal follows it. It works while the job is paused, and while a shift is going it says so and starts nothing. It checks:
 
 - Claude Code, the Claude token, and the GitHub App with its permissions
@@ -207,7 +209,7 @@ Only pull requests that the runner opened are continued: they are by its bot, ha
 A conflict with the base branch also continues a pull request, without a comment. So does a merge that git makes without a conflict and that fails `checks`, such as when two pull requests each add migration 12. Otherwise, a branch that is only behind is left alone.
 
 - **When:** once the newest commit of the base branch is 30 minutes old, so that a round of merges is over. `cook run 105` doesn't wait, and neither does a run for a new comment. When there is both, one run takes care of the comment and the conflict, or of the comment and a merge that is known to fail.
-- **The test of a merge:** once the base branch has moved, a start merges it into each open pull request on the server and runs `checks` on the result. That uses no Claude session and changes nothing on GitHub. New comments and conflicts go first, and new issues come after it. Each merge is tested once, until either branch moves again. A check that fails is tried once more. When `checks` fail on the base branch too, the job is broken, and no pull request is continued. `cook run 105` tests the merge itself if no start did. When a run is stopped during the test, the next start tests it again. A pull request that is assigned to anyone isn't tested, and neither is any without `checks`.
+- **The test of a merge:** once the base branch has moved, a start merges it into each open pull request on the server and runs `checks` on the result. That uses no Claude session and changes nothing on GitHub. New comments and conflicts go first, and new issues come after it. Each merge is tested once, until either branch moves again. A check that fails is tried once more. When `checks` fail on the base branch too, the job is broken, and no pull request is continued. `cook run 105` tests the merge itself if no start did. When a run or the shift is stopped during the test, the next start tests it again. `cook status` names the pull request that a shift is testing. A pull request that is assigned to anyone isn't tested, and neither is any without `checks`.
 - **How:** the runner starts `git merge` in the workspace, and a session finishes it and commits it as a merge. When the two sides want different things, it asks. The checks and a new reviewer follow, who looks at how the conflict was resolved. For a merge that failed `checks`, the session gets the check and the end of its output. The merge goes on top of the branch. Nothing is rebased or force-pushed.
 - **After that:** a short comment says that the conflict is resolved or that the checks pass, and its hidden tag names the conflict or the merge. When the run can't go on, a comment says why, as above. The schedule then leaves that conflict or merge alone, also when more is merged or pushed. A new comment, `cook run 105`, or merging the base branch yourself changes that.
 - **Changes to `.github/workflows`, to the job's own files and to locked files** that come from the base branch don't count as the job's, as long as each file ends up as the base branch has it, or as git merges it by itself. Any other change there is refused, as below.
@@ -260,6 +262,7 @@ Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake 
 `cook status`, run in a clone, says what the job is doing, when it starts next, and why it isn't doing more. It starts no session and changes nothing about the job or on GitHub.
 
 - **State:** whether the job is working, rehearsing, idle, paused or broken, why the last start ended, how the last rehearsal ended, and the next start
+- **What is going on now:** each run with its step, each list, a rehearsal, and what a shift does that is no run, such as the test of pull request 105 merged with the base branch
 - **What needs you:** each problem with the smallest fix, as a command when there is one. Examples are a broken job, job files in the last commit that differ from the approved copy, finished work that waits to be pushed, a list that ended before every number had its turn, a Claude token that ends within 14 days, a message that couldn't be sent, and a removal that stopped partway.
 - **Steps that the job skips:** those that the repo's docs ask for and the newest finished work went without
 - **Usage:** the last figures with their age, and which start times they hold back
@@ -312,7 +315,7 @@ Updating the plugin alone, as Claude Code can do by itself, changes nothing in s
 1. **The download has to match the checksum in the plugin.** The two come from different places: the release's page and the `release` branch.
 2. **The new version is tried before it takes over.** It has to read every approved copy and pass the test of the job unit. If it can't, nothing changes. `--undo` does the same with the older version, and names the setting in the way when an approved copy has one that the older version doesn't know. What a newer version wrote down about runs, an older one still reads.
 3. **A run that is going keeps its version.** The shift or the list that it belongs to goes on with the new one from its next run. A schedule stays on or off.
-4. **Some versions change a part that needs root,** which is a job unit or the root rule. Then each root command is shown before the question. After a yes, no new run starts, and the update lists the runs and rehearsals that are going and waits for them. Meanwhile `cook run` and `cook rehearse` start nothing. Ctrl-C calls the update off while it waits. If the new parts don't pass the test, the old ones are put back.
+4. **Some versions change a part that needs root,** which is a job unit or the root rule. Then each root command is shown before the question. After a yes, no new run starts, and the update lists what is going and waits for it: runs, rehearsals, and what a shift does that is no run, such as the test of a merge. Meanwhile `cook run` and `cook rehearse` start nothing. Ctrl-C calls the update off while it waits. If the new parts don't pass the test, the old ones are put back.
 
 It replaces the file that the timers start, so your account has to be able to write in its folder, such as `~/.local/bin`. A `cook` that you built yourself with the version of a release is offered the released one.
 
@@ -327,7 +330,7 @@ If an update was killed halfway, run it again.
 
 Both ask before they change anything:
 
-1. If a run, a list or a rehearsal is going, they ask whether to wait for its end (`w`) or to end it now (`e`). `w` waits for the whole list. `e` ends the current run, which keeps its work and leaves its issue as it was, and nothing more of the list starts. Both turn the schedule off first, and it stays off until `cook resume` if you then stop. Any other answer changes nothing.
+1. If a run, a list, a shift or a rehearsal is going, they ask whether to wait for its end (`w`) or to end it now (`e`). `w` waits for the whole list. `e` ends the current run, which keeps its work and leaves its issue as it was, and nothing more of the list starts. Both turn the schedule off first, and it stays off until `cook resume` if you then stop. Any other answer changes nothing.
 2. They list unfinished work, finished work that waits to be pushed, and what runs left out of their pull requests, such as changes that were never committed. They offer to save it as the branches that `cook unfinished` names. That needs no network, and changes no branch that is there. `cook uninstall` asks for the path of a clone when it isn't run in one of that repo. Answers to comments that wait to be sent have no commits, so no branch can hold them.
 3. They say what goes and what stays, and name the work that would be lost. `cook uninstall` also shows each command that needs root. Then `cook apply` wants a code typed back, and `cook uninstall` a yes.
 

@@ -13,48 +13,82 @@ import (
 
 func everyRun(int) bool { return true }
 
+// Paused is what still went on when the schedule was turned off.
+type Paused struct {
+	// Runs are the scheduled run and those by hand, which go on.
+	Runs []Record
+	// Other says that the shift did something else than a run, which Pause has told.
+	Other bool
+}
+
 // Pause turns the schedule of a repo off. The scheduled run that is going finishes, or
-// with now it ends at once and leaves its issue as it was. The runs that are returned
-// are that one and those by hand, which go on.
-func Pause(ctx context.Context, home, repo string, now bool, out io.Writer) ([]Record, error) {
+// with now it ends at once and leaves its issue as it was. So does what else the shift
+// does, such as the test of a merge, after which it starts no run.
+func Pause(ctx context.Context, home, repo string, now bool, out io.Writer) (Paused, error) {
 	if err := schedule.TurnOff(ctx, home, repo); err != nil {
-		return nil, fmt.Errorf("turning the schedule off: %w", err)
+		return Paused{}, fmt.Errorf("turning the schedule off: %w", err)
 	}
 	Runner{Home: home, Repo: repo, Out: out}.notHeld() // the time in which it is paused doesn't count
 	fmt.Fprintf(out, "The schedule of %s is off, so no more scheduled runs start. Turn it on again with: cook resume\n", repo)
 	if now {
 		return endScheduled(ctx, home, repo, out)
 	}
-	for {
+	const silent = 2 * time.Second
+	for from, told := time.Now(), false; ; {
 		// In this order, because a shift can start a run after it was looked for.
 		shift, err := schedule.ShiftIsGoing(ctx, repo)
 		if err != nil {
-			return nil, err
+			return Paused{}, err
 		}
 		runs, err := runsOf(home, repo, everyRun)
 		if err != nil {
-			return nil, err
+			return Paused{}, err
 		}
 		runs = slices.DeleteFunc(runs, func(r Record) bool { return r.End != "" })
 		if !shift || slices.ContainsFunc(runs, func(r Record) bool { return r.Scheduled }) {
-			return runs, nil
+			return Paused{Runs: runs}, nil
 		}
 		if goes, err := isLockedAt(rehearsalGoesPath(home, repo)); err != nil {
-			return nil, err
+			return Paused{}, err
 		} else if goes {
 			fmt.Fprintln(out, "A rehearsal is going, which starts no run. To end it, press Ctrl-C in its terminal, or run: cook pause --now")
-			return runs, nil
+			return Paused{runs, true}, nil
+		}
+		// The schedule was off before this look, and the shift sees that before its next run.
+		if a, err := apartOf(home, repo); err != nil {
+			return Paused{}, err
+		} else if a.What != "" {
+			fmt.Fprintf(out, "The shift is %s. That ends by itself, and no run starts after it. To end it at once, run: cook pause --now\n", a.What)
+			return Paused{runs, true}, nil
 		}
 		// It is between two runs, and either has just started one or ends.
+		if !told && time.Since(from) > silent {
+			told = true
+			fmt.Fprintln(out, "Waiting to see whether the shift has just started a last run or ends. To end it at once, press Ctrl-C and run: cook pause --now")
+		}
 		select {
 		case <-ctx.Done():
-			return nil, errors.New("the schedule is off, but it isn't known whether a last run is just starting")
+			return Paused{}, errors.New("the schedule is off, but it isn't known whether a last run is just starting")
 		case <-time.After(lookAgain):
 		}
 	}
 }
 
-func endScheduled(ctx context.Context, home, repo string, out io.Writer) ([]Record, error) {
+func endScheduled(ctx context.Context, home, repo string, out io.Writer) (Paused, error) {
+	rehearsal, err := isLockedAt(rehearsalGoesPath(home, repo))
+	if err != nil {
+		return Paused{}, err
+	}
+	apart, err := apartOf(home, repo)
+	if err != nil {
+		return Paused{}, err
+	}
+	switch {
+	case rehearsal:
+		fmt.Fprintln(out, "Ending the rehearsal.")
+	case apart.What != "":
+		fmt.Fprintf(out, "Ending the shift, which is %s.\n", apart.What)
+	}
 	before, err := runsOf(home, repo, everyRun)
 	over := map[string]bool{}
 	for _, r := range before {
@@ -63,13 +97,22 @@ func endScheduled(ctx context.Context, home, repo string, out io.Writer) ([]Reco
 		}
 	}
 	if endErr := schedule.EndShift(ctx, repo); endErr != nil {
-		err = errors.Join(err, fmt.Errorf("ending the scheduled run: %w", endErr))
+		err = errors.Join(err, fmt.Errorf("ending the shift: %w", endErr))
 	}
 	if err != nil {
-		return nil, err
+		return Paused{}, err
+	}
+	switch {
+	case rehearsal:
+		fmt.Fprintln(out, "The rehearsal has ended.")
+	case apart.Pull != 0:
+		fmt.Fprintln(out, "The test has ended. Unless it had a result by then, the next start after cook resume makes it again.")
+	case apart.What != "":
+		fmt.Fprintln(out, "The shift has ended.")
 	}
 	runs, err := runsOf(home, repo, everyRun)
-	return slices.DeleteFunc(runs, func(r Record) bool { return r.End != "" && (over[r.Run] || !r.Scheduled) }), err
+	runs = slices.DeleteFunc(runs, func(r Record) bool { return r.End != "" && (over[r.Run] || !r.Scheduled) })
+	return Paused{runs, rehearsal || apart.What != ""}, err
 }
 
 // Resume turns the schedule of a repo's job on, and returns its next start, or zero when
