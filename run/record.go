@@ -59,7 +59,8 @@ type Record struct {
 	// working too.
 	Cause Cause `json:"cause,omitzero"`
 	// InProgress says that the issue may still have the in progress label from this
-	// run, and WasWaiting that the waiting mark has to go back on when that comes off.
+	// run, and WasWaiting that the waiting mark has to go back on when that comes off. On a
+	// pull request, the ready mark decides that.
 	InProgress bool `json:"in_progress"`
 	WasWaiting bool `json:"was_waiting"`
 	// Once the pull request closed, these say that its branch and its issue were dealt
@@ -73,6 +74,9 @@ type Record struct {
 	// Continues is the address of that pull request, however the run ended. Link is there
 	// only when it worked out.
 	Continues string `json:"continues,omitzero"`
+	// ReadyAt is when a person last added the ready label to that pull request, as far as
+	// the run has seen. One that was added since stays when the run ends.
+	ReadyAt time.Time `json:"ready_at,omitzero"`
 	// OnlyConflict says that such a run resolves a conflict and answers no comment.
 	OnlyConflict bool `json:"only_conflict,omitzero"`
 	// FailedMerge says that git sees no conflict there, and that the run is about the
@@ -318,9 +322,10 @@ type keeping struct {
 	handed bool
 	// In a follow-up, head is where the branch ended when the run read it, and ids are
 	// the comments, the reviews and the conflict that the run is about.
-	head string
-	ids  []string
-	base string // the base branch
+	head  string
+	ids   []string
+	base  string // the base branch
+	ready string // the name of that label
 	// testing says that the run is only about a merge that the checks still have to run
 	// on, and gaveUp that an earlier run gave up on that merge.
 	testing, gaveUp bool
@@ -352,6 +357,13 @@ func (r Runner) keep(run string) (*keeping, error) {
 		return nil, err
 	}
 	return &keeping{Record: record, log: log, progress: progress, left: maxLog}, nil
+}
+
+// handedOver notes what the ready label on the pull request says when the run reads it.
+func (k *keeping) handedOver(h handover) {
+	if k.ReadyAt = (time.Time{}); h.counts {
+		k.ReadyAt = h.at
+	}
 }
 
 func (k *keeping) close() {

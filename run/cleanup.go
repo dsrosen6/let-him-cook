@@ -85,6 +85,8 @@ func (r Runner) cleanUp(ctx context.Context, jobName string) {
 		}
 	}
 	r.correctLabels(ctx, repo.Labels, 0)
+	// Earlier versions noted there which pull requests wait for the runner.
+	say(os.RemoveAll(filepath.Join(job.StateFolder(r.Home, r.Repo), "kept-off")))
 	say(r.endInterrupted(ctx))
 	// Nothing of an open pull request may go, so without this list nothing does.
 	listed, err := r.Tracker.OpenPulls(ctx)

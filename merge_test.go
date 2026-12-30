@@ -160,7 +160,7 @@ func TestMergeThatIsNotRepaired(t *testing.T) {
 	id, before := r.numbered(startOfTests)
 	contains(t, r.at(hour, "asks"), "Nothing is left to do.")
 	contains(t, r.lastComment("gave up on", id), "The merge with `main` isn't repaired and nothing was pushed, because a session has a question first:\n\n> Which list?",
-		"Answer in a new comment.")
+		"Answer in a new comment, then add the `ready-for-agent` label.")
 	r.waits(before)
 
 	// What is merged later has it neither tested nor tried again.
@@ -170,8 +170,8 @@ func TestMergeThatIsNotRepaired(t *testing.T) {
 	r.wantOrder("")
 	r.wantSessions(0, 1)
 
-	// A new comment does, also for the merge that is there by now.
-	r.hub.commentOnPull(comments("Both lists.")...)
+	// A new comment that is handed over does, also for the merge that is there by now.
+	r.hub.handOver(comments("Both lists.")...)
 	r.answers(map[string]any{"reply": "Both."})
 	r.at(3*hour, "merges and renumbers")
 	contains(t, r.left("claude.message"), "Both lists.", "It also fails a check once it is merged with `main`", "two migrations 12")

@@ -110,6 +110,7 @@ type fakePull struct {
 
 	assignees, editedBy, renamedBy []string
 	comments                       []fakeComment
+	labelings                      []fakeLabeling // oldest first
 }
 
 // gitHubAt returns the addresses of a fake GitHub.
@@ -254,6 +255,12 @@ func (g *fakeGitHub) commentsOn(number int) []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var bodies []string
+	if i := number - firstPull; i >= 0 && i < len(g.pulls) {
+		for _, comment := range g.pulls[i].comments {
+			bodies = append(bodies, comment.body)
+		}
+		return bodies
+	}
 	for _, comment := range g.issues[fmt.Sprintf("owner/repo#%d", number)].comments {
 		bodies = append(bodies, comment.body)
 	}

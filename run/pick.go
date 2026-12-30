@@ -26,6 +26,24 @@ type Marked struct {
 	Edits     []Edit // of the title and the body, in any order
 }
 
+// Labeling is an event in which somebody added a label.
+type Labeling struct {
+	Label string
+	By    Account
+	At    time.Time
+}
+
+// LastLabeling returns who added a label last, and when, from the events in their order.
+// Without one, such as after more than a hundred others, nothing is known of that.
+func LastLabeling(events []Labeling, label string) (by Account, at time.Time) {
+	for _, event := range slices.Backward(events) {
+		if strings.EqualFold(event.Label, label) {
+			return event.By, event.At
+		}
+	}
+	return Account{}, time.Time{}
+}
+
 // Edit is one change of a text.
 type Edit struct {
 	By Account
@@ -43,8 +61,8 @@ type OwnPull struct {
 type Kind int
 
 const (
-	// FollowUp continues a pull request that the runner opened, because of a new
-	// comment.
+	// FollowUp continues a pull request that the runner opened, because a person handed
+	// its new comments over with the ready label.
 	FollowUp Kind = iota
 	// Conflict continues one because it has a conflict with the base branch, or because the
 	// checks fail once the two are merged.
@@ -93,8 +111,8 @@ type Choice struct {
 	// untested are the pull requests that may be work too, once the checks ran on them
 	// merged with the base branch.
 	untested []untestedMerge
-	// mislabelled are the pull requests whose waiting label isn't right any more, and
-	// unlabelled are those of them that wait for a person without it.
+	// mislabelled are the pull requests whose labels don't say whose turn it is, and
+	// unlabelled are those of them that wait for a person without the waiting label.
 	mislabelled []int
 	unlabelled  []Labelled
 }
@@ -120,6 +138,8 @@ const (
 	ComesAfter   Reason = "comes after other work"
 	Untested     Reason = "merge untested"
 	NotCalm      Reason = "something was just merged"
+	NotHanded    Reason = "comments not handed over"
+	NothingToDo  Reason = "ready with nothing to do"
 )
 
 // Skipped is work that isn't picked.
@@ -155,7 +175,7 @@ func (c Choice) Write(out io.Writer, o Overview) {
 	case len(c.Skipped) > 0:
 		fmt.Fprintf(out, "Nothing in %s would be picked now.\n", repo)
 	default:
-		fmt.Fprintf(out, "Nothing in %s would be picked now, because no open issue has the ready label and no pull request of cook's has a new comment, a conflict or checks that fail once it is merged.\n", repo)
+		fmt.Fprintf(out, "Nothing in %s would be picked now, because no open issue and no pull request of cook's has the ready label, and none of those pull requests has a conflict or checks that fail once it is merged.\n", repo)
 	}
 	if len(c.Skipped) > 0 {
 		fmt.Fprintln(out, "\nPassed over:")
@@ -267,7 +287,7 @@ func (c candidates) objection(issue Marked, repo string) (reason Reason, why str
 		return HasRun, fmt.Sprintf("A run has it already, so follow that with: cook status %d", issue.Number), nil
 	}
 	if !c.trusts(issue.ReadyBy) {
-		return MarkedBy, fmt.Sprintf("The label %s was last added by %s, so take it off and add it again.", c.ready, outsider(issue.ReadyBy)), nil
+		return MarkedBy, markedBy(c.ready, issue.ReadyBy), nil
 	}
 	for _, e := range issue.laterEdits() {
 		if !c.trusts(e.By) && (edit == nil || e.At.After(edit.At)) {
@@ -299,6 +319,10 @@ func (c candidates) objection(issue Marked, repo string) (reason Reason, why str
 }
 
 func (c candidates) trusts(a Account) bool { return a.Person && c.writers[a.Name] }
+
+func markedBy(ready string, by Account) string {
+	return fmt.Sprintf("The label %s was last added by %s, so take it off and add it again.", ready, outsider(by))
+}
 
 // outsider names an account whose mark or edit doesn't count.
 func outsider(a Account) string {

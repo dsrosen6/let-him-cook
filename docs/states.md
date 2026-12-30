@@ -8,7 +8,10 @@ What `cook` makes of each state that an issue, a pull request, a run, a shift or
 
 - Nothing is both waiting on a person and next or passed over.
 - What the runner takes by itself, now or later, doesn't wait on a person. The exception is a pull request whose merge isn't tested yet: a person can merge it without the test, so it does, and its reason says who tests it when.
-- Whatever has the label `waiting` is under "Waits on a person". The only exception is a pull request with a new comment, which keeps the label until its run starts.
+- The labels say whose turn it is, the same way on an issue and a pull request: `ready` is the runner's, `in progress` is that of a run, which `ready` stays beside, and `waiting` is a person's.
+- Whatever has the label `waiting` is under "Waits on a person". The only exception is a pull request that a person has just handed over: `ready` wins, and the next start takes `waiting` off.
+- A new comment starts nothing without `ready` from a person with write access. The `ready` that the runner put on for a conflict or a failed merge doesn't hand over a comment either.
+- `ready` never stays without a reason that `cook status` gives. On a pull request with nothing to do, the next start takes it off and comments.
 - Whatever is next or passed over has a reason, and `cook run` without a number gives the same one as `cook status`.
 - Only what a start is going to take by itself is to be waited for. While the job is paused, nothing says "wait" or that a start tries again, but that `cook resume` is needed.
 - No command waits for more than a few seconds without saying what for.
@@ -45,16 +48,21 @@ The labels have their names from `[labels]` in `repo.toml`. "Both" is a comment 
 |---|---|---|---|---|---|
 | opened | `waiting` | waits on a person | nothing | no effect on it | message |
 | closed, and its issue is open | `waiting` on the issue | the issue waits on a person | nothing | no effect on it | none |
-| with a new comment | `waiting` until its run starts | next | continues it | no effect on it | none |
+| with a comment that nobody handed over | `waiting` | waits on a person, and adding `ready` hands it over | nothing | no effect on it | none |
+| with a comment that was handed over | `ready`, and `waiting` until the next start | next | takes all new comments in one run | no effect on it | none |
+| with a comment that was handed over, and it is assigned | `ready` | passed over, because it is assigned | nothing | no effect on it | none |
+| with a comment, and marked ready by an outsider | `waiting` and `ready` | waits on a person, with who added `ready` | nothing | no effect on it | none |
+| ready, with nothing to do | `ready`, and `waiting` after the next start | waits on a person, with what `ready` is for | takes `ready` off and comments | no effect on it | comment |
 | answered | `waiting` | waits on a person | nothing | no effect on it | both |
 | its merge isn't tested | `waiting`, because it can be merged without the test | waits on a person | tests the merge | no effect on it | none |
 | its merge isn't tested, and an issue is ready | the same | it waits on a person, and the issue is next, after the test | tests the merge, then builds the issue | no effect on it | none |
 | its merge isn't tested, and something was just merged | the same | waits on a person | tests it once those have passed | no effect on it | none |
-| with a conflict, and something was just merged | none once a start saw it | passed over, for up to 30 minutes | resolves it once those have passed | no effect on it | none |
-| its merge fails the checks | none | next | repairs it | no effect on it | none |
-| its merge failed the checks, and the base branch moved since | none | passed over | tests the merge again | no effect on it | none |
-| its merge fails the checks, and it is assigned | `waiting` after the next start | waits on a person | puts the label back | no effect on it | none |
-| its merge failed the checks, and a push fixed that | `waiting` after the next start | waits on a person | puts the label back | no effect on it | none |
+| with a conflict, and something was just merged | `ready` once a start saw it | passed over, for up to 30 minutes | resolves it once those have passed | no effect on it | none |
+| with a conflict, and a comment that nobody handed over | `ready`, from the runner | next, and the run doesn't answer the comment | resolves the conflict only | no effect on it | none |
+| its merge fails the checks | `ready` | next | repairs it | no effect on it | none |
+| its merge failed the checks, and the base branch moved since | `ready` | passed over | tests the merge again | no effect on it | none |
+| its merge fails the checks, and it is assigned | `waiting` after the next start | waits on a person | puts `waiting` in the place of `ready` | no effect on it | none |
+| its merge failed the checks, and a push fixed that | `waiting` after the next start | waits on a person | puts `waiting` in the place of `ready` | no effect on it | none |
 
 ### The job
 
@@ -67,7 +75,8 @@ The labels have their names from `[labels]` in `repo.toml`. "Both" is a comment 
 
 | State | Labels on GitHub | `cook status` and `cook run` | The next start | `cook pause`, `cook pause --now`, `cook stop N` | Comment or message |
 |---|---|---|---|---|---|
-| a scheduled run | `in progress` | going on now | waits for the end of the shift | it finishes; ends, and the next start takes it; ends, and it waits on a person | at its end |
+| a scheduled run | `in progress`, beside `ready` | going on now | waits for the end of the shift | it finishes; ends, and the next start takes it; ends, and it waits on a person | at its end |
+| a scheduled run of a pull request | `in progress`, beside `ready` | going on now | waits for the end of the shift | it finishes; ends, and the next start takes it; ends, and it waits on a person | at its end |
 | a run by hand | `in progress` | going on now | can go beside it | it goes on; it goes on; ends, and it waits on a person | at its end |
 | a list | `in progress` on the current one | going on now, and the rest waits in the list | can go beside it | it goes on; it goes on; takes a number off, or ends it all with `--list` | at the end of each run |
 | a test of a merge | `waiting` | going on now, and the pull request waits on a person | waits for the end of the shift | it finishes, and no run follows; ends; says that it is no run | none |

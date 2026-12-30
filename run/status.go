@@ -411,8 +411,9 @@ type Item struct {
 // OnTracker is the part of an overview that has to be asked for.
 type OnTracker struct {
 	Problems []Problem
-	// Waiting has what waits on a person, and Passed what is ready, or has a new comment,
-	// a conflict or checks that fail once it is merged, and isn't picked. Both are nil when that isn't known.
+	// Waiting has what waits on a person, and Passed what is ready, or has a conflict or
+	// checks that fail once it is merged, and isn't picked. Both are nil when that isn't
+	// known.
 	Waiting, Passed []Item
 	Next            string // what would be picked, and when
 	Unread          []string
@@ -623,7 +624,7 @@ func (o Overview) whatToDo(w Labelled) string {
 		return r.Next
 	}
 	if w.Pull {
-		return "Read the pull request, then merge or close it, or comment what is to change."
+		return fmt.Sprintf("Read the pull request, then merge or close it, or comment what is to change and add the %s label.", o.repo.Labels.Ready)
 	}
 	return fmt.Sprintf("Read its last comments, then add the %s label or close it.", cmp.Or(o.repo.Labels.Ready, "ready"))
 }

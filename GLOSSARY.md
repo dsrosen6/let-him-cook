@@ -17,11 +17,11 @@ A job whose work is described almost entirely by its own instructions, for anyth
 _Avoid_: Custom job, generic job, script
 
 **Ready**:
-The mark a person with write access puts on an issue so that scheduled runs may build it. It accepts the issue's text as it stands at that moment.
+The mark that says it is the runner's turn. A person with write access puts it on an issue, which accepts its text as it stands at that moment, or on a pull request, which hands over its new comments. The runner puts it on a pull request itself for a conflict or checks that fail once it is merged, and that hands over no comment.
 _Avoid_: Approved (see approved copy), triaged, queued
 
 **Waiting**:
-The mark the runner puts on an issue or pull request that can't go on without a person.
+The mark that says it is a person's turn. The runner puts it on an issue or pull request that can't go on without one.
 _Avoid_: Blocked (an issue held back by another issue), stuck, needs info
 
 **Approved copy**:
@@ -65,7 +65,7 @@ Several issues or pull requests that a person gives to one `cook run`, which tak
 _Avoid_: Shift (which the schedule sets off), queue, batch
 
 **Follow-up**:
-One run that continues a pull request the runner has already opened, because a maintainer commented, it has a conflict, the checks fail once it is merged with the base branch, or a person started it.
+One run that continues a pull request the runner has already opened, because a person handed its new comments over, it has a conflict, the checks fail once it is merged with the base branch, or a person started it.
 _Avoid_: Fix round (which happens within a run), rework, revision
 
 **Trial run**:
