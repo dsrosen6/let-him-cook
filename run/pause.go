@@ -157,7 +157,7 @@ func Resume(ctx context.Context, home, repo string, in io.Reader, out io.Writer)
 		if err != nil {
 			return time.Time{}, fmt.Errorf("reading the records of %s: %w", repo, err)
 		}
-		if !slices.ContainsFunc(all, func(r Record) bool { return r.Reviewed }) {
+		if !tried(all) {
 			if err := confirm(ctx, in, out, fmt.Sprintf("No run has opened a reviewed pull request in %s yet, so nothing shows that the job works.\n"+
 				"To see one first, start a run of a small issue by hand, such as: cook run 12\n"+
 				"Turn the schedule on anyway? [y/N] ", repo)); err != nil {
@@ -166,6 +166,11 @@ func Resume(ctx context.Context, home, repo string, in io.Reader, out io.Writer)
 		}
 	}
 	return schedule.TurnOn(ctx, home, repo, theJob.Name, out)
+}
+
+// tried says whether a run has shown that the job works, by opening a reviewed pull request.
+func tried(all []Record) bool {
+	return slices.ContainsFunc(all, func(r Record) bool { return r.Reviewed })
 }
 
 // paused says whether a person turned the schedule of a job off.

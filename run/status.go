@@ -54,6 +54,7 @@ type Overview struct {
 	held     bool // by the usage limits, whatever the start time
 	records  []Record
 	finished []Record // whose work waits to be pushed
+	untried  bool     // no run has opened a reviewed pull request
 }
 
 func (o *Overview) unread(what string, err error) {
@@ -102,6 +103,7 @@ func (r Runner) Overview(ctx context.Context) Overview {
 	if o.records, err = runsOf(r.Home, r.Repo, everyRun); err != nil {
 		o.unread("The records of the runs", err)
 	}
+	o.untried = err == nil && !tried(o.records)
 
 	if name != "" {
 		r.lastStart(&o, name)
@@ -258,6 +260,9 @@ func (r Runner) nextStart(ctx context.Context, o *Overview) {
 		o.Times = append(o.Times, fmt.Sprintf("Next start: %s, %s", s.Next.Local().Format(clockTime), fromNow(s.Next.Sub(r.Clock.Now()))))
 	}
 	if !s.On || s.Starts == 0 {
+		if o.untried {
+			o.Times = append(o.Times, "Trial run: no run has opened a reviewed pull request yet. To start one, take a small issue, such as with: cook run 12")
+		}
 		return
 	}
 	if command, err := schedule.LingeringOff(ctx); err != nil {

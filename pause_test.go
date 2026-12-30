@@ -146,6 +146,8 @@ func TestResumeAsksUntilAReviewedPullRequestIsOpen(t *testing.T) {
 	if on := r.isOn(); !slices.Equal(on, []string{targetUnit, startUnit + "1.timer"}) {
 		t.Errorf("these units are on: %q", on)
 	}
+	r.must("pause")
+	lacks(t, r.status(0), "Trial run")
 }
 
 func TestResumeShowsTheFirstOfAllStarts(t *testing.T) {

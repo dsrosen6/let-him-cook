@@ -101,6 +101,7 @@ func TestStatusSaysThatTheJobIsPaused(t *testing.T) {
 	r.must("pause")
 	out := r.status(0)
 	contains(t, out, "is paused.\n", "Next start: none, because the job is paused. To turn its schedule on, run: cook resume",
+		"Trial run: no run has opened a reviewed pull request yet.",
 		"The job is paused, so run cook resume.")
 	r.shift("builds") // by a start time that came just before
 	contains(t, r.status(0), "The job is paused, so no scheduled run starts.")
@@ -114,7 +115,7 @@ func TestStatusOfAJobWithoutStartTimes(t *testing.T) {
 	r.commit()
 	r.mustApply()
 	out := r.status(0)
-	contains(t, out, "is idle.\n", "the schedule has no start times. Runs start only by hand", "To start it now, run: cook run 12")
+	contains(t, out, "is idle.\n", "the schedule has no start times. Runs start only by hand", "Trial run: ", "To start it now, run: cook run 12")
 	lacks(t, out, "cook resume", "Last start", "What needs you")
 }
 
