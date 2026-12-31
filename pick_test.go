@@ -250,3 +250,32 @@ func TestScheduleHandsAnEditedIssueBack(t *testing.T) {
 func labeling(at, by, label string) any {
 	return map[string]any{"createdAt": at, "actor": account(by), "label": map[string]string{"name": label}}
 }
+
+func TestNoIssueIsBuiltTwiceWhileGitHubsListsAreBehind(t *testing.T) {
+	t.Parallel()
+	const open = "already has an open pull request"
+	t.Run("by hand", func(t *testing.T) {
+		t.Parallel()
+		r := newRunnable(t)
+		r.mustRun("builds", "12")
+		r.hub.fallBehind()
+		contains(t, r.mustFailFor("12"), "issue 12 "+open, "/pull/100")
+		r.wantBuilt(12)
+
+		r.hub.closePulls()
+		r.mustRun("builds", "12")
+		r.wantBuilt(12, 12)
+	})
+	t.Run("by a shift", func(t *testing.T) {
+		t.Parallel()
+		r := newScheduled(t)
+		r.mustRun("builds", "12")
+		r.hub.fallBehind()
+		r.hub.addIssue(12, "Export the list", "") // which is ready
+		contains(t, r.must("run"), "Nothing in owner/repo would be picked now.", "It "+open, "/pull/100")
+		before := r.sessions()
+		contains(t, r.shift("builds"), "Issue 12 was left because of an open pull request.")
+		r.wantSessions(before, 0)
+		r.wantBuilt(12)
+	})
+}

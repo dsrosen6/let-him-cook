@@ -59,7 +59,7 @@ func (g *fakeGitHub) standing(number int, issue fakeIssue) map[string]any {
 		blockers = append(blockers, map[string]any{"number": blocker, "state": state(g.issues[fmt.Sprintf("owner/repo#%d", blocker)].closed),
 			"repository": map[string]string{"nameWithOwner": "owner/repo"}})
 	}
-	for _, p := range g.pulls {
+	for _, p := range g.listedPulls() {
 		if !p.closed && strings.HasPrefix(p.Body, fmt.Sprintf("Closes #%d\n", number)) {
 			closers = append(closers, map[string]string{"url": p.Address})
 		}
@@ -106,7 +106,7 @@ func (g *fakeGitHub) queryPulls(w http.ResponseWriter, after *string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	pulls := []any{}
-	for i, p := range g.pulls {
+	for i, p := range g.listedPulls() {
 		if p.closed {
 			continue
 		}
@@ -116,6 +116,21 @@ func (g *fakeGitHub) queryPulls(w http.ResponseWriter, after *string) {
 	respond(w, http.StatusOK, map[string]any{"data": map[string]any{
 		"repository": map[string]any{"pullRequests": onePage(pulls, after)},
 	}})
+}
+
+// listedPulls returns the pull requests that the lists have. The caller has the lock.
+func (g *fakeGitHub) listedPulls() []fakePull {
+	if g.late {
+		return g.pulls[:max(0, len(g.pulls)-1)]
+	}
+	return g.pulls
+}
+
+// fallBehind has the lists lack the newest pull request, as GitHub's can for some seconds.
+func (g *fakeGitHub) fallBehind() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.late = true
 }
 
 // whenPulls has f called when cook next lists the pull requests. When it picks work,

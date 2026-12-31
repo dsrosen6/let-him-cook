@@ -192,17 +192,46 @@ func (p person) branches() (map[string]string, error) {
 	return all, nil
 }
 
+// newest returns the open issues and pull requests that are too new for GitHub's lists,
+// which can be some seconds behind. It asks for each number after the last one that a list
+// has, until there is none.
+func (p person) newest() (all []seenIssue, err error) {
+	var last []seenIssue // or the one before it
+	if err := p.call(http.MethodGet, "/issues?state=all&sort=created&direction=desc&per_page=1", nil, &last); err != nil || len(last) == 0 {
+		return nil, err
+	}
+	for number := last[0].Number + 1; ; number++ {
+		var issue seenIssue
+		err := p.call(http.MethodGet, fmt.Sprintf("/issues/%d", number), nil, &issue)
+		if no, ok := errors.AsType[denied](err); ok && no.status == http.StatusNotFound {
+			return all, nil
+		} else if ok && no.status == http.StatusGone { // somebody deleted it
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if issue.State == "open" {
+			all = append(all, issue)
+		}
+	}
+}
+
 // sweep closes and deletes what a test left in the scratch repo, also one that was killed.
 // What the base branch has stays until the next test replaces it.
 func (p person) sweep() error {
 	if err := p.maySweep(); err != nil {
 		return err
 	}
+	newest, err := p.newest() // before the list, so that nothing falls between the two
+	if err != nil {
+		return err
+	}
 	open, err := p.openOnes()
 	if err != nil {
 		return err
 	}
-	for _, issue := range open {
+	for _, issue := range append(open, newest...) {
 		if issue.Title != attachedTitle || issue.Pull != nil {
 			if err := p.call(http.MethodPatch, fmt.Sprintf("/issues/%d", issue.Number), map[string]string{"state": "closed"}, nil); err != nil {
 				return err
@@ -289,7 +318,7 @@ func newOnGitHub(t *testing.T) onGitHub {
 		o.person = person{gitHubAt(hub.url), "owner/repo", personsToken}
 		o.putApp()
 	}
-	o.env = append(o.env, "STANDIN_GITHUB="+o.person.server.Git)
+	o.env = append(o.env, "STANDIN_GITHUB="+o.person.server.Git, "STANDIN_REPO="+o.person.repo)
 	o.git("remote", "set-url", "origin", "https://github.com/"+o.person.repo+".git")
 
 	o.need(o.person.sweep())
@@ -379,18 +408,58 @@ func (o onGitHub) see(number int) seenIssue {
 	return issue
 }
 
-// onlyPull returns the one pull request that is open.
+// catchUp is how long a test waits for GitHub's lists, which can be some seconds behind.
+const catchUp = time.Minute
+
+// catchesUp tries until something that depends on a list of GitHub's is so, and says
+// whether it came to that. The fake GitHub is never behind, so there it tries once.
+func (o onGitHub) catchesUp(so func() bool) bool {
+	for end := time.Now().Add(catchUp); ; time.Sleep(2 * time.Second) {
+		if so() {
+			return true
+		}
+		if !o.real || time.Now().After(end) {
+			return false
+		}
+	}
+}
+
+// wantPick runs cook run without a number, which starts nothing, until it says this.
+func (o onGitHub) wantPick(want string) {
+	o.t.Helper()
+	var said string
+	if !o.catchesUp(func() bool {
+		said = o.must("run")
+		return strings.Contains(said, want)
+	}) {
+		o.t.Fatalf("cook run never said %q:\n%s", want, said)
+	}
+}
+
+// onlyPull returns the one pull request that is open. The list can lack a new one, and
+// still have one that was closed.
 func (o onGitHub) onlyPull() seenIssue {
 	o.t.Helper()
-	open, err := o.person.openOnes()
-	o.need(err)
-	open = slices.DeleteFunc(open, func(i seenIssue) bool { return i.Pull == nil })
-	if len(open) != 1 {
-		o.t.Fatalf("the open pull requests are %+v, want one", open)
+	var pulls []seenIssue
+	if !o.catchesUp(func() bool {
+		listed, err := o.person.openOnes()
+		o.need(err)
+		pulls = nil
+		for _, issue := range listed {
+			if issue.Pull == nil {
+				continue
+			}
+			var pull seenIssue
+			o.need(o.person.call(http.MethodGet, fmt.Sprintf("/pulls/%d", issue.Number), nil, &pull))
+			if pull.State == "open" {
+				pulls = append(pulls, pull)
+			}
+		}
+		return len(pulls) == 1
+	}) {
+		o.t.Fatalf("the open pull requests are %+v, want one", pulls)
 	}
-	var pull seenIssue
-	o.need(o.person.call(http.MethodGet, fmt.Sprintf("/pulls/%d", open[0].Number), nil, &pull))
-	return pull
+	return pulls[0]
 }
 
 // history fetches a branch and the base branch, and runs git log over what the base
