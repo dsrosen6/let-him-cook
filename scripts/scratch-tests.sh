@@ -28,4 +28,4 @@ exec {lock}<"$config"
 flock --nonblock "$lock" || fail "they are running already"
 
 echo "Testing on $COOK_SCRATCH_REPO."
-scripts/all-passed.sh '^TestOnGitHub' . -timeout 30m
+scripts/all-passed.sh '^TestOnGitHub' ./e2e -timeout 30m

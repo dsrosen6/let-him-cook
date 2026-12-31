@@ -24,28 +24,28 @@ jobs:
       - name: Formatting
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - run: make vet
-      - name: Tests of all packages but the root one
-        run: go test -race -timeout 5m $(go list ./... | grep -vx "$(go list .)")
+      - name: Tests of all packages but e2e
+        run: go test -race -timeout 5m $(go list ./... | grep -vx "$(go list ./e2e)")
       # go doesn't see that the umask changed, and would take the results from above.
       - name: The same tests with the umask of the job unit
         run: |
           umask 0077
-          go test -race -count=1 -timeout 5m $(go list ./... | grep -vx "$(go list .)")
+          go test -race -count=1 -timeout 5m $(go list ./... | grep -vx "$(go list ./e2e)")
       - name: Build for both kinds of server
         run: |
           CGO_ENABLED=0 GOARCH=amd64 go build -o /dev/null .
           CGO_ENABLED=0 GOARCH=arm64 go build -o /dev/null .
 
-  # The root package has nearly all of the time in it, so several machines share it.
+  # e2e has nearly all of the time in it, so several machines share it.
   # It runs with the usual umask, which shows whether cook closes off its own files,
   # and with that of the job unit, where cook runs these tests for its own repo.
-  root:
+  e2e:
     strategy:
       fail-fast: false
       matrix:
         part: [1/4, 2/4, 3/4, 4/4]
         umask: ["0022", "0077"]
-    name: everyday, root package ${{ matrix.part }}, umask ${{ matrix.umask }}
+    name: everyday, e2e ${{ matrix.part }}, umask ${{ matrix.umask }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -86,4 +86,4 @@ jobs:
         env:
           CGO_ENABLED: "0"
           COOK_THROWAWAY_MACHINE: "yes"
-        run: go test -tags systemd -run '^TestSystemd' -v .
+        run: go test -tags systemd -run '^TestSystemd' -v ./e2e

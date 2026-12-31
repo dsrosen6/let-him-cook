@@ -18,7 +18,7 @@ cleanup() {
 trap cleanup EXIT
 
 # The container and the test program don't wait for each other.
-CGO_ENABLED=0 go test -c -tags systemd -o "$work/tests" . &
+CGO_ENABLED=0 go test -c -tags systemd -o "$work/tests" ./e2e &
 build=$!
 lxc launch "$image" "$container" --ephemeral </dev/null
 wait "$build"

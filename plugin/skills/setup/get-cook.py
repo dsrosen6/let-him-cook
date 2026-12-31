@@ -8,7 +8,7 @@ The download has to match the checksum in this plugin. A cook that is there alre
 it is, and so does any other program with that name. It ends with an error as long as there
 is no cook to go on with.
 
-`cook update` has the same rules for the download, in update/update.go.
+`cook update` has the same rules for the download, in internal/update/update.go.
 """
 
 import hashlib

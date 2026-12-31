@@ -1,6 +1,6 @@
 # States
 
-What `cook` makes of each state that an issue, a pull request, a run, a shift or the job can be in. The table `states` in `states_test.go` has the same rows and checks each with the job on and with it paused.
+What `cook` makes of each state that an issue, a pull request, a run, a shift or the job can be in. The table `states` in `e2e/states_test.go` has the same rows and checks each with the job on and with it paused.
 
 **When you add a kind of work, a way for a run to end, a cause of a broken job, a reason to pass work over, or something that a shift does apart from its runs:** add a row here and there. `TestEveryStateHasARow` and `TestStatesAreInTheDocs` fail until you do.
 
