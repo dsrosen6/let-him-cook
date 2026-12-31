@@ -19,7 +19,7 @@ import (
 )
 
 // writeRuns shows the runs of one issue or pull request, and its place in a list.
-func writeRuns(ctx context.Context, out io.Writer, home, repo string, number int, now time.Time) error {
+func writeRuns(ctx context.Context, out io.Writer, home, repo string, number int, clock run.Clock) error {
 	runs, err := run.Runs(home, repo, number)
 	if err != nil {
 		return fmt.Errorf("reading the records of %s: %w", repo, err)
@@ -51,16 +51,22 @@ func writeRuns(ctx context.Context, out io.Writer, home, repo string, number int
 	default:
 		fmt.Fprintf(out, "There is no run of %d in %s. Start one with: cook run %d\n", number, repo, number)
 	}
+	var s schedule.State
+	var lookErr error // the runs come first
+	if last := len(runs) - 1; last >= 0 && runs[last].IsLeft() {
+		if s, lookErr = schedule.Look(ctx, home, repo); lookErr == nil && s.On {
+			runs[last], lookErr = run.Runner{Home: home, Repo: repo, Clock: clock}.Taken(ctx, runs[last])
+		}
+	}
 	for _, r := range runs {
 		fmt.Fprintf(out, "\n%s\n", heading(r))
-		writeState(out, r, now)
+		writeState(out, r, clock.Now())
 	}
-	if len(runs) > 0 && runs[len(runs)-1].IsLeft() {
-		if s, err := schedule.Look(ctx, home, repo); err != nil {
-			return err
-		} else if s.Starts > 0 && !s.On {
-			fmt.Fprintln(out, "\nThe job is paused, so nothing takes it by itself before cook resume.")
-		}
+	if lookErr != nil {
+		return lookErr
+	}
+	if s.Starts > 0 && !s.On {
+		fmt.Fprintln(out, "\nThe job is paused, so nothing takes it by itself before cook resume.")
 	}
 	if testing != "" {
 		fmt.Fprintf(out, "\nThe shift is %s now. To end that, run: cook pause --now\n", testing)

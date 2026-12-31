@@ -51,7 +51,8 @@ type Overview struct {
 	fails    bool    // the next start would, because of the repo on GitHub
 	broken   trouble // without a cause unless the job is broken
 	going    Going
-	held     bool // by the usage limits, whatever the start time
+	held     bool      // by the usage limits, whatever the start time
+	free     time.Time // the first start that they don't hold back, if there are others before it
 	records  []Record
 	finished []Record // whose work waits to be pushed
 	untried  bool     // no run has opened a reviewed pull request
@@ -135,7 +136,7 @@ func (r Runner) Overview(ctx context.Context) Overview {
 	r.skippedSteps(&o)
 	r.tokenEnds(&o)
 	r.unsent(&o)
-	r.usage(&o)
+	r.usage(ctx, &o)
 	return o
 }
 
@@ -378,7 +379,7 @@ func (r Runner) skippedSteps(o *Overview) {
 }
 
 // usage shows the last figures, and which start times they hold back now.
-func (r Runner) usage(o *Overview) {
+func (r Runner) usage(ctx context.Context, o *Overview) {
 	u, err := readUsage(r.Home)
 	if err != nil {
 		o.unread("The usage", err)
@@ -389,14 +390,18 @@ func (r Runner) usage(o *Overview) {
 	if !o.approved {
 		return
 	}
-	held := 0
 	for _, start := range o.job.Schedule {
 		if limit, reached := u.reached(start, now, o.job.Build.Name, o.job.Review.Name); reached {
-			held++
 			o.Usage = append(o.Usage, fmt.Sprintf("  So the start time %q starts no run until %s: %s.", start.At, limit.Resets.Local().Format(clockTime), limit))
 		}
 	}
-	o.held = held > 0 && held == len(o.job.Schedule)
+	if !o.timed || !o.schedule.On || o.schedule.Next.IsZero() {
+		return
+	}
+	if o.free, o.held, err = firstFree(ctx, o.job.Schedule, u.heldUntil(o.job, now), now); err != nil {
+		o.unread("Which start the usage limits don't hold back", err)
+		o.timed = false
+	}
 }
 
 // Labelled is an open issue or pull request with a label.
@@ -574,6 +579,9 @@ func (o Overview) why(s Skipped) string {
 	why, byHand := o.hold()
 	if why == "" {
 		why = s.Itself
+		if s.afterRun && !o.free.IsZero() {
+			why = fmt.Sprintf("The start at %s does that by itself. %s", o.free.Local().Format(clockTime), othersHeld)
+		}
 	}
 	switch {
 	case why == "":
@@ -608,7 +616,11 @@ func (o Overview) when(c Choice) string {
 	case o.held:
 		return "The usage limits above hold it back. " + byHand
 	}
-	return fmt.Sprintf("The start at %s takes it%s. %s", s.Next.Local().Format(clockTime), first, byHand)
+	at := s.Next
+	if !o.free.IsZero() {
+		at, byHand = o.free, othersHeld+" "+byHand
+	}
+	return fmt.Sprintf("The start at %s takes it%s. %s", at.Local().Format(clockTime), first, byHand)
 }
 
 // whatToDo is the next step of a person with an issue or pull request that waits.

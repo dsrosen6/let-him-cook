@@ -144,6 +144,18 @@ var states = map[string]state{
 		paused: []string{"Issue 12 and issue 13 were left for a later start.\n", "Issue 12 is next: Export the list\n" + pausedNow},
 		claude: "builds", start: []string{"Opened ", "Opened ", "Nothing is left to do."}, after: "12: bug | 13: bug | 100: needs-maintainer | 101: needs-maintainer",
 	},
+	"ready, and a usage limit holds back only the next starts": {
+		bring: func(r runnable) {
+			r.setSchedule(dayAndNight...)
+			r.reports("usage", uses(0.1, 0.21))
+			r.at(hour, "crashes")
+		},
+		labels: "12: bug, Ready-for-agent", number: "12", fresh: true,
+		status: []string{"is idle.", `So the start time "*-*-* 08..21:00/15" starts no run until 2026-12-30 12:00: 21% of the week is used, and max_week is 10.`,
+			"Nothing waits on a person.", "Issue 12 is next: Export the list\n" + atNight + "takes it." + othersHeld + " To start it now, run: cook run 12"},
+		paused: []string{"Issue 12 is next: Export the list\n" + pausedNow + " To start it now, run: cook run 12"},
+		start:  []string{"21% of the week is used, and max_week is 10, so no run starts."}, after: "12: bug, Ready-for-agent",
+	},
 	"handed over": {
 		covers: []any{run.EndHandedOver}, bring: func(r runnable) { r.at(0, "asks") },
 		labels: "12: bug, needs-maintainer", number: "12", fresh: true,

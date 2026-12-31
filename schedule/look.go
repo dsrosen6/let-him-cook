@@ -2,7 +2,9 @@ package schedule
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -63,6 +65,43 @@ func Look(ctx context.Context, home, repo string) (State, error) {
 		}
 	}
 	return s, nil
+}
+
+// After returns the first time after another at which a start of a schedule comes, as
+// systemd has it. It is zero when none does.
+func After(ctx context.Context, start string, after time.Time) (time.Time, error) {
+	cmd := exec.CommandContext(ctx, "systemd-analyze", "calendar", fmt.Sprintf("--base-time=@%d", after.Unix()), "--", start)
+	// The timers go by the time zone of the server, whatever this shell has.
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "TZ=") })
+	said, err := cmd.Output()
+	if err != nil {
+		return time.Time{}, fmt.Errorf("asking systemd when %q comes: %w", start, err)
+	}
+	at, err := elapseIn(string(said))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("reading when %q comes: %w", start, err)
+	}
+	return at, nil
+}
+
+// elapseIn returns the time in what systemd-analyze calendar prints. A line in UTC follows
+// the one in local time, unless the two are the same.
+func elapseIn(said string) (time.Time, error) {
+	var at string
+	for line := range strings.Lines(said) {
+		what, value, _ := strings.Cut(strings.TrimSpace(line), ": ")
+		if what == "Next elapse" || what == "(in UTC)" {
+			at = strings.TrimSpace(value)
+		}
+	}
+	if at == "never" {
+		return time.Time{}, nil
+	}
+	local := strings.LastIndex(at, " ") // before the name of the zone
+	if local < 0 {
+		return time.Time{}, fmt.Errorf("systemd-analyze names no time: %q", said)
+	}
+	return time.Parse("Mon 2006-01-02 15:04:05", at[:local])
 }
 
 // shiftIn returns the repo and the job that the text of a shift's unit is for.
