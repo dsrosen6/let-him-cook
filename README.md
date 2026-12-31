@@ -1,10 +1,25 @@
 # let-him-cook
 
-A Claude Code plugin that builds ready issues on a schedule, on your own Linux server. It isn't usable yet: the first version is being built, from [this spec](https://github.com/dsrosen6/skills/issues/25).
+A Claude Code plugin that builds ready issues on a schedule, on your own Linux server, and opens a reviewed pull request for each. You merge.
 
-No release has been published yet, so there is no plugin to install and nothing for [setup](#setting-up) to download. Until then, `make build` builds `cook` from this repo.
+It needs Linux with systemd 257 or newer, such as Ubuntu 26.04, Claude Code installed the native way, and a repo on github.com that you can write to. Install the plugin on the server, from a shell:
 
-`cook install` is the first command on a server. It creates the job account and the job unit, which is the restricted place where sessions and checks will run, and then attacks the unit from inside to show that the rest of the server is out of reach. It also installs one polkit rule, which lets your account start and stop job units without a password. It needs polkit and systemd 257 or newer, shows every root command first, and can be run again.
+```sh
+claude plugin marketplace add dsrosen6/skills
+claude plugin install let-him-cook@dsrosen6
+```
+
+Then start Claude Code in a clone of the repo and type:
+
+```
+/let-him-cook:setup
+```
+
+It reads the repo, asks what a person has to decide, installs the program `cook`, and goes with you to a first pull request. Nothing changes before you say yes to the whole plan, and only you turn the schedule on. [Setting up](#setting-up) has the steps, [Updating](#updating) and [Removing it](#removing-it) what comes later.
+
+## How it works
+
+`cook install` is the first command on a server. It creates the job account and the job unit, which is the restricted place where sessions and checks run, and then attacks the unit from inside to show that the rest of the server is out of reach. It also installs one polkit rule, which lets your account start and stop job units without a password. It needs polkit and systemd 257 or newer, shows every root command first, and can be run again.
 
 Along with a start, the rule can't keep your account from cancelling whatever else systemd has queued at that moment (`systemctl --job-mode=flush`), because polkit isn't told. [ADR 0004](docs/adr/0004-root-makes-the-folder-a-run-is-handed-in.md) has the details.
 
@@ -269,8 +284,6 @@ The session is Claude Code with the model and effort of `build`. It gets the bui
 When the version of Claude Code on the server isn't the one that last worked, `cook run` first makes a stand-in session: the real Claude Code in the job unit, against an imitation of the Claude API that `cook` carries, and signed in with a made-up token. It spends no usage. A scheduled start does so before its reading of the usage. If it fails, no real session starts, and the issue stays as it is. Only when the job is broken by a refused Claude token does Claude Code run outside the unit: each start asks the smallest model for one word, as `cook token claude` does.
 
 The copy of the issue holds only text that somebody with write access stands behind. The issue's own title and text are always in it, because a person chose it to be built. Around it come the comments, the parent issue and the issues it mentions, as far as everyone who wrote or edited them is a person with write access to the repo and not a bot. Text that GitHub doesn't show to whoever reads the page is removed from all of it: HTML comments, link definitions and footnotes that nothing uses, table cells beyond the last column, the content of tags such as `<video>`, tags and attributes that GitHub drops, the words after the language of a code block, and invisible characters. Titles that show only under the pointer, tiny images and formulas in the background's color stay, because they are on the page. The session is told which kinds were left out or removed and which are hard to see, without the text itself. When an earlier pull request for the issue was closed without being merged, the copy also holds the comments on it, by the same rule: those on the pull request, reviews, and their comments on lines. It gets images as files, and the tags around the copied text have names that no text can know in advance.
-
-Don't use `cook run` on a real repo yet. Whole runs were only tried with a fake GitHub and an imitation of the Claude API.
 
 ## Setting up
 
