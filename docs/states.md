@@ -14,6 +14,7 @@ What `cook` makes of each state that an issue, a pull request, a run, a shift or
 - `ready` never stays without a reason that `cook status` gives. On a pull request with nothing to do, the next start takes it off and comments.
 - Whatever is next or passed over has a reason, and `cook run` without a number gives the same one as `cook status`.
 - Only what a start is going to take by itself is to be waited for. While the job is paused, nothing says "wait" or that a start tries again, but that `cook resume` is needed.
+- The start that is named for work is the first one that no usage limit holds back, and `cook status` says so when it holds back the ones before it. A limit that resets before a start doesn't hold that one back. When the next start of every `[[schedule]]` entry is held back, no start is named.
 - No command waits for more than a few seconds without saying what for.
 - Why the last start ended names all that `cook status` then has as next or passed over, and every test of a merge that a later start makes. "Nothing is left to do." means that there is none of that.
 
@@ -47,6 +48,7 @@ The labels have their names from `[labels]` in `repo.toml`. "Both" is a comment 
 | ready, but not for the schedule | `ready` | passed over, with the reason: added by an outsider, edited, blocked, split, assigned | passes it over, and hands an edited one to a person | no effect on it | both, for an edited one |
 | ready, with too many pull requests | `ready` | passed over, because of `max_open_pull_requests` or its own pull request | passes it over | no effect on it | none |
 | ready, and the stop time came | `ready` | next, and the last start left it for a later one | builds it | no effect on it | none |
+| ready, and a usage limit holds back only the next starts | `ready` | next, with the first start that no limit holds back | passes it over, and that first one builds it | no effect on it | none |
 | handed over | `waiting` | waits on a person | nothing | no effect on it | both |
 | cancelled | as a person left them | nothing | nothing | no effect on it | none |
 | stopped | `waiting` | waits on a person | nothing | no effect on it | comment |

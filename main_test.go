@@ -236,6 +236,15 @@ var standIns = map[string]func(args []string) int{
 	"claude": fakeClaude,
 	// The real one is asked in the systemd tests.
 	"systemd-analyze": func(args []string) int {
+		if after, found := strings.CutPrefix(args[1], "--base-time=@"); found {
+			seconds, err := strconv.ParseInt(after, 10, 64)
+			if err != nil {
+				panic(err)
+			}
+			at := calendar(args[3], time.Unix(seconds, 0).UTC())
+			fmt.Printf("Normalized form: %s\n    Next elapse: %s\n       From now: 1h left\n", args[3], at.Format("Mon 2006-01-02 15:04:05 MST"))
+			return 0
+		}
 		if len(args) != 3 || !slices.Equal(args[:2], []string{"calendar", "--"}) || args[2] == "every night" {
 			return 1
 		}
@@ -253,6 +262,31 @@ var standIns = map[string]func(args []string) int{
 		fmt.Println(lingers)
 		return 0
 	},
+}
+
+// calendar returns the first time after another that a start names, in UTC and only for
+// what the tests have in a schedule: a time of day, or every quarter of an hour.
+func calendar(start string, after time.Time) time.Time {
+	for at := after.Truncate(time.Minute).Add(time.Minute); ; at = at.Add(time.Minute) {
+		quarter := at.Minute()%15 == 0
+		switch start {
+		case "*:0/15":
+			if quarter {
+				return at
+			}
+		case "*-*-* 08..21:00/15":
+			if quarter && at.Hour() >= 8 && at.Hour() <= 21 {
+				return at
+			}
+		default:
+			if _, err := time.Parse("15:04", start); err != nil {
+				panic("no test has the start " + start)
+			}
+			if at.Format("15:04") == start {
+				return at
+			}
+		}
+	}
 }
 
 // startWithoutRestrictions is the job unit as a plain process, with the unit

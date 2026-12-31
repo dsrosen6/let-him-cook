@@ -59,7 +59,7 @@ shows which list that is and what comes before it. That asks GitHub nothing.`,
 			}
 			out := cmd.OutOrStdout()
 			if number > 0 {
-				return writeRuns(cmd.Context(), out, home, repo, number, outside.Clock.Now())
+				return writeRuns(cmd.Context(), out, home, repo, number, outside.Clock)
 			}
 			// What the parts of a run say on the way isn't for this.
 			r, err := crashReporter(outside, repo, io.Discard)

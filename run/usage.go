@@ -15,6 +15,7 @@ import (
 
 	"github.com/dsrosen6/let-him-cook/job"
 	"github.com/dsrosen6/let-him-cook/prompt"
+	"github.com/dsrosen6/let-him-cook/schedule"
 	"github.com/dsrosen6/let-him-cook/workspace"
 )
 
@@ -183,6 +184,111 @@ func (u Usage) reached(limits job.Start, now time.Time, models ...string) (usage
 	}
 	return slices.MaxFunc(all, func(a, b usageLimit) int { return a.Resets.Compare(b.Resets) }), true
 }
+
+// heldUntil returns for each start time of a job until when a limit that is reached now
+// holds it back, or zero.
+func (u Usage) heldUntil(theJob job.Job, now time.Time) []time.Time {
+	until := make([]time.Time, len(theJob.Schedule))
+	for i, start := range theJob.Schedule {
+		if limit, reached := u.reached(start, now, theJob.Build.Name, theJob.Review.Name); reached {
+			until[i] = limit.Resets
+		}
+	}
+	return until
+}
+
+// firstFree returns the first start that no usage limit holds back, if there are others
+// before it. Otherwise it is zero. A limit holds back only the starts before its reset.
+// Held says that it does so with the next start of every start time.
+func firstFree(ctx context.Context, starts []job.Start, until []time.Time, now time.Time) (free time.Time, held bool, err error) {
+	if !slices.ContainsFunc(until, func(t time.Time) bool { return !t.IsZero() }) {
+		return time.Time{}, false, nil
+	}
+	sameMinute := func(a, b time.Time) bool { return a.Truncate(time.Minute).Equal(b.Truncate(time.Minute)) }
+	var next time.Time                    // whatever holds it back
+	due := make([]time.Time, len(starts)) // the first of each that isn't held back
+	held = true
+	for i, start := range starts {
+		if due[i], err = schedule.After(ctx, start.At, now); err != nil {
+			return time.Time{}, false, err
+		}
+		if due[i].IsZero() {
+			continue
+		}
+		if next.IsZero() || due[i].Before(next) {
+			next = due[i]
+		}
+		if !due[i].Before(until[i]) {
+			held = false
+		} else if due[i], err = schedule.After(ctx, start.At, until[i].Add(-time.Second)); err != nil {
+			return time.Time{}, false, err
+		}
+	}
+	if held {
+		return time.Time{}, !next.IsZero(), nil
+	}
+	for {
+		first := -1
+		for i, at := range due {
+			if !at.IsZero() && (first < 0 || at.Before(due[first]) || sameMinute(at, due[first])) {
+				first = i
+			}
+		}
+		if first < 0 {
+			return time.Time{}, true, nil
+		}
+		at := due[first]
+		// Of two in the same minute, the later one in the file counts, also if it is held back.
+		replaced := false
+		for i := first + 1; i < len(starts) && !replaced; i++ {
+			if !at.Before(until[i]) {
+				continue
+			}
+			other, err := schedule.After(ctx, starts[i].At, at.Truncate(time.Minute).Add(-time.Second))
+			if err != nil {
+				return time.Time{}, false, err
+			}
+			replaced = sameMinute(other, at)
+		}
+		if !replaced {
+			if sameMinute(at, next) {
+				at = time.Time{}
+			}
+			return at, false, nil
+		}
+		if due[first], err = schedule.After(ctx, starts[first].At, at); err != nil {
+			return time.Time{}, false, err
+		}
+	}
+}
+
+// Taken returns the record of a run with the start that takes its work again, when usage
+// limits hold back the next one.
+func (r Runner) Taken(ctx context.Context, record Record) (Record, error) {
+	if !strings.Contains(record.Next, takesAgain) {
+		return record, nil
+	}
+	_, theJob, err := r.approved()
+	if err != nil {
+		return record, nil // cook status says so
+	}
+	u, err := readUsage(r.Home)
+	if err != nil {
+		return record, err
+	}
+	now := r.Clock.Now()
+	free, _, err := firstFree(ctx, theJob.Schedule, u.heldUntil(theJob, now), now)
+	if err == nil && !free.IsZero() {
+		record.Next = strings.Replace(record.Next, takesAgain, fmt.Sprintf("he start at %s takes it again. %s", free.Local().Format(clockTime), othersHeld), 1)
+	}
+	return record, err
+}
+
+const (
+	// takesAgain is how a run says so in its record, after a letter in either case.
+	takesAgain = "he next start takes it again."
+	othersHeld = "A usage limit holds back the ones before it."
+)
 
 const clockTime = "2006-01-02 15:04"
 

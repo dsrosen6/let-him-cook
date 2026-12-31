@@ -15,6 +15,7 @@ import (
 
 	"github.com/dsrosen6/let-him-cook/jobunit"
 	"github.com/dsrosen6/let-him-cook/notify"
+	"github.com/dsrosen6/let-him-cook/schedule"
 )
 
 // newRealScheduled is newRealRunnable with these entries in the schedule, which is off.
@@ -338,6 +339,12 @@ func TestSystemdApplyNamesTheCommandForLingering(t *testing.T) {
 func TestSystemdPauseNow(t *testing.T) {
 	r := newRealScheduled(t, "hangs", farAway)
 	contains(t, r.mustResume(), "The next start is at 2099-01-01 00:00:00.")
+	first := time.Date(2099, 1, 1, 0, 0, 0, 0, time.Local)
+	for after, want := range map[time.Time]time.Time{first.Add(-time.Second): first, first: {}} {
+		if at, err := schedule.After(t.Context(), "2099-01-01", after); err != nil || !at.Equal(want) {
+			t.Errorf("after %s comes %s, %v, want %s", after, at, err, want)
+		}
+	}
 	r.hub.addIssue(12, "Export the list", "")
 	r.startTime()
 	eventually(t, "the session hangs", func() bool { return strings.Contains(r.must("logs", "12"), "I hang.") })

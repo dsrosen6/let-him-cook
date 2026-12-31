@@ -164,6 +164,9 @@ type Skipped struct {
 	// merge it without the test, so that it does wait on one.
 	Itself    string
 	Mergeable bool
+	// afterRun says that the next start tests the merge only after a run, which a usage
+	// limit can hold back.
+	afterRun bool
 	// persons says that it is the turn of a person with a pull request, as with one that only
 	// has to be merged.
 	persons bool
@@ -238,6 +241,10 @@ func (r Runner) Pick(ctx context.Context) (Choice, error) {
 	}
 	choice := c.choose(r.Repo)
 	choice.untested, choice.testLater, choice.calmAt = found.untested, found.testLater, found.calmAt
+	for i, s := range choice.Skipped {
+		choice.Skipped[i].afterRun = choice.Next.Number != 0 && choice.Next.Kind != Build &&
+			slices.ContainsFunc(found.untested, func(m untestedMerge) bool { return m.number == s.Number })
+	}
 	choice.mislabelled, choice.unlabelled = found.mislabelled, found.unlabelled
 	return choice, nil
 }

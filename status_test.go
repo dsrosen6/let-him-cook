@@ -253,9 +253,84 @@ func TestStatusShowsUsageAndWhatItHoldsBack(t *testing.T) {
 		"The start at 2026-12-27 20:00 takes it.")
 	lacks(t, out, `"20:00"`, "What needs you")
 	r.wantReadings(1)
-	r.setSchedule(entry("21:00", "none"))
+	r.setSchedule(entry("21:00", "none")) // by then the limit has reset
+	out = r.status(20 * time.Minute)
+	contains(t, out, "The start at 2026-12-27 21:00 takes it. To start it now")
+	lacks(t, out, "hold it back", "holds back the ones")
+	r.setSchedule(entry("*:0/15", "none"))
 	contains(t, r.status(20*time.Minute), "The usage limits above hold it back.")
 	lacks(t, r.status(3*time.Hour), "starts no run until", "hold it back")
+}
+
+// dayAndNight has less of the week for the starts by day than for those from 22:00 on.
+var dayAndNight = []string{
+	strings.Replace(entry("*-*-* 08..21:00/15", "none"), "max_week = 75", "max_week = 10", 1),
+	strings.Replace(entry("22:00", "none"), "max_week = 75", "max_week = 80", 1),
+}
+
+const (
+	atNight    = "The start at 2026-12-27 22:00 "
+	othersHeld = " A usage limit holds back the ones before it."
+)
+
+func TestStatusNamesTheFirstStartThatNoLimitHoldsBack(t *testing.T) {
+	t.Parallel()
+	low := func(at string) string { return strings.Replace(entry(at, "none"), "max_5h = 60", "max_5h = 10", 1) }
+	const soon, end = "The start at 2026-12-27 ", " To start it now, run: cook run 12"
+	for name, tt := range map[string]struct {
+		schedule []string
+		starts   int // the entry that is held back now
+		usage    string
+		want     string
+	}{
+		"the other entry": {dayAndNight, 1, uses(0.1, 0.21), atNight + "takes it." + othersHeld + end},
+		"the same entry, after the reset": {[]string{low("*:0/15"), entry("22:00", "none")}, 1, uses(0.5, 0.1),
+			soon + "14:00 takes it." + othersHeld + end},
+		"of two in the same minute, the later entry is held back": {[]string{entry("13:00", "none"), low("*:0/15")}, 2, uses(0.5, 0.1),
+			soon + "14:00 takes it." + othersHeld + end},
+		"of two in the same minute, the later entry isn't held back": {[]string{low("*:0/15"), entry("13:00", "none")}, 1, uses(0.5, 0.1),
+			soon + "13:00 takes it." + othersHeld + end},
+		"every entry is held back": {[]string{low("*:0/15"), low("13:00")}, 1, uses(0.5, 0.1), "The usage limits above hold it back." + end},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newScheduled(t, tt.schedule...)
+			r.reports("usage", tt.usage)
+			r.elapse("builds", tt.starts)
+			r.shiftEnds()
+			r.wantBuilt()
+			contains(t, r.status(time.Minute), "Issue 12 is next: Export the list\n"+tt.want+"\n")
+		})
+	}
+}
+
+// A start tests a merge only after the run of what is next, so a limit holds back both.
+func TestStatusOfPullRequestsWhileALimitHoldsBackTheNextStart(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t, dayAndNight...)
+	r.numbered(startOfTests)
+	r.reports("usage", uses(0.1, 0.21))
+	contains(t, r.at(hour, "crashes"), "two migrations 12", "21% of the week is used")
+	r.hub.changePulls(func(pulls []fakePull) { pulls[1].closed, pulls[1].merged = false, false })
+	const next, passed = "Pull request 100 is next: Add users, " + checkFails + "\n" + atNight + "takes it." + othersHeld, atNight + "does that by itself." + othersHeld
+	out := r.status(hour)
+	contains(t, out, next, "The checks still have to run on it merged with main. "+passed)
+	lacks(t, out, "The next start does that")
+	contains(t, r.must("run"), "The checks still have to run on it merged with main. "+passed)
+}
+
+func TestStatusOfAnInterruptedRunWhileALimitHoldsBackTheNextStart(t *testing.T) {
+	t.Parallel()
+	r := newScheduled(t, dayAndNight...)
+	r.reports("usage", uses(0.1, 0.05))
+	r.elapse("hangs", 1)
+	r.waitFor("hanging")
+	r.must("pause", "--now")
+	r.mustResume()
+	contains(t, r.must("status", "12"), "The next start takes it again. To have it built before that")
+	r.reports("usage", uses(0.1, 0.21))
+	r.at(hour, "builds")
+	contains(t, r.must("status", "12"), "It was interrupted", atNight+"takes it again."+othersHeld+" To have it built before that")
 }
 
 func TestStatusNamesWhatWaitsOnAPerson(t *testing.T) {
