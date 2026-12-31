@@ -1,0 +1,2 @@
+dfaf2238cc72d42836c220ffdb49da6a90f3da2a33fd0859f55f61baa4e99af1  cook-linux-amd64
+b723fefb2d654c87dfe09e60e2a6def484929608389de0b1d96f7cd24f36f1b0  cook-linux-arm64
