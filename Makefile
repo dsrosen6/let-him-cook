@@ -18,7 +18,7 @@ scratch-test:
 
 # A trial of the prompts with real sessions. It spends Claude usage, and asks first.
 prompt-test:
-	@CGO_ENABLED=0 go run ./prompttest/start
+	@CGO_ENABLED=0 go run ./internal/prompttest/start
 
 # Runs scratch-test on the newest commit of main, and pushes its version tag if it passes.
 # The tag has GitHub publish the release.

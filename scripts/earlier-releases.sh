@@ -23,7 +23,7 @@ while read -r release; do
 done <<<"$earlier"
 COOK_EARLIER_RELEASES=$(tr '\n' ' ' <<<"$earlier")
 export COOK_EARLIER_RELEASES
-scripts/all-passed.sh '^TestReadJobFilesOfEarlierReleases$' ./job
+scripts/all-passed.sh '^TestReadJobFilesOfEarlierReleases$' ./internal/job
 
 # These tests get the downloads of the release before, and skip themselves without them,
 # as in ci.yml.
@@ -33,5 +33,5 @@ export COOK_RELEASE_BEFORE
 trap 'rm -rf "$COOK_RELEASE_BEFORE"' EXIT
 gh release download "$last" --dir "$COOK_RELEASE_BEFORE"
 chmod 755 "$COOK_RELEASE_BEFORE" "$COOK_RELEASE_BEFORE"/*
-scripts/all-passed.sh '^TestSystemdUpdateFromARelease' . -tags systemd ||
+scripts/all-passed.sh '^TestSystemdUpdateFromARelease' ./e2e -tags systemd ||
 	fail "the update from $last and the undo weren't shown to work"

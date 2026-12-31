@@ -30,7 +30,7 @@ if [ -n "$last" ]; then
 	[ "$(printf '%s\n' "$last" "$tag" | sort -V | tail -n 1)" = "$tag" ] || fail "$last is released already, and is newer than $tag"
 	git fetch --quiet --no-tags origin "refs/tags/$last"
 	# The prompts, and the default models as the prompt test has them.
-	changed=$(git diff --name-only FETCH_HEAD "$commit" -- prompt prompttest/jot/.claude)
+	changed=$(git diff --name-only FETCH_HEAD "$commit" -- internal/prompt internal/prompttest/jot/.claude)
 fi
 ci=$(gh run list --workflow ci.yml --commit "$commit" --event push --limit 1 --json status,conclusion \
 	--jq 'if length == 0 then "none" elif .[0].status == "completed" then .[0].conclusion else .[0].status end')
