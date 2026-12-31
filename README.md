@@ -120,6 +120,7 @@ A rehearsal works on no issue or pull request and leaves nothing on GitHub. Ctrl
 A start time sets off a shift, which takes one run after another:
 
 - It ends when nothing is left, when the entry's `max_5h` or `max_week` is reached, or when its `stop` has passed, which is the first such time after the start. No new run starts then, but the current one finishes.
+- `stop` doesn't turn the schedule off: the next start time sets off a new shift. So the last start time decides when the schedule really stops, and it has to come before `stop`. One at or after `stop` goes on until `stop` of the next day.
 - There is never more than one shift of a job. An entry that starts during one puts its own `stop`, `max_5h` and `max_week` in force from the next run on. Of two in the same minute, the later one in the file wins. A run started by hand can go beside a shift.
 - With nothing to do, it ends without a Claude session. A start that was missed, such as while the server was off, isn't made up for.
 - Once the text of an issue is copied, a scheduled run checks again that it can be picked. So an edit by an outsider in the last moment is noticed too. The same goes for a pull request and its comments.
@@ -458,7 +459,7 @@ From the second release on, the workflow also runs `scripts/earlier-releases.sh`
 
 #### The scratch repo
 
-The tests in `on_github_test.go` run on the fake GitHub with the everyday tests, and on the real one with `make scratch-test`. They expect the same from both, so one that fails only there shows where the fake one is wrong. All other tests need what only a fake can do, such as another person, a fault or another time.
+The tests in `on_github_test.go` run on the fake GitHub with the everyday tests, and on the real one with `make scratch-test`. They expect the same from both, so one that fails only there shows where the fake one is wrong. Two causes are GitHub's own: its lists can be some seconds behind, and it sometimes answers 500. Then run `make scratch-test` again. All other tests need what only a fake can do, such as another person, a fault or another time.
 
 They close every issue and pull request in the scratch repo, delete its branches and overwrite `main`, before and after each test. They refuse a repo that is public or doesn't have the topic `let-him-cook-scratch`. To make one:
 
