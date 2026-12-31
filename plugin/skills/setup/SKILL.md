@@ -143,7 +143,7 @@ One at a time. Skip one that this conversation has answered.
 
 - At each start time, `cook` takes one ready issue after another, until nothing is left. A start with nothing to do costs nothing.
 - It starts nothing new once 60% of the Claude usage of 5 hours, or 75% of the week, is used, by whatever used it. So the rest is left for the person's own work. At night the limits can be higher.
-- With a stop time, nothing new starts after it, but what is being built is finished, which can take some hours.
+- A stop time only ends new starts: what is being built is finished, which can take some hours. It doesn't turn the schedule off, because the next start time begins again. So the last start time decides when the schedule really stops, and you set it before the stop time.
 
 **How do you want to hear that something needs you?** `cook` sends a message when a pull request opens, there is a question, or the job breaks. `cook notify` saves the choice later, on the server, so nothing about it goes into a file.
 
