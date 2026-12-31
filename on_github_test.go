@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/dsrosen6/let-him-cook/github"
 )
@@ -108,18 +107,7 @@ func TestOnGitHubAnIssueBecomesAPullRequest(t *testing.T) {
 	o.need(o.person.call(http.MethodPatch, fmt.Sprintf("/issues/comments/%d", first.ID), map[string]string{"body": "Sort it by date."}, nil))
 	number := strconv.Itoa(issue.Number)
 
-	// GitHub's lists can be some seconds behind.
-	next := fmt.Sprintf("Next in %s is issue %s: Export the list", o.person.repo, number)
-	var said string
-	if !comes(func() bool {
-		if said != "" && o.real {
-			time.Sleep(2 * time.Second)
-		}
-		said = o.must("run")
-		return strings.Contains(said, next)
-	}) {
-		t.Fatalf("cook run never said %q:\n%s", next, said)
-	}
+	o.wantPick(fmt.Sprintf("Next in %s is issue %s: Export the list", o.person.repo, number))
 	contains(t, o.mustRun("builds", number), "Opened "+o.person.server.Git+"/"+o.person.repo+"/pull/")
 
 	contains(t, o.request(), fmt.Sprintf("<issue-X number=%q>\n# Export the list\n\nAs CSV, see #%d.\n", number, lists.Number),
@@ -243,9 +231,9 @@ func TestOnGitHubCommentsOnAPullRequest(t *testing.T) {
 	// What a person hands over with the label is picked, and nothing without it.
 	number := strconv.Itoa(p.Number)
 	o.comment(p.Number, "Why?")
-	contains(t, o.must("run"), number+": Add more\n     It has new comments. To have cook answer them, add the label ready-for-agent.")
+	o.wantPick(number + ": Add more\n     It has new comments. To have cook answer them, add the label ready-for-agent.")
 	o.need(o.person.call(http.MethodPost, "/issues/"+number+"/labels", map[string]any{"labels": []string{"ready-for-agent"}}, nil))
-	contains(t, o.must("run"), "Next in "+o.person.repo+" is pull request "+number+": Add more, because it has new comments")
+	o.wantPick("Next in " + o.person.repo + " is pull request " + number + ": Add more, because it has new comments")
 	o.later(hour)
 	o.answers(map[string]any{"reply": "Because."})
 	o.mustRun("replies", number)
@@ -340,9 +328,13 @@ func TestScratchRepoIsSwept(t *testing.T) {
 		"owner/repo#1":                           {title: "Left"},
 		fmt.Sprint("owner/repo#", firstOfPerson): {title: attachedTitle, labels: []string{"in-progress"}, comments: []fakeText{{body: "One"}, {body: "Two", by: bot}}},
 	})
-	hub.setPulls(fakePull{Title: "Left", Head: "let-him-cook/1", Base: "main"})
+	hub.setPulls(fakePull{Title: "Left", Head: "let-him-cook/1", Base: "main"}, fakePull{Title: "New", Head: "let-him-cook/1", Base: "main"})
+	hub.fallBehind()
 	if err := p.sweep(); err != nil {
 		t.Fatal(err)
+	}
+	if i := slices.IndexFunc(hub.openPulls(), func(p fakePull) bool { return !p.closed }); i >= 0 {
+		t.Errorf("pull request %d is still open", firstPull+i)
 	}
 	open, err := p.openOnes()
 	if err != nil || len(open) != 1 || open[0].Title != attachedTitle || len(open[0].Labels) > 0 {

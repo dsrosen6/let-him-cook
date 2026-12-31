@@ -48,6 +48,7 @@ type fakeGitHub struct {
 	looked    func(i *fakeIssue) // called before the state of issue 12 is, if it is set
 	listed    func()             // called before the pull requests are listed for the first time, if it is set
 	marked    int                // requests for the ready issues
+	late      bool               // the lists lack the newest pull request yet
 	readPull  func(p *fakePull)  // called before a pull request is handed out, if it is set
 	pulls     []fakePull
 	forbidden []string

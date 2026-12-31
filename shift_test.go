@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -16,13 +17,23 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The names of the units of the job build-issues in owner/repo.
+// The names of the units of the job build-issues in owner/repo, which is the repo of all
+// tests but those that run on the scratch repo.
 const (
 	startUnit  = "let-him-cook-start-owner-repo-build_2dissues@"
 	shiftUnit  = "let-him-cook-shift-owner-repo-build_2dissues.service"
 	crashUnit  = "let-him-cook-crash-owner-repo-build_2dissues@"
 	targetUnit = "let-him-cook-schedule-owner-repo-build_2dissues.target"
 )
+
+// ofTheRepo returns the name that a unit from above has in the repo of the test, which
+// is in $STANDIN_REPO when it isn't owner/repo. Only what is in the names of repos is
+// written another way here: jobunit.JoinName does the same for all of them.
+func ofTheRepo(unit string) string {
+	repo := strings.ToLower(cmp.Or(os.Getenv("STANDIN_REPO"), "owner/repo"))
+	name := strings.NewReplacer("-", "_2d", "_", "_5f", "/", "-").Replace(repo)
+	return strings.Replace(unit, "-owner-repo-", "-"+name+"-", 1)
+}
 
 func userUnit(name string) string {
 	return filepath.Join(os.Getenv("HOME"), ".config/systemd/user", name)
@@ -68,7 +79,7 @@ func userSystemctl(args []string) int {
 		case args[0] == "is-active" && strings.HasPrefix(unit, "let-him-cook-start-"):
 			fmt.Println("inactive") // the same
 			return 3
-		case args[0] == "start" && strings.HasPrefix(unit, startUnit):
+		case args[0] == "start" && strings.HasPrefix(unit, ofTheRepo(startUnit)):
 			if status := startStart(unit); status != 0 {
 				return status
 			}
@@ -76,12 +87,12 @@ func userSystemctl(args []string) int {
 		case args[0] == "reset-failed":
 			continue
 		case strings.Contains(unit, "*"): // one for shifts
-			if match, err := filepath.Match(unit, shiftUnit); err != nil || !match {
+			if match, err := filepath.Match(unit, ofTheRepo(shiftUnit)); err != nil || !match {
 				panic("no shift has a name like " + unit)
 			}
 			if args[0] == "stop" {
 				stopShift()
-			} else if isLocked(server(shiftUnit + ".lock")) {
+			} else if isLocked(server(ofTheRepo(shiftUnit) + ".lock")) {
 				fmt.Println("active")
 			} else {
 				fmt.Println("inactive")
@@ -126,11 +137,11 @@ func userSystemctl(args []string) int {
 
 // startStart carries out the service of the start times, with what comes after the @.
 func startStart(unit string) int {
-	text, err := os.ReadFile(userUnit(startUnit + ".service"))
+	text, err := os.ReadFile(userUnit(ofTheRepo(startUnit) + ".service"))
 	if err != nil {
 		panic(err)
 	}
-	instance := strings.TrimSuffix(strings.TrimPrefix(unit, startUnit), ".service")
+	instance := strings.TrimSuffix(strings.TrimPrefix(unit, ofTheRepo(startUnit)), ".service")
 	for _, line := range linesOf(string(text), "ExecStart") {
 		cmd := execStart(strings.ReplaceAll(line, "%i", instance))
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -170,15 +181,15 @@ func listTimers(pattern string) string {
 
 // stopShift does what systemd does for the settings in shift.service, and waits.
 func stopShift() {
-	if !isLocked(server(shiftUnit + ".lock")) {
+	if !isLocked(server(ofTheRepo(shiftUnit) + ".lock")) {
 		return
 	}
-	pid, err := strconv.Atoi(readServer(shiftUnit + ".pid"))
+	pid, err := strconv.Atoi(readServer(ofTheRepo(shiftUnit) + ".pid"))
 	if err != nil {
 		panic(err)
 	}
 	_ = syscall.Kill(pid, syscall.SIGTERM)
-	for isLocked(server(shiftUnit + ".lock")) {
+	for isLocked(server(ofTheRepo(shiftUnit) + ".lock")) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
@@ -357,6 +368,25 @@ func namesIn(t *testing.T, folder string) []string {
 		names = append(names, entry.Name())
 	}
 	return names
+}
+
+// The scratch repo has another name than owner/repo, which only shows before a release.
+func TestTheStandInKnowsTheUnitsOfAnyRepo(t *testing.T) {
+	t.Setenv("STANDIN_REPO", "Someone/a-scratch_repo")
+	const want = "let-him-cook-shift-someone-a_2dscratch_5frepo-build_2dissues.service"
+	if got := ofTheRepo(shiftUnit); got != want {
+		t.Errorf("the unit of the shift is %s, want %s", got, want)
+	}
+	t.Setenv("STANDIN_SERVER", t.TempDir())
+	if status := userSystemctl([]string{"is-active", "let-him-cook-shift-someone-a_2dscratch_5frepo-*.service"}); status != 3 {
+		t.Errorf("systemctl ended with %d, want 3 for a shift that isn't going", status)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("it took the units of another repo")
+		}
+	}()
+	userSystemctl([]string{"is-active", "let-him-cook-shift-owner-repo-*.service"})
 }
 
 func TestApplyMakesATimerForEachEntry(t *testing.T) {

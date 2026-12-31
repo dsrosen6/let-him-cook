@@ -235,6 +235,13 @@ func (r Runner) Pick(ctx context.Context) (Choice, error) {
 	if c.pulls, err = r.Tracker.OwnPulls(ctx); err != nil {
 		return Choice{}, fmt.Errorf("reading the open pull requests: %w", err)
 	}
+	just, err := r.justOpened(ctx, func(number int) bool {
+		return !slices.ContainsFunc(c.pulls, func(p OwnPull) bool { return p.Issue == number })
+	})
+	if err != nil {
+		return Choice{}, err
+	}
+	c.pulls = append(c.pulls, just...)
 	found, err := r.followUps(ctx, &c, access, repo)
 	if err != nil {
 		return Choice{}, err
@@ -247,6 +254,35 @@ func (r Runner) Pick(ctx context.Context) (Choice, error) {
 	}
 	choice.mislabelled, choice.unlabelled = found.mislabelled, found.unlabelled
 	return choice, nil
+}
+
+// listsCatchUp is how long a list of GitHub's may lack what is new. The slowest one was up
+// to 8 seconds behind on 2026-12-30.
+const listsCatchUp = 5 * time.Minute
+
+// justOpened returns the open pull requests that runs of this server opened a moment ago
+// for the issues that are wanted. A list that lacks one yet would have its issue built
+// twice, so it reads each by its number.
+func (r Runner) justOpened(ctx context.Context, want func(issue int) bool) ([]OwnPull, error) {
+	all, err := records(r.Home, r.Repo, want)
+	if err != nil {
+		return nil, fmt.Errorf("looking for pull requests that were just opened: %w", err)
+	}
+	var just []OwnPull
+	for _, record := range all {
+		number := record.pull()
+		if number == 0 || record.FollowUp || r.Clock.Now().Sub(record.over()) > listsCatchUp {
+			continue
+		}
+		pull, err := r.Tracker.Pull(ctx, number)
+		if err != nil {
+			return nil, fmt.Errorf("reading pull request %d: %w", number, err)
+		}
+		if pull.Open && pull.Issue != 0 {
+			just = append(just, OwnPull{Number: number, Issue: pull.Issue, Address: pull.Address})
+		}
+	}
+	return just, nil
 }
 
 // know finds out who has write access of those that an objection to an issue asks about.

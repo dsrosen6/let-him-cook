@@ -134,7 +134,7 @@ func (g *fakeGitHub) letIn() *scratchState {
 
 	on("GET /issues", func(int, sent) (int, any) {
 		all := []any{}
-		for i, p := range g.pulls {
+		for i, p := range g.listedPulls() {
 			if !p.closed {
 				all = append(all, seen(firstPull+i))
 			}
@@ -152,7 +152,12 @@ func (g *fakeGitHub) letIn() *scratchState {
 		g.issues[name(number)] = fakeIssue{title: send.Title, fakeText: fakeText{body: send.Body}, labels: send.Labels}
 		return http.StatusCreated, seen(number)
 	})
-	on("GET /issues/{number}", func(number int, _ sent) (int, any) { return http.StatusOK, seen(number) })
+	on("GET /issues/{number}", func(number int, _ sent) (int, any) {
+		if _, there := g.issues[name(number)]; !there && pull(number) == nil {
+			return http.StatusNotFound, map[string]string{"message": "Not Found"}
+		}
+		return http.StatusOK, seen(number)
+	})
 	on("GET /pulls/{number}", func(number int, _ sent) (int, any) { return http.StatusOK, seen(number) })
 	on("PATCH /issues/{number}", func(number int, send sent) (int, any) {
 		if send.State != "closed" {

@@ -165,6 +165,15 @@ func (r Runner) wanted(ctx context.Context, number int, repo job.Repo, confirmed
 	if err != nil {
 		return Record{}, fmt.Errorf("reading issue %d: %w", number, err)
 	}
+	if standing.Open && standing.PullRequest == "" {
+		just, err := r.justOpened(ctx, func(issue int) bool { return issue == number })
+		if err != nil {
+			return Record{}, err
+		}
+		if len(just) > 0 {
+			standing.PullRequest = just[0].Address
+		}
+	}
 	switch {
 	case !standing.Open:
 		return Record{}, unfit("issue %d is closed; reopen it to have it built", number)
