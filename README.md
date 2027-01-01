@@ -270,11 +270,11 @@ Before anything goes to GitHub, the runner looks for the Claude token in it: in 
 A person can lock more files and folders for a job, with an optional line in its `job.toml`:
 
 ```toml
-locked = ["scripts/release.sh", ".claude/settings.json", ".claude/hooks"]
+locked = ["scripts/release.sh", ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks"]
 ```
 
 - **What to lock:** the scripts that workflows run, above all those that get a secret, and Claude Code's settings and hooks, which can start commands in your own sessions.
-- **A path** starts at the top of the repo, and a folder stands for all that is in it. It may name something that isn't there yet. Patterns such as `*.sh` aren't accepted. Of a link, only the link itself is locked, and not what it leads to.
+- **A path** starts at the top of the repo, and a folder stands for all that is in it. It may name something that isn't there yet. Patterns such as `*.sh` aren't accepted. Upper and lower case don't count, so `.claude/hooks` locks `.claude/Hooks` too. Of a link, only the link itself is locked, and not what it leads to.
 - **A change to one** is refused in the same way, and the builder's prompt names them. A lift doesn't open what is locked, such as one of the workflow files.
 - **What comes from the base branch** when a conflict is resolved doesn't count, as for workflow files.
 

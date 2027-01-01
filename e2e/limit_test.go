@@ -147,7 +147,7 @@ func TestPushComparesWithTheBaseBranch(t *testing.T) {
 		// Not the job's change, but the fake GitHub has these files together on no branch.
 		ask   = "GitHub doesn't take that from the App without the permission Workflows"
 		ownNo = "changes the job's own files, which a job may never do: " + own
-		// Each of these histories is pushed with the two paths in locks locked.
+		// Each of these histories is pushed with the paths in locks locked.
 		no = "changes files that are locked for this job: "
 	)
 	tests := []struct {
@@ -197,12 +197,18 @@ func TestPushComparesWithTheBaseBranch(t *testing.T) {
 		{"locked: an undone change in a merged branch", "git checkout -q -b side; put scripts/release.sh new; git revert --no-edit HEAD; git checkout -q work; put README new; git merge -q -m x side", nil, no + "scripts/release.sh"},
 		{"locked: a link in place of the folder above", "put elsewhere/release.sh new; ln -s elsewhere scripts; git add scripts; git commit -q -m x", nil, no + "scripts"},
 		{"locked: a link in place of the folder", "ln -s ../elsewhere .claude/hooks; git add .claude; git commit -q -m x", nil, no + ".claude/hooks"},
+		{"locked: a file in another case", "put Scripts/Release.sh new", nil, no + "Scripts/Release.sh"},
+		{"locked: a folder in another case", "put .claude/Hooks/a.sh new", nil, no + ".claude/Hooks/a.sh"},
+		{"locked: a folder in another case, beyond ASCII", "put Ébauche/a.sh new", nil, no + "Ébauche/a.sh"},
+		{"locked: an undone change in another case", "put .claude/Hooks/a.sh new; git revert --no-edit HEAD", nil, no + ".claude/Hooks/a.sh"},
+		{"locked: a link in place of the folder above, in another case", "ln -s elsewhere Scripts; git add Scripts; git commit -q -m x", nil, no + "Scripts"},
+		{"resolved: locked: a merge that slips in a change in another case", "put README new; base; onto; git merge -q --no-commit main; put .claude/Hooks/a.sh slipped", nil, no + ".claude/Hooks/a.sh"},
 		{"locked: a lift doesn't open it", "put scripts/release.sh new", []string{job.CIWorkflows}, no + "scripts/release.sh"},
 		{"locked: a merge of the base branch", "put README new; git checkout -q main; put scripts/release.sh new; git checkout -q work; git -C \"$hub\" fetch -q \"$PWD\" main:main; git merge -q -m x main", nil, ""},
 		{"resolved: locked: a merge of the base branch", "put README new; git checkout -q main; put scripts/release.sh new; git checkout -q work; git -C \"$hub\" fetch -q \"$PWD\" main:main; onto; git merge -q -m x main", nil, ""},
 		{"resolved: locked: a merge that slips in a change", "put README new; git checkout -q main; put scripts/release.sh new; git checkout -q work; git -C \"$hub\" fetch -q \"$PWD\" main:main; onto; git merge -q --no-commit main; echo slipped >scripts/release.sh; git add .; git commit -q -m x", nil, no + "scripts/release.sh"},
 	}
-	locks := []string{"scripts/release.sh", ".claude/hooks"}
+	locks := []string{"scripts/release.sh", ".claude/hooks", "ébauche"}
 	const helpers = `put() { mkdir -p "$(dirname "$1")"; echo "$2" >"$1"; git add "$1"; git commit -q -m "change $1"; }
 base() { git checkout -q main; put ` + ci + ` newer; put .github/workflows/new.yml new; put ` + own + ` newer; git checkout -q work; git -C "$hub" fetch -q "$PWD" main:main; }
 long() { git checkout -q main; seq 20 >lines; put ` + ci + ` "$(cat lines)"; git checkout -q work; git merge -q main; put ` + ci + ` "$(sed s/^3$/mine/ lines)"
