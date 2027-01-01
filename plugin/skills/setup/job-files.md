@@ -37,7 +37,7 @@ waiting = "needs-maintainer"
 kind = "issue"
 lift = []
 # Scripts that workflows run, and what Claude Code starts in the maintainer's own sessions.
-locked = ["scripts/release.sh", ".claude/settings.json", ".claude/hooks"]
+locked = ["scripts/release.sh", ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks"]
 max_open_pull_requests = 5
 build = { model = "opus", effort = "medium" }
 review = { model = "opus", effort = "high" }

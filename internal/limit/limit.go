@@ -182,24 +182,16 @@ func (c *Check) Push(ctx context.Context, p Push, base string) (Workflows, error
 // unlocked refuses a push that changes what a person locked for the job.
 func unlocked(ctx context.Context, p Push, base string) error {
 	if len(p.Locked) == 0 {
-		return nil // git would take no path for every path
+		return nil
 	}
-	// A folder above a locked path can be replaced as well, such as by a link to another
-	// one. So git looks at everything from the top folder down.
-	var tops []string
-	for _, path := range p.Locked {
-		top, _, _ := strings.Cut(path, "/")
-		tops = append(tops, top)
-	}
-	files, err := changed(ctx, p, base, tops...)
+	// Git lists every file, because it can ignore case only for the letters of ASCII.
+	files, err := changed(ctx, p, base)
 	if err != nil {
 		return err
 	}
 	var found, hit []string
 	for _, path := range p.Locked {
-		in := slices.DeleteFunc(slices.Clone(files), func(file string) bool {
-			return file != path && !strings.HasPrefix(file, path+"/") && !strings.HasPrefix(path, file+"/")
-		})
+		in := slices.DeleteFunc(slices.Clone(files), func(file string) bool { return !touches(file, path) })
 		if len(in) > 0 {
 			found = append(found, in...)
 			hit = append(hit, prompt.Code(path))
@@ -216,6 +208,15 @@ func unlocked(ctx context.Context, p Push, base string) error {
 			"It is kept on the server.\n\n" +
 			"To allow such changes, take them out of `locked` in the job's `job.toml`, commit it and run `cook apply`.",
 	}
+}
+
+// touches says whether a file is a locked path, is under it, or is in the place of a folder
+// above it, such as a link to another folder. Upper and lower case are the same, as in a
+// checkout on a Mac or on Windows.
+func touches(file, locked string) bool {
+	a, b := strings.Split(file, "/"), strings.Split(locked, "/")
+	shared := min(len(a), len(b))
+	return slices.EqualFunc(a[:shared], b[:shared], strings.EqualFold)
 }
 
 // NeedsWorkflows is the refusal of a push that only brings in what the base branch did to
@@ -246,10 +247,10 @@ func (c *Check) objects(ctx context.Context, p Push, base string) error {
 	return nil
 }
 
-// changed returns the files at or under some paths that the job changes with the push. It
-// looks at the result, and at each commit, because an undone change would be on GitHub as
-// well. What came in by merging the base branch isn't a change, also when the other side of
-// the merge changed the same file and git put both together.
+// changed returns the files at or under some paths, or all files without a path, that the
+// job changes with the push. It looks at the result, and at each commit, because an undone
+// change would be on GitHub as well. What came in by merging the base branch isn't a change,
+// also when the other side of the merge changed the same file and git put both together.
 func changed(ctx context.Context, p Push, base string, paths ...string) ([]string, error) {
 	known := cmp.Or(p.Merged, base)
 	list := func(which string) (string, error) {

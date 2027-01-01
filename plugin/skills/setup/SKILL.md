@@ -52,7 +52,7 @@ Answer these five, and stop looking once each is answered. Sources are the docs 
 
 **The server.** Whether `~/.local/bin` is on `PATH`, and whether another program called `cook` is there or comes first. Whether `cook` has been installed already (`~/.local/state/let-him-cook`) and has a job for another repo. Whether polkit is there (`systemctl cat polkit.service`).
 
-Also list the **files to lock**, which a job then can't change: the scripts and settings in the repo that workflows run or read, above all where a secret is at hand, git hooks, and Claude Code's settings and hooks (`.claude/settings.json` and `.claude/hooks`, also while they don't exist, and hook scripts elsewhere). A build that changes one of them could start commands on GitHub or in the person's own sessions. Workflow files and the job's own files are locked anyway, and a script that the person runs by hand stays open, because they read a change before they merge it.
+Also list the **files to lock**, which a job then can't change: the scripts and settings in the repo that workflows run or read, above all where a secret is at hand, git hooks, and Claude Code's settings and hooks (`.claude/settings.json`, `.claude/settings.local.json` and `.claude/hooks`, also while they don't exist, and hook scripts elsewhere). A build that changes one of them could start commands on GitHub or in the person's own sessions. Workflow files and the job's own files are locked anyway, and a script that the person runs by hand stays open, because they read a change before they merge it.
 
 ### Trying the checks
 
