@@ -56,8 +56,13 @@ prepare() {
 		git fetch --quiet --depth=1 origin "$before"
 		released=$(git show "$before:$manifest" | jq -er .version)
 		if [ "$released" = "$version" ]; then
-			[ "$(git rev-parse "$before^{tree}")" = "$tree" ] ||
-				fail "the release branch already has another build of version $version"
+			if [ "$(git rev-parse "$before^{tree}")" != "$tree" ]; then
+				[ "$1" = dry-run ] ||
+					fail "the release branch already has another build of version $version"
+				# Between two releases, that is so for every change.
+				echo "Version $version is already published, so there is nothing to show. For a new release, raise the version in plugin/$manifest."
+				exit 0
+			fi
 			next=$before
 			return
 		fi
@@ -100,7 +105,7 @@ case "${1-} $#" in
 	build
 	;;
 "dry-run 1")
-	prepare
+	prepare dry-run
 	echo "Would publish v$version with:"
 	(cd dist && ls -l cook-linux-*)
 	echo
@@ -113,7 +118,7 @@ case "${1-} $#" in
 	;;
 "publish 2")
 	check_tag "$2"
-	prepare
+	prepare publish
 	publish "$2"
 	;;
 *) fail "usage: release.sh build [TAG] | dry-run | publish TAG" ;;
