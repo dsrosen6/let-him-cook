@@ -454,8 +454,12 @@ func TestTerminalShowsNoToken(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v\n%s", name, err, out)
 		}
-		contains(t, out, "nothing was saved", "\necho\n")
-		lacks(t, out, "sk-ant-api_first", "second_half", "\n-echo\n")
+		contains(t, out, "nothing was saved")
+		lacks(t, out, "sk-ant-api_first", "second_half")
+		// Some versions of stty write one setting on each line, and others several.
+		if settings := strings.Fields(out); !slices.Contains(settings, "echo") || slices.Contains(settings, "-echo") {
+			t.Errorf("%s: the terminal doesn't show what is typed any more:\n%s", name, out)
+		}
 	}
 }
 
@@ -539,7 +543,13 @@ func TestRunOutlivesTheAppsTokens(t *testing.T) {
 			if tokens := r.hub.signIns(); len(tokens) <= first {
 				t.Errorf("the runner made %d tokens, and had %d before they ended", len(tokens), first)
 			}
-			tried := len(r.hub.refusals)
+			// Older versions of git ask without any login first.
+			tried := 0
+			for _, login := range r.hub.refusals {
+				if login != "" {
+					tried++
+				}
+			}
 			if want := map[bool]int{true: 1}[name == "revoked early"]; tried != want {
 				t.Errorf("GitHub refused %d requests, want %d", tried, want)
 			}
