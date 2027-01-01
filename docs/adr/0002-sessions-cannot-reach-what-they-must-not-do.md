@@ -4,7 +4,7 @@ A job's sessions and checks run as a separate user in a root-owned systemd syste
 
 ## Considered options
 
-- **Deny rules and hooks, as in the older [`cook` plugin](https://github.com/dsrosen6/skills/tree/main/plugins/cook).** No root needed, but they stop only the usual form of a command.
+- **Deny rules and hooks, as in the older [`cook` plugin](https://github.com/dsrosen6/skills/tree/0ca4b13bdaabdcf955bb8d9a9f2b63931269adac/plugins/cook).** No root needed, but they stop only the usual form of a command.
 - **A session that pushes its own branch, held by branch rules.** Private repos on GitHub Free don't have them.
 - **A hardened user unit with Claude Code's sandbox.** Less root, but it runs as the maintainer, and the sandbox covers only shell commands.
 - **systemd's address filter in place of the proxy.** Blocking loopback would also break tests that start a local server.
